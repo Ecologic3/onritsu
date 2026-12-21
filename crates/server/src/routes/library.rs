@@ -1,5 +1,8 @@
 use crate::AppState;
-use crate::library::{create_library, delete_library, list_libraries, scan_library};
+use crate::auth::{AuthUser, user_can_manage_library};
+use crate::library::{
+    create_library, delete_library, list_libraries_for_user, scan_library,
+};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -11,16 +14,12 @@ use std::path::PathBuf;
 pub struct CreateLibraryRequest {
     pub name: String,
     pub root_path: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub is_shared: bool,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-pub async fn get_libraries(State(state): State<AppState>) -> impl IntoResponse {
-    match list_libraries(&state.db) {
+pub async fn get_libraries(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
+    match list_libraries_for_user(&state.db, &user.id) {
         Ok(libs) => (StatusCode::OK, Json(serde_json::json!({ "libraries": libs }))).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -32,6 +31,7 @@ pub async fn get_libraries(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn post_library(
     State(state): State<AppState>,
+    user: AuthUser,
     Json(body): Json<CreateLibraryRequest>,
 ) -> impl IntoResponse {
     if body.name.trim().is_empty() || body.root_path.trim().is_empty() {
@@ -42,16 +42,25 @@ pub async fn post_library(
             .into_response();
     }
 
+    if body.is_shared && !user.is_admin() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "only admins can create shared libraries" })),
+        )
+            .into_response();
+    }
+
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
     let name = body.name;
     let root = PathBuf::from(body.root_path);
     let is_shared = body.is_shared;
+    let owner_id = user.id.clone();
 
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let lib = create_library(&db, &name, &root, None, is_shared)?;
+        let lib = create_library(&db, &name, &root, Some(&owner_id), is_shared)?;
         let report = scan_library(&db, &cache_dir, &lib.id)?;
-        let updated = list_libraries(&db)?
+        let updated = list_libraries_for_user(&db, &owner_id)?
             .into_iter()
             .find(|l| l.id == lib.id)
             .unwrap_or(lib);
@@ -80,8 +89,27 @@ pub async fn post_library(
 
 pub async fn post_scan_library(
     State(state): State<AppState>,
+    user: AuthUser,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    match user_can_manage_library(&state.db, &user, &id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "forbidden" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
+
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
 
@@ -104,8 +132,27 @@ pub async fn post_scan_library(
 
 pub async fn remove_library(
     State(state): State<AppState>,
+    user: AuthUser,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    match user_can_manage_library(&state.db, &user, &id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "forbidden" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
+
     match delete_library(&state.db, &id) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (

@@ -1,9 +1,11 @@
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod library;
 pub mod routes;
 pub mod watcher;
 
+use auth::LoginGuard;
 use axum::Router;
 use config::Config;
 use db::Database;
@@ -13,6 +15,7 @@ use tower_http::trace::TraceLayer;
 pub struct AppState {
     pub config: Config,
     pub db: Database,
+    pub login_guard: LoginGuard,
 }
 
 pub fn build_app(state: AppState) -> Router {
@@ -35,10 +38,16 @@ mod tests {
             default_music_dir: None,
         };
         let db = Database::open(&config.db_path()).unwrap();
-        (dir, AppState { config, db })
+        (
+            dir,
+            AppState {
+                config,
+                db,
+                login_guard: LoginGuard::default(),
+            },
+        )
     }
 
-    /// Generates a minimal valid 16-bit mono PCM WAV file (~0.1s) for self-contained tests.
     fn minimal_wav_bytes() -> Vec<u8> {
         let sample_rate: u32 = 8000;
         let num_samples: u32 = 800;
@@ -50,8 +59,8 @@ mod tests {
         buf.extend_from_slice(b"WAVE");
         buf.extend_from_slice(b"fmt ");
         buf.extend_from_slice(&16u32.to_le_bytes());
-        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
         buf.extend_from_slice(&sample_rate.to_le_bytes());
         buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
         buf.extend_from_slice(&2u16.to_le_bytes());
@@ -60,6 +69,34 @@ mod tests {
         buf.extend_from_slice(&data_size.to_le_bytes());
         buf.resize(44 + data_size as usize, 0);
         buf
+    }
+
+    async fn setup_owner_bearer(app: &Router, username: &str, password: &str) -> String {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/setup")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": username,
+                            "password": password,
+                            "mode": "bearer"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        json["token"].as_str().unwrap().to_string()
     }
 
     #[tokio::test]
@@ -107,6 +144,262 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unauthenticated_tracks_rejected_and_setup_is_one_time() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+
+        let unauth = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/tracks").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let _tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        // Second setup attempt must fail with 409 Conflict
+        let second = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/setup")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "intruder",
+                            "password": "password123"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn login_locks_out_after_five_failures() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let _tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        for attempt in 1..=5 {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/auth/login")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::json!({
+                                "username": "adam",
+                                "password": "wrongpassword"
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if attempt < 5 {
+                assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            } else {
+                assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invite_registration_private_library_isolation_and_api_keys() {
+        let (_data_dir, state) = test_state();
+        let shared_dir = tempdir().unwrap();
+        let private_dir = tempdir().unwrap();
+        std::fs::write(shared_dir.path().join("shared.wav"), minimal_wav_bytes()).unwrap();
+        std::fs::write(private_dir.path().join("secret.wav"), minimal_wav_bytes()).unwrap();
+
+        let app = build_app(state.clone());
+        let owner_tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        // Owner creates shared library + private library
+        let res_shared = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/libraries")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Family Shared",
+                            "root_path": shared_dir.path(),
+                            "is_shared": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_shared.status(), StatusCode::CREATED);
+
+        let res_priv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/libraries")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Adam Private",
+                            "root_path": private_dir.path(),
+                            "is_shared": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_priv.status(), StatusCode::CREATED);
+
+        // Owner creates invite code
+        let inv_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/admin/invites")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "role": "member", "max_uses": 1 }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inv_res.status(), StatusCode::CREATED);
+        let inv_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(inv_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        let code = inv_json["code"].as_str().unwrap();
+
+        // Guest registers via invite
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "invite_code": code,
+                            "username": "guest",
+                            "password": "guestpassword1",
+                            "mode": "bearer"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_res.status(), StatusCode::CREATED);
+        let reg_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(reg_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        let guest_tok = reg_json["token"].as_str().unwrap().to_string();
+
+        // Guest sees ONLY the shared track (1), NOT Adam's private track
+        let guest_tracks = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {guest_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let gt_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(guest_tracks.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(gt_json["count"], 1);
+        assert_eq!(gt_json["tracks"][0]["title"], "shared");
+
+        // Personal API key creation, use, and revocation
+        let key_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/api-keys")
+                    .header(header::AUTHORIZATION, format!("Bearer {guest_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "label": "Discord RPC" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(key_res.status(), StatusCode::CREATED);
+        let key_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(key_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        let api_key = key_json["token"].as_str().unwrap().to_string();
+        let api_key_id = key_json["id"].as_str().unwrap().to_string();
+
+        let me_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(me_res.status(), StatusCode::OK);
+
+        let rev_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/auth/api-keys/{api_key_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {guest_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rev_res.status(), StatusCode::NO_CONTENT);
+
+        let after_rev = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_rev.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn scans_library_browses_folders_and_streams_http_ranges() {
         let (_data_dir, state) = test_state();
         let music_dir = tempdir().unwrap();
@@ -116,23 +409,27 @@ mod tests {
         let wav_len = wav.len();
         std::fs::write(sub.join("01-overdrive.wav"), &wav).unwrap();
 
-        // Register & scan library
         let lib = library::create_library(&state.db, "Test Music", music_dir.path(), None, true).unwrap();
         let report1 = library::scan_library(&state.db, &state.config.cache_dir(), &lib.id).unwrap();
         assert_eq!(report1.added, 1);
         assert_eq!(report1.errors, 0);
 
-        // Incremental second scan skips unchanged file
         let report2 = library::scan_library(&state.db, &state.config.cache_dir(), &lib.id).unwrap();
         assert_eq!(report2.added, 0);
         assert_eq!(report2.skipped, 1);
 
         let app = build_app(state);
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
 
-        // List tracks
         let tracks_res = app
             .clone()
-            .oneshot(Request::builder().uri("/api/v1/tracks").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(tracks_res.status(), StatusCode::OK);
@@ -144,10 +441,15 @@ mod tests {
         let track_id = tracks_json["tracks"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(tracks_json["tracks"][0]["title"], "01-overdrive");
 
-        // Folder browse at root -> Synthwave subfolder
         let folder_res = app
             .clone()
-            .oneshot(Request::builder().uri("/api/v1/folders").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/folders")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let folder_json: serde_json::Value = serde_json::from_slice(
@@ -156,12 +458,12 @@ mod tests {
         .unwrap();
         assert_eq!(folder_json["folders"][0]["name"], "Synthwave");
 
-        // HTTP Range streaming (206 Partial Content)
         let range_res = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/v1/tracks/{track_id}/stream"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
                     .header(header::RANGE, "bytes=0-99")
                     .body(Body::empty())
                     .unwrap(),

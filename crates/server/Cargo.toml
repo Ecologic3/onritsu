@@ -7,15 +7,19 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+argon2.workspace = true
 axum.workspace = true
+hex.workspace = true
 image.workspace = true
 mime_guess.workspace = true
 notify.workspace = true
 onritsu-core = { path = "../core" }
+rand.workspace = true
 rusqlite.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tower-http.workspace = true

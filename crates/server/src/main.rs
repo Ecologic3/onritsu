@@ -1,3 +1,4 @@
+use onritsu_server::auth::LoginGuard;
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
 use onritsu_server::library::{ensure_default_library, scan_library};
@@ -43,7 +44,11 @@ async fn main() -> anyhow::Result<()> {
     spawn_library_watcher(db.clone(), config.cache_dir());
 
     let bind_addr = config.bind_addr;
-    let state = AppState { config, db };
+    let state = AppState {
+        config,
+        db,
+        login_guard: LoginGuard::default(),
+    };
 
     let app = build_app(state);
     let listener = TcpListener::bind(bind_addr).await?;

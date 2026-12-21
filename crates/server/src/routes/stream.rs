@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::auth::{AuthUser, user_can_access_library};
 use crate::library::load_cover_bytes;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -18,6 +19,7 @@ pub struct CoverQuery {
 }
 
 struct TrackFileLocation {
+    library_id: String,
     abs_path: PathBuf,
     rel_path: String,
     format: String,
@@ -27,17 +29,19 @@ struct TrackFileLocation {
 fn resolve_track_location(state: &AppState, id: &str) -> rusqlite::Result<Option<TrackFileLocation>> {
     state.db.with_conn(|c| {
         c.query_row(
-            "SELECT l.root_path, t.rel_path, t.format, t.cover_hash
+            "SELECT t.library_id, l.root_path, t.rel_path, t.format, t.cover_hash
              FROM tracks t
              JOIN libraries l ON l.id = t.library_id
              WHERE t.id = ?1",
             params![id],
             |r| {
-                let root: String = r.get(0)?;
-                let rel: String = r.get(1)?;
-                let format: String = r.get(2)?;
-                let cover_hash: Option<String> = r.get(3)?;
+                let library_id: String = r.get(0)?;
+                let root: String = r.get(1)?;
+                let rel: String = r.get(2)?;
+                let format: String = r.get(3)?;
+                let cover_hash: Option<String> = r.get(4)?;
                 Ok(TrackFileLocation {
+                    library_id,
                     abs_path: PathBuf::from(root).join(&rel),
                     rel_path: rel,
                     format,
@@ -170,12 +174,13 @@ async fn serve_file_with_range(
 
 pub async fn stream_track(
     State(state): State<AppState>,
+    user: AuthUser,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     let loc = match resolve_track_location(&state, &id) {
-        Ok(Some(l)) => l,
-        Ok(None) => {
+        Ok(Some(l)) if user_can_access_library(&state.db, &user, &l.library_id).unwrap_or(false) => l,
+        Ok(_) => {
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "track_not_found" })),
@@ -197,12 +202,13 @@ pub async fn stream_track(
 
 pub async fn download_track_file(
     State(state): State<AppState>,
+    user: AuthUser,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     let loc = match resolve_track_location(&state, &id) {
-        Ok(Some(l)) => l,
-        Ok(None) => {
+        Ok(Some(l)) if user_can_access_library(&state.db, &user, &l.library_id).unwrap_or(false) => l,
+        Ok(_) => {
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "track_not_found" })),
@@ -229,12 +235,13 @@ pub async fn download_track_file(
 
 pub async fn get_track_cover(
     State(state): State<AppState>,
+    user: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<CoverQuery>,
 ) -> Response {
     let loc = match resolve_track_location(&state, &id) {
-        Ok(Some(l)) => l,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(Some(l)) if user_can_access_library(&state.db, &user, &l.library_id).unwrap_or(false) => l,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 

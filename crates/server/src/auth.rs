@@ -1,0 +1,375 @@
+use crate::AppState;
+use crate::db::Database;
+use crate::library::now_unix;
+use argon2::password_hash::SaltString;
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rand::RngCore;
+use rand::rngs::OsRng;
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+pub const SESSION_COOKIE_NAME: &str = "onritsu_session";
+pub const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30-day sliding session
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthUser {
+    pub id: String,
+    pub username: String,
+    pub role: String,
+    #[serde(skip)]
+    pub session_hash: String,
+}
+
+impl AuthUser {
+    pub fn is_admin(&self) -> bool {
+        self.role == "owner" || self.role == "admin"
+    }
+}
+
+/// Extractor enforcing `owner` or `admin` role.
+#[derive(Debug, Clone)]
+pub struct AdminUser(pub AuthUser);
+
+pub struct AuthError {
+    pub status: StatusCode,
+    pub message: &'static str,
+}
+
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
+        )
+            .into_response()
+    }
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AuthError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = extract_token(parts).ok_or(AuthError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "unauthorized",
+        })?;
+
+        let token_hash = hash_token(&token);
+        let now = now_unix();
+
+        struct SessionRow {
+            id: String,
+            username: String,
+            role: String,
+            kind: String,
+            expires_at: Option<i64>,
+            disabled_at: Option<i64>,
+        }
+
+        let user = state
+            .db
+            .with_conn(|c| {
+                let row: Option<SessionRow> = c
+                    .query_row(
+                        "SELECT u.id, u.username, u.role, s.kind, s.expires_at, u.disabled_at
+                         FROM sessions s
+                         JOIN users u ON u.id = s.user_id
+                         WHERE s.token_hash = ?1",
+                        params![token_hash],
+                        |r| {
+                            Ok(SessionRow {
+                                id: r.get(0)?,
+                                username: r.get(1)?,
+                                role: r.get(2)?,
+                                kind: r.get(3)?,
+                                expires_at: r.get(4)?,
+                                disabled_at: r.get(5)?,
+                            })
+                        },
+                    )
+                    .optional()?;
+
+                let Some(SessionRow {
+                    id,
+                    username,
+                    role,
+                    kind,
+                    expires_at,
+                    disabled_at,
+                }) = row
+                else {
+                    return Ok(None);
+                };
+                if disabled_at.is_some() {
+                    return Ok(None);
+                }
+                if let Some(exp) = expires_at
+                    && exp < now
+                {
+                    let _ = c.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash]);
+                    return Ok(None);
+                }
+
+                // Slide expiration for cookie/bearer sessions; keep API keys non-expiring.
+                if kind == "api_key" {
+                    let _ = c.execute(
+                        "UPDATE sessions SET last_used_at = ?1 WHERE token_hash = ?2",
+                        params![now, token_hash],
+                    );
+                } else {
+                    let new_exp = now + SESSION_TTL_SECS;
+                    let _ = c.execute(
+                        "UPDATE sessions SET last_used_at = ?1, expires_at = ?2 WHERE token_hash = ?3",
+                        params![now, new_exp, token_hash],
+                    );
+                }
+
+                Ok(Some(AuthUser {
+                    id,
+                    username,
+                    role,
+                    session_hash: token_hash.clone(),
+                }))
+            })
+            .map_err(|_| AuthError {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                message: "auth_db_error",
+            })?;
+
+        user.ok_or(AuthError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "unauthorized",
+        })
+    }
+}
+
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = AuthError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user = AuthUser::from_request_parts(parts, state).await?;
+        if !user.is_admin() {
+            return Err(AuthError {
+                status: StatusCode::FORBIDDEN,
+                message: "admin_required",
+            });
+        }
+        Ok(AdminUser(user))
+    }
+}
+
+fn extract_token(parts: &Parts) -> Option<String> {
+    if let Some(auth_hdr) = parts.headers.get(header::AUTHORIZATION)
+        && let Ok(val) = auth_hdr.to_str()
+        && let Some(token) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer "))
+    {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    if let Some(cookie_hdr) = parts.headers.get(header::COOKIE)
+        && let Ok(cookies) = cookie_hdr.to_str()
+    {
+        for part in cookies.split(';') {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == SESSION_COOKIE_NAME
+                && !v.trim().is_empty()
+            {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+
+    None
+}
+
+pub fn hash_password(password: &str) -> anyhow::Result<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| anyhow::anyhow!("password hashing failed: {e}"))?;
+    Ok(hash.to_string())
+}
+
+pub fn verify_password(password: &str, stored_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+pub fn generate_token(prefix: &str) -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    format!("{prefix}_{}", hex::encode(bytes))
+}
+
+pub fn hash_token(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn create_session(
+    db: &Database,
+    user_id: &str,
+    kind: &str,
+    label: Option<&str>,
+) -> rusqlite::Result<(String, String)> {
+    let prefix = match kind {
+        "api_key" => "onr_key",
+        "bearer" => "onr_tok",
+        _ => "onr_ses",
+    };
+    let raw = generate_token(prefix);
+    let token_hash = hash_token(&raw);
+    let now = now_unix();
+    let expires_at = if kind == "api_key" {
+        None
+    } else {
+        Some(now + SESSION_TTL_SECS)
+    };
+
+    db.with_conn(|c| {
+        c.execute(
+            "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![token_hash, user_id, kind, label, now, now, expires_at],
+        )
+    })?;
+
+    Ok((raw, token_hash))
+}
+
+pub fn session_cookie_header(raw_token: &str) -> String {
+    format!(
+        "{SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}"
+    )
+}
+
+pub fn clear_session_cookie_header() -> String {
+    format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+}
+
+/// Returns all library IDs readable by `user`: shared libraries, libraries owned by `user`,
+/// and libraries explicitly shared via `library_members`.
+pub fn accessible_library_ids(db: &Database, user: &AuthUser) -> rusqlite::Result<Vec<String>> {
+    db.with_conn(|c| {
+        let mut stmt = c.prepare(
+            "SELECT l.id
+             FROM libraries l
+             WHERE l.is_shared = 1
+                OR l.owner_user_id = ?1
+                OR EXISTS (
+                    SELECT 1 FROM library_members lm
+                    WHERE lm.library_id = l.id AND lm.user_id = ?1
+                )
+             ORDER BY l.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![user.id], |r| r.get(0))?;
+        rows.collect()
+    })
+}
+
+pub fn user_can_access_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
+    db.with_conn(|c| {
+        let found: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM libraries l
+                 WHERE l.id = ?1
+                   AND (l.is_shared = 1
+                        OR l.owner_user_id = ?2
+                        OR EXISTS (
+                            SELECT 1 FROM library_members lm
+                            WHERE lm.library_id = l.id AND lm.user_id = ?2
+                        ))",
+                params![library_id, user.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    })
+}
+
+pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
+    if user.is_admin() {
+        return Ok(true);
+    }
+    db.with_conn(|c| {
+        let found: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM libraries WHERE id = ?1 AND owner_user_id = ?2",
+                params![library_id, user.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    })
+}
+
+/// Serialized brute-force login tracker: 5 failed attempts -> 5m lockout,
+/// doubling per consecutive lockout up to 15m cap.
+#[derive(Clone, Default)]
+pub struct LoginGuard {
+    state: Arc<Mutex<HashMap<String, LockState>>>,
+}
+
+#[derive(Default)]
+struct LockState {
+    consecutive_failures: u32,
+    lockout_strikes: u32,
+    locked_until: i64,
+}
+
+impl LoginGuard {
+    pub fn check_locked(&self, key: &str) -> Option<i64> {
+        let now = now_unix();
+        let guard = self.state.lock().expect("login guard poisoned");
+        let entry = guard.get(&key.to_ascii_lowercase())?;
+        if entry.locked_until > now {
+            Some(entry.locked_until - now)
+        } else {
+            None
+        }
+    }
+
+    pub fn record_failure(&self, key: &str) -> Option<i64> {
+        let now = now_unix();
+        let mut guard = self.state.lock().expect("login guard poisoned");
+        let entry = guard.entry(key.to_ascii_lowercase()).or_default();
+        entry.consecutive_failures += 1;
+        if entry.consecutive_failures >= 5 {
+            entry.consecutive_failures = 0;
+            entry.lockout_strikes += 1;
+            let mins = (5i64 * (1i64 << (entry.lockout_strikes - 1).min(2))).min(15);
+            entry.locked_until = now + mins * 60;
+            Some(mins * 60)
+        } else {
+            None
+        }
+    }
+
+    pub fn record_success(&self, key: &str) {
+        let mut guard = self.state.lock().expect("login guard poisoned");
+        guard.remove(&key.to_ascii_lowercase());
+    }
+}

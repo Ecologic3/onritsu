@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -109,10 +110,34 @@ const TRACK_SELECT: &str = "
     FROM tracks
 ";
 
+fn in_clause(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
 pub async fn list_tracks(
     State(state): State<AppState>,
+    user: AuthUser,
     Query(query): Query<TrackQuery>,
 ) -> impl IntoResponse {
+    let allowed_libs = match accessible_library_ids(&state.db, &user) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    if allowed_libs.is_empty() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "tracks": Vec::<TrackDto>::new(), "count": 0 })),
+        )
+            .into_response();
+    }
+
     let limit = query.limit.unwrap_or(5000).clamp(1, 10000);
     let offset = query.offset.unwrap_or(0).max(0);
 
@@ -120,6 +145,11 @@ pub async fn list_tracks(
         let mut sql = String::from(TRACK_SELECT);
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+        clauses.push(format!("library_id IN ({})", in_clause(allowed_libs.len())));
+        for id in &allowed_libs {
+            values.push(id.clone().into());
+        }
 
         if let Some(lib_id) = query.library_id.filter(|s| !s.is_empty()) {
             clauses.push("library_id = ?".to_string());
@@ -140,16 +170,17 @@ pub async fn list_tracks(
         }
         if let Some(q) = query.q.filter(|s| !s.trim().is_empty()) {
             let pattern = format!("%{}%", q.trim());
-            clauses.push("(title LIKE ? OR artist LIKE ? OR COALESCE(album, '') LIKE ? OR rel_path LIKE ?)".to_string());
+            clauses.push(
+                "(title LIKE ? OR artist LIKE ? OR COALESCE(album, '') LIKE ? OR rel_path LIKE ?)"
+                    .to_string(),
+            );
             for _ in 0..4 {
                 values.push(pattern.clone().into());
             }
         }
 
-        if !clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clauses.join(" AND "));
-        }
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
         sql.push_str(
             " ORDER BY artist COLLATE NOCASE ASC,
                        COALESCE(album, '') COLLATE NOCASE ASC,
@@ -182,6 +213,7 @@ pub async fn list_tracks(
 
 pub async fn get_track(
     State(state): State<AppState>,
+    user: AuthUser,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let res = state.db.with_conn(|c| {
@@ -190,7 +222,16 @@ pub async fn get_track(
     });
 
     match res {
-        Ok(Some(track)) => (StatusCode::OK, Json(track)).into_response(),
+        Ok(Some(track)) => {
+            if !user_can_access_library(&state.db, &user, &track.library_id).unwrap_or(false) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "track_not_found" })),
+                )
+                    .into_response();
+            }
+            (StatusCode::OK, Json(track)).into_response()
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "track_not_found" })),
@@ -204,18 +245,40 @@ pub async fn get_track(
     }
 }
 
-pub async fn list_artists(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
+    let allowed_libs = match accessible_library_ids(&state.db, &user) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if allowed_libs.is_empty() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "artists": Vec::<ArtistSummary>::new() })),
+        )
+            .into_response();
+    }
+
     let res = state.db.with_conn(|c| {
-        let mut stmt = c.prepare(
+        let sql = format!(
             "SELECT artist,
                     COUNT(*) AS track_count,
                     COUNT(DISTINCT NULLIF(album, '')) AS album_count,
                     MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
              FROM tracks
+             WHERE library_id IN ({})
              GROUP BY artist
              ORDER BY artist COLLATE NOCASE ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
+            in_clause(allowed_libs.len())
+        );
+        let values: Vec<rusqlite::types::Value> = allowed_libs.into_iter().map(Into::into).collect();
+        let mut stmt = c.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| {
             Ok(ArtistSummary {
                 name: r.get(0)?,
                 track_count: r.get(1)?,
@@ -236,9 +299,27 @@ pub async fn list_artists(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-pub async fn list_albums(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
+    let allowed_libs = match accessible_library_ids(&state.db, &user) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if allowed_libs.is_empty() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "albums": Vec::<AlbumSummary>::new() })),
+        )
+            .into_response();
+    }
+
     let res = state.db.with_conn(|c| {
-        let mut stmt = c.prepare(
+        let sql = format!(
             "SELECT COALESCE(NULLIF(album, ''), 'Singles') AS album_name,
                     COALESCE(NULLIF(album_artist, ''), artist) AS display_artist,
                     MAX(year) AS year,
@@ -246,10 +327,14 @@ pub async fn list_albums(State(state): State<AppState>) -> impl IntoResponse {
                     SUM(duration_ms) AS total_duration_ms,
                     MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
              FROM tracks
+             WHERE library_id IN ({})
              GROUP BY album_name, display_artist
              ORDER BY album_name COLLATE NOCASE ASC, display_artist COLLATE NOCASE ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
+            in_clause(allowed_libs.len())
+        );
+        let values: Vec<rusqlite::types::Value> = allowed_libs.into_iter().map(Into::into).collect();
+        let mut stmt = c.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| {
             Ok(AlbumSummary {
                 name: r.get(0)?,
                 artist: r.get(1)?,
@@ -274,19 +359,47 @@ pub async fn list_albums(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn list_folders(
     State(state): State<AppState>,
+    user: AuthUser,
     Query(query): Query<FolderQuery>,
 ) -> impl IntoResponse {
+    let allowed_libs = match accessible_library_ids(&state.db, &user) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
     let current = query
         .path
         .unwrap_or_default()
         .trim_matches('/')
         .to_string();
 
+    if allowed_libs.is_empty() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "path": current,
+                "folders": Vec::<FolderEntry>::new(),
+                "tracks": Vec::<TrackDto>::new(),
+            })),
+        )
+            .into_response();
+    }
+
     let res = state.db.with_conn(|c| {
-        let mut sql = String::from(TRACK_SELECT);
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut sql = format!(
+            "{TRACK_SELECT} WHERE library_id IN ({})",
+            in_clause(allowed_libs.len())
+        );
+        let mut values: Vec<rusqlite::types::Value> =
+            allowed_libs.into_iter().map(Into::into).collect();
         if let Some(lib_id) = query.library_id.filter(|s| !s.is_empty()) {
-            sql.push_str(" WHERE library_id = ?");
+            sql.push_str(" AND library_id = ?");
             values.push(lib_id.into());
         }
         sql.push_str(" ORDER BY rel_path COLLATE NOCASE ASC");
@@ -312,7 +425,8 @@ pub async fn list_folders(
         format!("{current}/")
     };
 
-    let mut folder_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut folder_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     let mut direct_tracks: Vec<TrackDto> = Vec::new();
     let mut seen_subfolders = BTreeSet::new();
 

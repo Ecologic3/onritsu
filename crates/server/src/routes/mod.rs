@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod library;
 pub mod stream;
 pub mod tracks;
@@ -81,6 +82,17 @@ async fn serve_spa(uri: Uri) -> Response {
 pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/setup/status", get(auth::setup_status))
+        .route("/setup", post(auth::post_setup))
+        .route("/auth/login", post(auth::post_login))
+        .route("/auth/logout", post(auth::post_logout))
+        .route("/auth/me", get(auth::get_me))
+        .route("/auth/register", post(auth::post_register))
+        .route("/auth/api-keys", get(auth::list_api_keys).post(auth::create_api_key))
+        .route("/auth/api-keys/{id}", delete(auth::revoke_api_key))
+        .route("/admin/invites", get(auth::list_invites).post(auth::create_invite))
+        .route("/admin/invites/{id}", delete(auth::delete_invite))
+        .route("/admin/users", get(auth::list_users))
         .route("/libraries", get(library::get_libraries).post(library::post_library))
         .route("/libraries/{id}", delete(library::remove_library))
         .route("/libraries/{id}/scan", post(library::post_scan_library))

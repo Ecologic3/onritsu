@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import AuthView from './components/AuthView.svelte';
+  import SettingsView from './components/SettingsView.svelte';
   import {
+    ApiError,
     api,
     type AlbumSummary,
     type ArtistSummary,
@@ -8,11 +11,17 @@
     type HealthResponse,
     type LibraryRecord,
     type Track,
+    type UserInfo,
   } from './lib/api';
   import { formatDurationMs, formatSeconds } from './lib/format';
   import { player } from './lib/player.svelte';
 
-  type Tab = 'home' | 'songs' | 'artists' | 'albums' | 'folders' | 'libraries';
+  type Tab = 'home' | 'songs' | 'artists' | 'albums' | 'folders' | 'libraries' | 'settings';
+
+  let authReady = $state(false);
+  let setupRequired = $state(false);
+  let defaultMusicDir = $state<string | null>(null);
+  let currentUser = $state<UserInfo | null>(null);
 
   let tab = $state<Tab>('songs');
   let health = $state<HealthResponse | null>(null);
@@ -32,7 +41,61 @@
   // Add library form state
   let newLibName = $state('');
   let newLibPath = $state('');
+  let newLibShared = $state(false);
   let scanningId = $state<string | null>(null);
+
+  const isAdmin = $derived(currentUser?.role === 'owner' || currentUser?.role === 'admin');
+
+  function handleError(err: unknown, fallback: string) {
+    if (err instanceof ApiError && err.status === 401) {
+      currentUser = null;
+      return;
+    }
+    errorMsg = err instanceof Error ? err.message : fallback;
+  }
+
+  async function bootstrap() {
+    try {
+      const setup = await api.setupStatus();
+      setupRequired = setup.setup_required;
+      defaultMusicDir = setup.default_music_dir;
+
+      if (!setupRequired) {
+        try {
+          const me = await api.me();
+          currentUser = me.user;
+          newLibShared = me.user.role === 'owner' || me.user.role === 'admin';
+          await refreshOverview();
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 401)) {
+            errorMsg = err instanceof Error ? err.message : 'Unable to check session';
+          }
+        }
+      }
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Unable to reach Onritsu server';
+    } finally {
+      authReady = true;
+    }
+  }
+
+  async function onAuthenticated(user: UserInfo) {
+    currentUser = user;
+    setupRequired = false;
+    newLibShared = user.role === 'owner' || user.role === 'admin';
+    await refreshOverview();
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } catch {
+      // ignore network error on logout
+    }
+    currentUser = null;
+    tracks = [];
+    libraries = [];
+  }
 
   async function refreshOverview() {
     loading = true;
@@ -43,7 +106,7 @@
       libraries = libs.libraries;
       tracks = tr.tracks;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed loading Onritsu data';
+      handleError(err, 'Failed loading Onritsu data');
     } finally {
       loading = false;
     }
@@ -71,7 +134,7 @@
         libraries = res.libraries;
       }
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Request failed';
+      handleError(err, 'Request failed');
     }
   }
 
@@ -79,26 +142,42 @@
     tab = 'songs';
     selectedArtist = null;
     selectedAlbum = null;
-    const res = await api.tracks({ q: searchQuery || undefined });
-    tracks = res.tracks;
+    try {
+      const res = await api.tracks({ q: searchQuery || undefined });
+      tracks = res.tracks;
+    } catch (err) {
+      handleError(err, 'Search failed');
+    }
   }
 
   async function openArtist(name: string) {
     selectedArtist = name;
     selectedAlbum = null;
-    const res = await api.tracks({ artist: name });
-    tracks = res.tracks;
+    try {
+      const res = await api.tracks({ artist: name });
+      tracks = res.tracks;
+    } catch (err) {
+      handleError(err, 'Failed loading artist');
+    }
   }
 
   async function openAlbum(name: string) {
     selectedAlbum = name;
     selectedArtist = null;
-    const res = await api.tracks({ album: name });
-    tracks = res.tracks;
+    try {
+      const res = await api.tracks({ album: name });
+      tracks = res.tracks;
+    } catch (err) {
+      handleError(err, 'Failed loading album');
+    }
   }
 
   async function openFolder(path: string) {
-    folderListing = await api.folders(path);
+    try {
+      folderListing = await api.folders(path);
+    } catch (err) {
+      handleError(err, 'Failed loading folder');
+    }
   }
 
   async function handleAddLibrary(e: Event) {
@@ -107,14 +186,15 @@
     errorMsg = null;
     statusBanner = 'Scanning library...';
     try {
-      const res = await api.createLibrary(newLibName.trim(), newLibPath.trim());
+      const shared = isAdmin ? newLibShared : false;
+      const res = await api.createLibrary(newLibName.trim(), newLibPath.trim(), shared);
       newLibName = '';
       newLibPath = '';
       statusBanner = `Added "${res.library.name}": +${res.scan.added} tracks (${res.scan.errors} errors)`;
       await refreshOverview();
     } catch (err) {
       statusBanner = null;
-      errorMsg = err instanceof Error ? err.message : 'Failed to add library';
+      handleError(err, 'Failed to add library');
     }
   }
 
@@ -126,7 +206,7 @@
       statusBanner = `Scan done: +${rep.added} added, ${rep.updated} updated, ${rep.removed} removed, ${rep.skipped} unchanged`;
       await refreshOverview();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Scan failed';
+      handleError(err, 'Scan failed');
     } finally {
       scanningId = null;
     }
@@ -139,7 +219,7 @@
       statusBanner = 'Library removed from index (audio files on disk untouched)';
       await refreshOverview();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to remove library';
+      handleError(err, 'Failed to remove library');
     }
   }
 
@@ -156,8 +236,9 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (!currentUser) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.code === 'Space') {
       e.preventDefault();
       player.togglePlay();
@@ -171,135 +252,286 @@
   }
 
   onMount(() => {
-    void refreshOverview();
+    void bootstrap();
     window.addEventListener('keydown', handleKeydown);
     return () => window.removeEventListener('keydown', handleKeydown);
   });
 </script>
 
-<div class={['shell', { 'has-player': Boolean(player.currentTrack) }]}>
-  <aside class="sidebar">
-    <div class="brand">
-      <img src="/icon.svg" alt="Onritsu" class="logo" />
-      <div>
-        <div class="brand-name">Onritsu</div>
-        <div class="brand-sub">音律 {health ? `v${health.version}` : ''}</div>
-      </div>
-    </div>
-
-    <nav class="nav">
-      <button class={['nav-item', { active: tab === 'home' }]} onclick={() => loadTab('home')}>Home</button>
-      <button class={['nav-item', { active: tab === 'songs' }]} onclick={() => loadTab('songs')}>Songs</button>
-      <button class={['nav-item', { active: tab === 'artists' }]} onclick={() => loadTab('artists')}>Artists</button>
-      <button class={['nav-item', { active: tab === 'albums' }]} onclick={() => loadTab('albums')}>Albums</button>
-      <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
-      <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
-    </nav>
-  </aside>
-
-  <main class="main">
-    <header class="topbar">
-      <form class="search-form" onsubmit={(e) => { e.preventDefault(); void runSearch(); }}>
-        <input
-          type="search"
-          placeholder="Search songs, artists, albums..."
-          bind:value={searchQuery}
-        />
-        {#if searchQuery}
-          <button
-            type="button"
-            class="ghost-btn"
-            onclick={() => {
-              searchQuery = '';
-              void runSearch();
-            }}
-          >Clear</button>
-        {/if}
-      </form>
-      <div class="topbar-meta">
-        {#if health}
-          <span class="pill">{health.track_count} tracks</span>
-        {/if}
-      </div>
-    </header>
-
-    {#if errorMsg}
-      <div class="banner error">{errorMsg}</div>
-    {/if}
-    {#if statusBanner}
-      <div class="banner info">{statusBanner}</div>
-    {/if}
-
-    {#if tab === 'home'}
-      <section class="section">
-        <h1>Welcome to Onritsu</h1>
-        <div class="stat-grid">
-          <div class="card">
-            <span class="label">Tracks</span>
-            <strong class="value ok">{health?.track_count ?? 0}</strong>
-          </div>
-          <div class="card">
-            <span class="label">Libraries</span>
-            <strong class="value">{libraries.length}</strong>
-          </div>
-          <div class="card">
-            <span class="label">Status</span>
-            <strong class="value">{health?.status ?? '...'}</strong>
-          </div>
+{#if !authReady}
+  <div class="boot">Connecting to Onritsu...</div>
+{:else if !currentUser}
+  <AuthView {setupRequired} {defaultMusicDir} {onAuthenticated} />
+{:else}
+  <div class={['shell', { 'has-player': Boolean(player.currentTrack) }]}>
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/icon.svg" alt="Onritsu" class="logo" />
+        <div>
+          <div class="brand-name">Onritsu</div>
+          <div class="brand-sub">音律 {health ? `v${health.version}` : ''}</div>
         </div>
+      </div>
 
-        {#if tracks.length === 0 && !loading}
-          <div class="empty">
-            <p>No music indexed yet. Point Onritsu at a local folder in <strong>Libraries</strong> to start playing.</p>
-            <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
-          </div>
-        {:else}
-          <h2>Quick Play</h2>
-          <div class="track-list">
-            {#each tracks.slice(0, 20) as track, i (track.id)}
-              <button
-                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                onclick={() => player.playList(tracks, i)}
-              >
-                <div class="thumb">
-                  {#if track.has_cover}
-                    <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                  {:else}
-                    <span>♪</span>
-                  {/if}
-                </div>
-                <div class="track-meta">
-                  <div class="track-title">{track.title}</div>
-                  <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
-                </div>
-                <span class="badge">{track.format}</span>
-                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
-    {:else if tab === 'songs'}
-      <section class="section">
-        <div class="section-head">
-          <h1>Songs</h1>
-          {#if tracks.length > 0}
-            <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play All</button>
+      <nav class="nav">
+        <button class={['nav-item', { active: tab === 'home' }]} onclick={() => loadTab('home')}>Home</button>
+        <button class={['nav-item', { active: tab === 'songs' }]} onclick={() => loadTab('songs')}>Songs</button>
+        <button class={['nav-item', { active: tab === 'artists' }]} onclick={() => loadTab('artists')}>Artists</button>
+        <button class={['nav-item', { active: tab === 'albums' }]} onclick={() => loadTab('albums')}>Albums</button>
+        <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
+        <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
+        <button class={['nav-item', { active: tab === 'settings' }]} onclick={() => loadTab('settings')}>Settings</button>
+      </nav>
+
+      <div class="user-foot">
+        <span class="user-name">{currentUser.username}</span>
+        <span class="role-tag">{currentUser.role}</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <form class="search-form" onsubmit={(e) => { e.preventDefault(); void runSearch(); }}>
+          <input
+            type="search"
+            placeholder="Search songs, artists, albums..."
+            bind:value={searchQuery}
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              class="ghost-btn"
+              onclick={() => {
+                searchQuery = '';
+                void runSearch();
+              }}
+            >Clear</button>
           {/if}
+        </form>
+        <div class="topbar-meta">
+          <span class="pill">{tracks.length} shown</span>
         </div>
-        {#if tracks.length === 0 && !loading}
-          <div class="empty">
-            <p>{searchQuery ? 'No tracks match your search.' : 'No tracks indexed yet.'}</p>
-            {#if !searchQuery}
+      </header>
+
+      {#if errorMsg}
+        <div class="banner error">{errorMsg}</div>
+      {/if}
+      {#if statusBanner}
+        <div class="banner info">{statusBanner}</div>
+      {/if}
+
+      {#if tab === 'home'}
+        <section class="section">
+          <h1>Welcome, {currentUser.username}</h1>
+          <div class="stat-grid">
+            <div class="card">
+              <span class="label">Visible Tracks</span>
+              <strong class="value ok">{tracks.length}</strong>
+            </div>
+            <div class="card">
+              <span class="label">Libraries</span>
+              <strong class="value">{libraries.length}</strong>
+            </div>
+            <div class="card">
+              <span class="label">Server</span>
+              <strong class="value">{health?.status ?? '...'}</strong>
+            </div>
+          </div>
+
+          {#if tracks.length === 0 && !loading}
+            <div class="empty">
+              <p>No music indexed yet. Point Onritsu at a local folder in <strong>Libraries</strong> to start playing.</p>
               <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
+            </div>
+          {:else}
+            <h2>Quick Play</h2>
+            <div class="track-list">
+              {#each tracks.slice(0, 20) as track, i (track.id)}
+                <button
+                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                  onclick={() => player.playList(tracks, i)}
+                >
+                  <div class="thumb">
+                    {#if track.has_cover}
+                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                    {:else}
+                      <span>♪</span>
+                    {/if}
+                  </div>
+                  <div class="track-meta">
+                    <div class="track-title">{track.title}</div>
+                    <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+                  </div>
+                  <span class="badge">{track.format}</span>
+                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {:else if tab === 'songs'}
+        <section class="section">
+          <div class="section-head">
+            <h1>Songs</h1>
+            {#if tracks.length > 0}
+              <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play All</button>
             {/if}
           </div>
-        {:else}
+          {#if tracks.length === 0 && !loading}
+            <div class="empty">
+              <p>{searchQuery ? 'No tracks match your search.' : 'No tracks indexed yet.'}</p>
+              {#if !searchQuery}
+                <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
+              {/if}
+            </div>
+          {:else}
+            <div class="track-list">
+              {#each tracks as track, i (track.id)}
+                <button
+                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                  onclick={() => player.playList(tracks, i)}
+                >
+                  <div class="thumb">
+                    {#if track.has_cover}
+                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                    {:else}
+                      <span>♪</span>
+                    {/if}
+                  </div>
+                  <div class="track-meta">
+                    <div class="track-title">{track.title}</div>
+                    <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+                  </div>
+                  <span class="badge">{track.format}</span>
+                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {:else if tab === 'artists'}
+        <section class="section">
+          {#if selectedArtist}
+            <div class="section-head">
+              <div>
+                <button class="ghost-btn" onclick={() => { selectedArtist = null; }}>← All Artists</button>
+                <h1>{selectedArtist}</h1>
+              </div>
+              {#if tracks.length > 0}
+                <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Artist</button>
+              {/if}
+            </div>
+            <div class="track-list">
+              {#each tracks as track, i (track.id)}
+                <button
+                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                  onclick={() => player.playList(tracks, i)}
+                >
+                  <div class="thumb">
+                    {#if track.has_cover}
+                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                    {:else}
+                      <span>♪</span>
+                    {/if}
+                  </div>
+                  <div class="track-meta">
+                    <div class="track-title">{track.title}</div>
+                    <div class="track-sub">{track.album ?? 'Single'}</div>
+                  </div>
+                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <h1>Artists</h1>
+            <div class="media-grid">
+              {#each artists as artist (artist.name)}
+                <button class="media-card" onclick={() => openArtist(artist.name)}>
+                  <div class="cover-box round">
+                    {#if artist.cover_track_id}
+                      <img src={api.coverUrl(artist.cover_track_id, 256)} alt="" loading="lazy" />
+                    {:else}
+                      <span>♪</span>
+                    {/if}
+                  </div>
+                  <div class="media-title">{artist.name}</div>
+                  <div class="media-sub">{artist.track_count} tracks · {artist.album_count} albums</div>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {:else if tab === 'albums'}
+        <section class="section">
+          {#if selectedAlbum}
+            <div class="section-head">
+              <div>
+                <button class="ghost-btn" onclick={() => { selectedAlbum = null; }}>← All Albums</button>
+                <h1>{selectedAlbum}</h1>
+              </div>
+              {#if tracks.length > 0}
+                <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Album</button>
+              {/if}
+            </div>
+            <div class="track-list">
+              {#each tracks as track, i (track.id)}
+                <button
+                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                  onclick={() => player.playList(tracks, i)}
+                >
+                  <span class="track-num">{track.track_number ?? i + 1}</span>
+                  <div class="track-meta">
+                    <div class="track-title">{track.title}</div>
+                    <div class="track-sub">{track.artist}</div>
+                  </div>
+                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <h1>Albums</h1>
+            <div class="media-grid">
+              {#each albums as album (`${album.artist}-${album.name}`)}
+                <button class="media-card" onclick={() => openAlbum(album.name)}>
+                  <div class="cover-box">
+                    {#if album.cover_track_id}
+                      <img src={api.coverUrl(album.cover_track_id, 256)} alt="" loading="lazy" />
+                    {:else}
+                      <span>♪</span>
+                    {/if}
+                  </div>
+                  <div class="media-title">{album.name}</div>
+                  <div class="media-sub">
+                    {album.artist}{album.year ? ` · ${album.year}` : ''} · {album.track_count} tracks
+                  </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {:else if tab === 'folders'}
+        <section class="section">
+          <h1>Folders</h1>
+          <div class="breadcrumbs">
+            {#each folderBreadcrumbs(folderListing.path) as crumb, idx (crumb.path)}
+              {#if idx > 0}<span class="sep">/</span>{/if}
+              <button class="ghost-btn" onclick={() => openFolder(crumb.path)}>{crumb.label}</button>
+            {/each}
+          </div>
           <div class="track-list">
-            {#each tracks as track, i (track.id)}
+            {#each folderListing.folders as dir (dir.path)}
+              <button class="track-row" onclick={() => openFolder(dir.path)}>
+                <div class="thumb">📁</div>
+                <div class="track-meta">
+                  <div class="track-title">{dir.name}</div>
+                  <div class="track-sub">{dir.track_count} tracks</div>
+                </div>
+              </button>
+            {/each}
+            {#each folderListing.tracks as track, i (track.id)}
               <button
                 class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                onclick={() => player.playList(tracks, i)}
+                onclick={() => player.playList(folderListing.tracks, i)}
               >
                 <div class="thumb">
                   {#if track.has_cover}
@@ -308,88 +540,6 @@
                     <span>♪</span>
                   {/if}
                 </div>
-                <div class="track-meta">
-                  <div class="track-title">{track.title}</div>
-                  <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
-                </div>
-                <span class="badge">{track.format}</span>
-                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
-    {:else if tab === 'artists'}
-      <section class="section">
-        {#if selectedArtist}
-          <div class="section-head">
-            <div>
-              <button class="ghost-btn" onclick={() => { selectedArtist = null; }}>← All Artists</button>
-              <h1>{selectedArtist}</h1>
-            </div>
-            {#if tracks.length > 0}
-              <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Artist</button>
-            {/if}
-          </div>
-          <div class="track-list">
-            {#each tracks as track, i (track.id)}
-              <button
-                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                onclick={() => player.playList(tracks, i)}
-              >
-                <div class="thumb">
-                  {#if track.has_cover}
-                    <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                  {:else}
-                    <span>♪</span>
-                  {/if}
-                </div>
-                <div class="track-meta">
-                  <div class="track-title">{track.title}</div>
-                  <div class="track-sub">{track.album ?? 'Single'}</div>
-                </div>
-                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-              </button>
-            {/each}
-          </div>
-        {:else}
-          <h1>Artists</h1>
-          <div class="media-grid">
-            {#each artists as artist (artist.name)}
-              <button class="media-card" onclick={() => openArtist(artist.name)}>
-                <div class="cover-box round">
-                  {#if artist.cover_track_id}
-                    <img src={api.coverUrl(artist.cover_track_id, 256)} alt="" loading="lazy" />
-                  {:else}
-                    <span>♪</span>
-                  {/if}
-                </div>
-                <div class="media-title">{artist.name}</div>
-                <div class="media-sub">{artist.track_count} tracks · {artist.album_count} albums</div>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
-    {:else if tab === 'albums'}
-      <section class="section">
-        {#if selectedAlbum}
-          <div class="section-head">
-            <div>
-              <button class="ghost-btn" onclick={() => { selectedAlbum = null; }}>← All Albums</button>
-              <h1>{selectedAlbum}</h1>
-            </div>
-            {#if tracks.length > 0}
-              <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Album</button>
-            {/if}
-          </div>
-          <div class="track-list">
-            {#each tracks as track, i (track.id)}
-              <button
-                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                onclick={() => player.playList(tracks, i)}
-              >
-                <span class="track-num">{track.track_number ?? i + 1}</span>
                 <div class="track-meta">
                   <div class="track-title">{track.title}</div>
                   <div class="track-sub">{track.artist}</div>
@@ -398,164 +548,124 @@
               </button>
             {/each}
           </div>
-        {:else}
-          <h1>Albums</h1>
-          <div class="media-grid">
-            {#each albums as album (`${album.artist}-${album.name}`)}
-              <button class="media-card" onclick={() => openAlbum(album.name)}>
-                <div class="cover-box">
-                  {#if album.cover_track_id}
-                    <img src={api.coverUrl(album.cover_track_id, 256)} alt="" loading="lazy" />
-                  {:else}
-                    <span>♪</span>
-                  {/if}
+        </section>
+      {:else if tab === 'libraries'}
+        <section class="section">
+          <h1>Libraries</h1>
+          <form class="lib-form card" onsubmit={handleAddLibrary}>
+            <h3>Add Music Folder</h3>
+            <div class="lib-inputs">
+              <input type="text" placeholder="Library name (e.g. Main Music)" bind:value={newLibName} required />
+              <input type="text" placeholder="Absolute folder path (e.g. /srv/media/music)" bind:value={newLibPath} required />
+              <button type="submit" class="primary-btn">Add & Scan</button>
+            </div>
+            {#if isAdmin}
+              <label class="share-toggle">
+                <input type="checkbox" bind:checked={newLibShared} />
+                <span>Shared library (visible to all users on this server)</span>
+              </label>
+            {/if}
+          </form>
+
+          <div class="lib-list">
+            {#each libraries as lib (lib.id)}
+              <div class="card lib-row">
+                <div>
+                  <div class="lib-title-row">
+                    <span class="track-title">{lib.name}</span>
+                    <span class="badge">{lib.is_shared ? 'Shared' : 'Private'}</span>
+                  </div>
+                  <div class="track-sub mono">{lib.root_path}</div>
+                  <div class="track-sub">{lib.track_count} tracks indexed</div>
                 </div>
-                <div class="media-title">{album.name}</div>
-                <div class="media-sub">
-                  {album.artist}{album.year ? ` · ${album.year}` : ''} · {album.track_count} tracks
-                </div>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
-    {:else if tab === 'folders'}
-      <section class="section">
-        <h1>Folders</h1>
-        <div class="breadcrumbs">
-          {#each folderBreadcrumbs(folderListing.path) as crumb, idx (crumb.path)}
-            {#if idx > 0}<span class="sep">/</span>{/if}
-            <button class="ghost-btn" onclick={() => openFolder(crumb.path)}>{crumb.label}</button>
-          {/each}
-        </div>
-        <div class="track-list">
-          {#each folderListing.folders as dir (dir.path)}
-            <button class="track-row" onclick={() => openFolder(dir.path)}>
-              <div class="thumb">📁</div>
-              <div class="track-meta">
-                <div class="track-title">{dir.name}</div>
-                <div class="track-sub">{dir.track_count} tracks</div>
-              </div>
-            </button>
-          {/each}
-          {#each folderListing.tracks as track, i (track.id)}
-            <button
-              class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-              onclick={() => player.playList(folderListing.tracks, i)}
-            >
-              <div class="thumb">
-                {#if track.has_cover}
-                  <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                {:else}
-                  <span>♪</span>
+                {#if isAdmin || lib.owner_user_id === currentUser.id}
+                  <div class="lib-actions">
+                    <button
+                      class="ghost-btn"
+                      disabled={scanningId === lib.id}
+                      onclick={() => handleRescan(lib.id)}
+                    >
+                      {scanningId === lib.id ? 'Scanning...' : 'Rescan'}
+                    </button>
+                    <button class="ghost-btn danger" onclick={() => handleDeleteLibrary(lib.id)}>Remove</button>
+                  </div>
                 {/if}
               </div>
-              <div class="track-meta">
-                <div class="track-title">{track.title}</div>
-                <div class="track-sub">{track.artist}</div>
-              </div>
-              <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-            </button>
-          {/each}
-        </div>
-      </section>
-    {:else if tab === 'libraries'}
-      <section class="section">
-        <h1>Libraries</h1>
-        <form class="lib-form card" onsubmit={handleAddLibrary}>
-          <h3>Add Music Folder</h3>
-          <div class="lib-inputs">
-            <input type="text" placeholder="Library name (e.g. Main Music)" bind:value={newLibName} required />
-            <input type="text" placeholder="Absolute folder path (e.g. /srv/media/music)" bind:value={newLibPath} required />
-            <button type="submit" class="primary-btn">Add & Scan</button>
+            {/each}
           </div>
-        </form>
+        </section>
+      {:else if tab === 'settings'}
+        <SettingsView user={currentUser} onLogout={handleLogout} />
+      {/if}
+    </main>
 
-        <div class="lib-list">
-          {#each libraries as lib (lib.id)}
-            <div class="card lib-row">
-              <div>
-                <div class="track-title">{lib.name}</div>
-                <div class="track-sub mono">{lib.root_path}</div>
-                <div class="track-sub">{lib.track_count} tracks indexed</div>
-              </div>
-              <div class="lib-actions">
-                <button
-                  class="ghost-btn"
-                  disabled={scanningId === lib.id}
-                  onclick={() => handleRescan(lib.id)}
-                >
-                  {scanningId === lib.id ? 'Scanning...' : 'Rescan'}
-                </button>
-                <button class="ghost-btn danger" onclick={() => handleDeleteLibrary(lib.id)}>Remove</button>
-              </div>
-            </div>
-          {/each}
+    {#if player.currentTrack}
+      <footer class="player-bar">
+        <div class="now-info">
+          <div class="thumb lg">
+            {#if player.currentTrack.has_cover}
+              <img src={api.coverUrl(player.currentTrack.id, 128)} alt="" />
+            {:else}
+              <span>♪</span>
+            {/if}
+          </div>
+          <div class="track-meta">
+            <div class="track-title">{player.currentTrack.title}</div>
+            <div class="track-sub">{player.currentTrack.artist}</div>
+          </div>
         </div>
-      </section>
-    {/if}
-  </main>
 
-  {#if player.currentTrack}
-    <footer class="player-bar">
-      <div class="now-info">
-        <div class="thumb lg">
-          {#if player.currentTrack.has_cover}
-            <img src={api.coverUrl(player.currentTrack.id, 128)} alt="" />
-          {:else}
-            <span>♪</span>
-          {/if}
+        <div class="controls-center">
+          <div class="transport">
+            <button class={['icon-btn', { on: player.shuffle }]} onclick={() => player.toggleShuffle()} title="Shuffle">⇄</button>
+            <button class="icon-btn" onclick={() => player.prev()} title="Previous">⏮</button>
+            <button class="play-btn" onclick={() => player.togglePlay()} title="Play / Pause">
+              {player.playing ? '⏸' : '▶'}
+            </button>
+            <button class="icon-btn" onclick={() => player.next()} title="Next">⏭</button>
+            <button class={['icon-btn', { on: player.repeat !== 'off' }]} onclick={() => player.cycleRepeat()} title="Repeat">
+              {player.repeat === 'one' ? '↻1' : '↻'}
+            </button>
+          </div>
+          <div class="scrubber">
+            <span class="time">{formatSeconds(player.currentTime)}</span>
+            <input
+              type="range"
+              min="0"
+              max={player.duration || 1}
+              step="0.25"
+              value={player.currentTime}
+              oninput={(e) => player.seek(Number((e.currentTarget as HTMLInputElement).value))}
+            />
+            <span class="time">{formatSeconds(player.duration)}</span>
+          </div>
         </div>
-        <div class="track-meta">
-          <div class="track-title">{player.currentTrack.title}</div>
-          <div class="track-sub">{player.currentTrack.artist}</div>
-        </div>
-      </div>
 
-      <div class="controls-center">
-        <div class="transport">
-          <button class={['icon-btn', { on: player.shuffle }]} onclick={() => player.toggleShuffle()} title="Shuffle">⇄</button>
-          <button class="icon-btn" onclick={() => player.prev()} title="Previous">⏮</button>
-          <button class="play-btn" onclick={() => player.togglePlay()} title="Play / Pause">
-            {player.playing ? '⏸' : '▶'}
+        <div class="vol-controls">
+          <button class="icon-btn" onclick={() => player.toggleMute()} title="Mute">
+            {player.muted || player.volume === 0 ? '🔇' : '🔊'}
           </button>
-          <button class="icon-btn" onclick={() => player.next()} title="Next">⏭</button>
-          <button class={['icon-btn', { on: player.repeat !== 'off' }]} onclick={() => player.cycleRepeat()} title="Repeat">
-            {player.repeat === 'one' ? '↻1' : '↻'}
-          </button>
-        </div>
-        <div class="scrubber">
-          <span class="time">{formatSeconds(player.currentTime)}</span>
           <input
             type="range"
             min="0"
-            max={player.duration || 1}
-            step="0.25"
-            value={player.currentTime}
-            oninput={(e) => player.seek(Number((e.currentTarget as HTMLInputElement).value))}
+            max="1"
+            step="0.02"
+            value={player.muted ? 0 : player.volume}
+            oninput={(e) => player.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
           />
-          <span class="time">{formatSeconds(player.duration)}</span>
         </div>
-      </div>
-
-      <div class="vol-controls">
-        <button class="icon-btn" onclick={() => player.toggleMute()} title="Mute">
-          {player.muted || player.volume === 0 ? '🔇' : '🔊'}
-        </button>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.02"
-          value={player.muted ? 0 : player.volume}
-          oninput={(e) => player.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
-        />
-      </div>
-    </footer>
-  {/if}
-</div>
+      </footer>
+    {/if}
+  </div>
+{/if}
 
 <style>
+  .boot {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+  }
   .shell {
     display: grid;
     grid-template-columns: 232px 1fr;
@@ -599,6 +709,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    flex: 1;
   }
   .nav-item {
     all: unset;
@@ -617,6 +728,27 @@
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 600;
+  }
+
+  .user-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-size: 0.84rem;
+  }
+  .user-name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .role-tag {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--accent);
   }
 
   .main {
@@ -892,6 +1024,14 @@
     grid-template-columns: 1fr 1.6fr auto;
     gap: 10px;
   }
+  .share-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
   .lib-list {
     margin-top: 16px;
     display: flex;
@@ -903,6 +1043,12 @@
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+  }
+  .lib-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 2px;
   }
   .lib-actions {
     display: flex;
@@ -1044,6 +1190,9 @@
     .nav {
       flex-direction: row;
       overflow-x: auto;
+    }
+    .user-foot {
+      display: none;
     }
     .main {
       padding: 18px 16px 112px;

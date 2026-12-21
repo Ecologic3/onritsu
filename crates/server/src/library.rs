@@ -60,6 +60,35 @@ pub fn list_libraries(db: &Database) -> rusqlite::Result<Vec<LibraryRecord>> {
     })
 }
 
+pub fn list_libraries_for_user(db: &Database, user_id: &str) -> rusqlite::Result<Vec<LibraryRecord>> {
+    db.with_conn(|c| {
+        let mut stmt = c.prepare(
+            "SELECT l.id, l.name, l.root_path, l.owner_user_id, l.is_shared, l.created_at,
+                    (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id) AS track_count
+             FROM libraries l
+             WHERE l.is_shared = 1
+                OR l.owner_user_id = ?1
+                OR EXISTS (
+                    SELECT 1 FROM library_members lm
+                    WHERE lm.library_id = l.id AND lm.user_id = ?1
+                )
+             ORDER BY l.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |r| {
+            Ok(LibraryRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                root_path: r.get(2)?,
+                owner_user_id: r.get(3)?,
+                is_shared: r.get::<_, i64>(4)? != 0,
+                created_at: r.get(5)?,
+                track_count: r.get(6)?,
+            })
+        })?;
+        rows.collect()
+    })
+}
+
 pub fn create_library(
     db: &Database,
     name: &str,
