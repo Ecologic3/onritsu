@@ -87,6 +87,8 @@ export interface Track {
   cover_hash: string | null;
   replay_gain_db: number | null;
   created_at: number;
+  is_favorite: boolean;
+  play_count: number;
 }
 
 export interface ArtistSummary {
@@ -115,6 +117,49 @@ export interface FolderListing {
   path: string;
   folders: FolderEntry[];
   tracks: Track[];
+}
+
+export interface PlaylistSummary {
+  id: string;
+  name: string;
+  sort_order: number;
+  track_count: number;
+  cover_track_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SmartPlaylistSummary {
+  kind: string;
+  name: string;
+  description: string;
+  track_count: number;
+}
+
+export interface StatsResponse {
+  range: string;
+  total_plays: number;
+  total_listened_ms: number;
+  completed_plays: number;
+  top_tracks: Array<{
+    track_id: string;
+    title: string;
+    artist: string;
+    album: string | null;
+    has_cover: boolean;
+    plays: number;
+    listened_ms: number;
+  }>;
+  top_artists: Array<{
+    artist: string;
+    plays: number;
+    listened_ms: number;
+  }>;
+  daily: Array<{
+    day: string;
+    plays: number;
+    listened_ms: number;
+  }>;
 }
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -202,12 +247,13 @@ export const api = {
     apiJson<void>(`/api/v1/libraries/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  tracks: (params?: { q?: string; artist?: string; album?: string; folder?: string }) => {
+  tracks: (params?: { q?: string; artist?: string; album?: string; folder?: string; favorites?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     if (params?.artist) qs.set('artist', params.artist);
     if (params?.album) qs.set('album', params.album);
     if (params?.folder) qs.set('folder', params.folder);
+    if (params?.favorites) qs.set('favorites', 'true');
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiJson<{ tracks: Track[]; count: number }>(`/api/v1/tracks${suffix}`);
   },
@@ -217,6 +263,104 @@ export const api = {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return apiJson<FolderListing>(`/api/v1/folders${qs}`);
   },
+  waveform: (trackId: string) =>
+    apiJson<{ peaks: number[] }>(`/api/v1/tracks/${encodeURIComponent(trackId)}/waveform`),
+
+  playlists: () => apiJson<{ playlists: PlaylistSummary[] }>('/api/v1/playlists'),
+  createPlaylist: (name: string) =>
+    apiJson<{ playlist: PlaylistSummary }>('/api/v1/playlists', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  getPlaylist: (id: string) =>
+    apiJson<{ playlist: PlaylistSummary; tracks: Track[] }>(
+      `/api/v1/playlists/${encodeURIComponent(id)}`,
+    ),
+  renamePlaylist: (id: string, name: string) =>
+    apiJson<void>(`/api/v1/playlists/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  deletePlaylist: (id: string) =>
+    apiJson<void>(`/api/v1/playlists/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  reorderPlaylists: (ids: string[]) =>
+    apiJson<void>('/api/v1/playlists/order', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    }),
+  appendPlaylistTracks: (id: string, track_ids: string[]) =>
+    apiJson<{ added: number }>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track_ids }),
+    }),
+  replacePlaylistTracks: (id: string, track_ids: string[]) =>
+    apiJson<void>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track_ids }),
+    }),
+  removePlaylistTracks: (id: string, track_ids: string[]) =>
+    apiJson<void>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track_ids }),
+    }),
+  importM3u8: (name: string, content: string) =>
+    apiJson<{ playlist_id: string; name: string; matched: number; unmatched: number }>(
+      '/api/v1/playlists/import-m3u8',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, content }),
+      },
+    ),
+
+  smartPlaylists: () => apiJson<{ smart_playlists: SmartPlaylistSummary[] }>('/api/v1/smart-playlists'),
+  getSmartPlaylist: (kind: string) =>
+    apiJson<{ kind: string; name: string; tracks: Track[] }>(
+      `/api/v1/smart-playlists/${encodeURIComponent(kind)}`,
+    ),
+  addFavorite: (trackId: string) =>
+    apiJson<void>(`/api/v1/favorites/${encodeURIComponent(trackId)}`, { method: 'POST' }),
+  removeFavorite: (trackId: string) =>
+    apiJson<void>(`/api/v1/favorites/${encodeURIComponent(trackId)}`, { method: 'DELETE' }),
+
+  recordPlays: (
+    plays: Array<{
+      id?: string;
+      track_id: string;
+      started_at: number;
+      listened_ms: number;
+      duration_ms: number;
+      completed: boolean;
+      skipped: boolean;
+      source?: string;
+    }>,
+  ) =>
+    apiJson<{ recorded: number }>('/api/v1/plays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plays }),
+    }),
+  stats: (range: 'week' | 'month' | 'year' | 'all' = 'month') =>
+    apiJson<StatsResponse>(`/api/v1/stats?range=${range}`),
+  postNowPlaying: (body: {
+    track_id: string | null;
+    position_ms: number;
+    speed: number;
+    playing: boolean;
+    source?: string;
+  }) =>
+    apiJson<void>('/api/v1/now-playing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, source: body.source ?? 'web' }),
+    }),
+
   streamUrl: (trackId: string) => `/api/v1/tracks/${encodeURIComponent(trackId)}/stream`,
   coverUrl: (trackId: string, size = 256) =>
     `/api/v1/tracks/${encodeURIComponent(trackId)}/cover?size=${size}`,

@@ -1,0 +1,319 @@
+<script lang="ts">
+  import { EQ_FREQS, EQ_PRESETS, player } from '../lib/player.svelte';
+  import { formatSeconds } from '../lib/format';
+
+  interface Props {
+    open: boolean;
+    onClose: () => void;
+  }
+
+  let { open, onClose }: Props = $props();
+  let mode = $state<'queue' | 'audio'>('queue');
+
+  function formatFreq(hz: number): string {
+    return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
+  }
+</script>
+
+{#if open}
+  <aside class="drawer">
+    <div class="drawer-head">
+      <div class="tabs">
+        <button class={['tab', { active: mode === 'queue' }]} onclick={() => { mode = 'queue'; }}>
+          Queue ({player.queue.length})
+        </button>
+        <button class={['tab', { active: mode === 'audio' }]} onclick={() => { mode = 'audio'; }}>
+          Audio & EQ
+        </button>
+      </div>
+      <button class="close-btn" onclick={onClose} title="Close">✕</button>
+    </div>
+
+    {#if mode === 'queue'}
+      <div class="drawer-body">
+        {#each player.queue as track, i (`${track.id}-${i}`)}
+          <div class={['q-row', { current: i === player.index }]}>
+            <button class="q-main" onclick={() => player.loadIndex(i, true)}>
+              <div class="q-title">{track.title}</div>
+              <div class="q-sub">{track.artist}</div>
+            </button>
+            <div class="q-actions">
+              <button class="mini" onclick={() => player.moveQueueItem(i, i - 1)} title="Move up">↑</button>
+              <button class="mini" onclick={() => player.moveQueueItem(i, i + 1)} title="Move down">↓</button>
+              <button class="mini" onclick={() => player.removeFromQueue(i)} title="Remove">✕</button>
+            </div>
+          </div>
+        {:else}
+          <div class="muted">Queue is empty.</div>
+        {/each}
+      </div>
+    {:else}
+      <div class="drawer-body audio-controls">
+        <label class="toggle-row">
+          <div>
+            <strong>Even Volume (EBU R128)</strong>
+            <div class="sub">
+              {#if player.currentTrack?.replay_gain_db != null}
+                Track gain: {player.currentTrack.replay_gain_db > 0 ? '+' : ''}{player.currentTrack.replay_gain_db.toFixed(2)} dB
+              {:else}
+                Measuring loudness in background
+              {/if}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={player.evenVolume}
+            onchange={(e) => player.setEvenVolume((e.currentTarget as HTMLInputElement).checked)}
+          />
+        </label>
+
+        <div class="control-block">
+          <div class="ctrl-head">
+            <span>Playback Speed</span>
+            <span class="mono">{player.speed.toFixed(2)}x</span>
+          </div>
+          <input
+            type="range"
+            min="0.5"
+            max="2.0"
+            step="0.05"
+            value={player.speed}
+            oninput={(e) => player.setSpeed(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+        </div>
+
+        <div class="control-block">
+          <div class="ctrl-head">
+            <span>Crossfade</span>
+            <span class="mono">{player.crossfadeSecs === 0 ? 'Gapless (0s)' : `${player.crossfadeSecs}s`}</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="12"
+            step="1"
+            value={player.crossfadeSecs}
+            oninput={(e) => player.setCrossfade(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+        </div>
+
+        <div class="control-block">
+          <div class="ctrl-head">
+            <span>Sleep Timer</span>
+            <span class="mono">
+              {#if player.sleepEndOfTrack}
+                End of track
+              {:else if player.sleepRemainingSec > 0}
+                {formatSeconds(player.sleepRemainingSec)}
+              {:else}
+                Off
+              {/if}
+            </span>
+          </div>
+          <div class="chip-row">
+            <button class="chip" onclick={() => player.setSleepTimer(null)}>Off</button>
+            <button class="chip" onclick={() => player.setSleepTimer(15)}>15m</button>
+            <button class="chip" onclick={() => player.setSleepTimer(30)}>30m</button>
+            <button class="chip" onclick={() => player.setSleepTimer(60)}>60m</button>
+            <button class="chip" onclick={() => player.setSleepTimer('end')}>Track end</button>
+          </div>
+        </div>
+
+        <div class="control-block">
+          <label class="toggle-row">
+            <strong>10-Band Equalizer</strong>
+            <input
+              type="checkbox"
+              checked={player.eqEnabled}
+              onchange={(e) => player.setEqEnabled((e.currentTarget as HTMLInputElement).checked)}
+            />
+          </label>
+          <div class="chip-row">
+            {#each Object.keys(EQ_PRESETS) as preset (preset)}
+              <button class="chip" onclick={() => player.applyEqPreset(preset)}>{preset}</button>
+            {/each}
+          </div>
+          <div class="eq-grid">
+            {#each EQ_FREQS as hz, i (hz)}
+              <div class="eq-col">
+                <span class="eq-db">{player.eqBands[i] > 0 ? `+${player.eqBands[i]}` : player.eqBands[i]}</span>
+                <input
+                  class="eq-slider"
+                  type="range"
+                  min="-12"
+                  max="12"
+                  step="0.5"
+                  value={player.eqBands[i]}
+                  oninput={(e) => player.setEqBand(i, Number((e.currentTarget as HTMLInputElement).value))}
+                />
+                <span class="eq-hz">{formatFreq(hz)}</span>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+    {/if}
+  </aside>
+{/if}
+
+<style>
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 86px;
+    width: min(380px, 100vw);
+    background: var(--bg-elevated);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    z-index: 50;
+  }
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tabs {
+    display: flex;
+    gap: 6px;
+  }
+  .tab {
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-muted);
+    padding: 6px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.84rem;
+  }
+  .tab.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .close-btn {
+    all: unset;
+    cursor: pointer;
+    color: var(--text-muted);
+    padding: 4px 8px;
+  }
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .q-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 9px;
+    border-radius: 8px;
+  }
+  .q-row.current {
+    background: var(--accent-soft);
+  }
+  .q-main {
+    all: unset;
+    cursor: pointer;
+    flex: 1;
+    min-width: 0;
+  }
+  .q-title {
+    font-size: 0.88rem;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .q-sub,
+  .sub,
+  .muted {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+  .q-actions {
+    display: flex;
+    gap: 2px;
+  }
+  .mini {
+    all: unset;
+    cursor: pointer;
+    padding: 3px 5px;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+  }
+  .audio-controls {
+    gap: 18px;
+  }
+  .toggle-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.88rem;
+  }
+  .control-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ctrl-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.85rem;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    color: var(--accent);
+  }
+  input[type='range'] {
+    accent-color: var(--accent);
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    padding: 4px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 0.76rem;
+  }
+  .chip:hover {
+    border-color: var(--accent);
+  }
+  .eq-grid {
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: 4px;
+    padding-top: 8px;
+  }
+  .eq-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .eq-slider {
+    writing-mode: vertical-lr;
+    direction: rtl;
+    height: 92px;
+    width: 18px;
+  }
+  .eq-hz,
+  .eq-db {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    color: var(--text-muted);
+  }
+</style>

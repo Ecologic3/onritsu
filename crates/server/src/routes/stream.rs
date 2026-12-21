@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::analysis::{WAVEFORM_BUCKETS, blob_to_peaks, compute_waveform_ffmpeg};
 use crate::auth::{AuthUser, user_can_access_library};
 use crate::library::load_cover_bytes;
 use axum::body::Body;
@@ -272,5 +273,66 @@ pub async fn get_track_cover(
             .into_response(),
         Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn get_track_waveform(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Response {
+    let loc = match resolve_track_location(&state, &id) {
+        Ok(Some(l)) if user_can_access_library(&state.db, &user, &l.library_id).unwrap_or(false) => l,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+
+    let cached: Option<Vec<u8>> = state
+        .db
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT waveform_blob FROM tracks WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(|opt| opt.flatten())
+        })
+        .unwrap_or(None);
+
+    if let Some(blob) = cached
+        && blob.len() == WAVEFORM_BUCKETS
+    {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "peaks": blob_to_peaks(&blob) })),
+        )
+            .into_response();
+    }
+
+    let abs_path = loc.abs_path;
+    let db = state.db.clone();
+    let tid = id.clone();
+
+    let computed = tokio::task::spawn_blocking(move || {
+        let blob = compute_waveform_ffmpeg(&abs_path)
+            .unwrap_or_else(|_| vec![64u8; WAVEFORM_BUCKETS]);
+        let _ = db.with_conn(|c| {
+            c.execute(
+                "UPDATE tracks SET waveform_blob = ?1 WHERE id = ?2",
+                params![blob, tid],
+            )
+        });
+        blob
+    })
+    .await;
+
+    match computed {
+        Ok(blob) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "peaks": blob_to_peaks(&blob) })),
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

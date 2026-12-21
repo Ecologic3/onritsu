@@ -1,3 +1,4 @@
+use onritsu_server::analysis::spawn_analysis_worker;
 use onritsu_server::auth::LoginGuard;
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
@@ -42,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     spawn_library_watcher(db.clone(), config.cache_dir());
+    spawn_analysis_worker(db.clone());
 
     let bind_addr = config.bind_addr;
     let state = AppState {

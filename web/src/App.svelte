@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import AudioDrawer from './components/AudioDrawer.svelte';
   import AuthView from './components/AuthView.svelte';
+  import PlaylistsView from './components/PlaylistsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
+  import StatsView from './components/StatsView.svelte';
+  import WaveformScrubber from './components/WaveformScrubber.svelte';
   import {
     ApiError,
     api,
@@ -10,13 +14,23 @@
     type FolderListing,
     type HealthResponse,
     type LibraryRecord,
+    type PlaylistSummary,
     type Track,
     type UserInfo,
   } from './lib/api';
   import { formatDurationMs, formatSeconds } from './lib/format';
   import { player } from './lib/player.svelte';
 
-  type Tab = 'home' | 'songs' | 'artists' | 'albums' | 'folders' | 'libraries' | 'settings';
+  type Tab =
+    | 'home'
+    | 'songs'
+    | 'artists'
+    | 'albums'
+    | 'folders'
+    | 'playlists'
+    | 'stats'
+    | 'libraries'
+    | 'settings';
 
   let authReady = $state(false);
   let setupRequired = $state(false);
@@ -30,6 +44,7 @@
   let artists = $state<ArtistSummary[]>([]);
   let albums = $state<AlbumSummary[]>([]);
   let folderListing = $state<FolderListing>({ path: '', folders: [], tracks: [] });
+  let userPlaylists = $state<PlaylistSummary[]>([]);
 
   let searchQuery = $state('');
   let selectedArtist = $state<string | null>(null);
@@ -37,6 +52,10 @@
   let statusBanner = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
   let loading = $state(false);
+  let drawerOpen = $state(false);
+
+  // Add-to-playlist quick modal
+  let playlistPickerTrack = $state<Track | null>(null);
 
   // Add library form state
   let newLibName = $state('');
@@ -101,10 +120,16 @@
     loading = true;
     errorMsg = null;
     try {
-      const [h, libs, tr] = await Promise.all([api.health(), api.libraries(), api.tracks()]);
+      const [h, libs, tr, pls] = await Promise.all([
+        api.health(),
+        api.libraries(),
+        api.tracks(),
+        api.playlists(),
+      ]);
       health = h;
       libraries = libs.libraries;
       tracks = tr.tracks;
+      userPlaylists = pls.playlists;
     } catch (err) {
       handleError(err, 'Failed loading Onritsu data');
     } finally {
@@ -177,6 +202,44 @@
       folderListing = await api.folders(path);
     } catch (err) {
       handleError(err, 'Failed loading folder');
+    }
+  }
+
+  async function toggleFavorite(track: Track) {
+    const nextFav = !track.is_favorite;
+    track.is_favorite = nextFav;
+    try {
+      if (nextFav) {
+        await api.addFavorite(track.id);
+      } else {
+        await api.removeFavorite(track.id);
+      }
+    } catch (err) {
+      track.is_favorite = !nextFav;
+      handleError(err, 'Failed updating favorite');
+    }
+  }
+
+  async function openPlaylistPicker(track: Track) {
+    playlistPickerTrack = track;
+    try {
+      const res = await api.playlists();
+      userPlaylists = res.playlists;
+    } catch {
+      // ignore
+    }
+  }
+
+  async function addTrackToPlaylist(playlistId: string) {
+    if (!playlistPickerTrack) return;
+    try {
+      await api.appendPlaylistTracks(playlistPickerTrack.id ? playlistId : playlistId, [
+        playlistPickerTrack.id,
+      ]);
+      statusBanner = `Added "${playlistPickerTrack.title}" to playlist`;
+      playlistPickerTrack = null;
+    } catch (err) {
+      handleError(err, 'Failed adding track to playlist');
     }
   }
 
@@ -279,6 +342,8 @@
         <button class={['nav-item', { active: tab === 'artists' }]} onclick={() => loadTab('artists')}>Artists</button>
         <button class={['nav-item', { active: tab === 'albums' }]} onclick={() => loadTab('albums')}>Albums</button>
         <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
+        <button class={['nav-item', { active: tab === 'playlists' }]} onclick={() => loadTab('playlists')}>Playlists</button>
+        <button class={['nav-item', { active: tab === 'stats' }]} onclick={() => loadTab('stats')}>Stats</button>
         <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
         <button class={['nav-item', { active: tab === 'settings' }]} onclick={() => loadTab('settings')}>Settings</button>
       </nav>
@@ -333,8 +398,8 @@
               <strong class="value">{libraries.length}</strong>
             </div>
             <div class="card">
-              <span class="label">Server</span>
-              <strong class="value">{health?.status ?? '...'}</strong>
+              <span class="label">Playlists</span>
+              <strong class="value">{userPlaylists.length}</strong>
             </div>
           </div>
 
@@ -347,24 +412,32 @@
             <h2>Quick Play</h2>
             <div class="track-list">
               {#each tracks.slice(0, 20) as track, i (track.id)}
-                <button
-                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                  onclick={() => player.playList(tracks, i)}
-                >
-                  <div class="thumb">
-                    {#if track.has_cover}
-                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                    {:else}
-                      <span>♪</span>
-                    {/if}
+                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
+                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
+                    <div class="thumb">
+                      {#if track.has_cover}
+                        <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                      {:else}
+                        <span>♪</span>
+                      {/if}
+                    </div>
+                    <div class="track-meta">
+                      <div class="track-title">{track.title}</div>
+                      <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+                    </div>
+                    <span class="badge">{track.format}</span>
+                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                  </button>
+                  <div class="row-actions">
+                    <button
+                      class={['icon-btn', { fav: track.is_favorite }]}
+                      onclick={() => toggleFavorite(track)}
+                      title="Favorite"
+                    >{track.is_favorite ? '♥' : '♡'}</button>
+                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
+                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
                   </div>
-                  <div class="track-meta">
-                    <div class="track-title">{track.title}</div>
-                    <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
-                  </div>
-                  <span class="badge">{track.format}</span>
-                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                </button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -387,24 +460,32 @@
           {:else}
             <div class="track-list">
               {#each tracks as track, i (track.id)}
-                <button
-                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                  onclick={() => player.playList(tracks, i)}
-                >
-                  <div class="thumb">
-                    {#if track.has_cover}
-                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                    {:else}
-                      <span>♪</span>
-                    {/if}
+                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
+                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
+                    <div class="thumb">
+                      {#if track.has_cover}
+                        <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                      {:else}
+                        <span>♪</span>
+                      {/if}
+                    </div>
+                    <div class="track-meta">
+                      <div class="track-title">{track.title}</div>
+                      <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+                    </div>
+                    <span class="badge">{track.format}</span>
+                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                  </button>
+                  <div class="row-actions">
+                    <button
+                      class={['icon-btn', { fav: track.is_favorite }]}
+                      onclick={() => toggleFavorite(track)}
+                      title="Favorite"
+                    >{track.is_favorite ? '♥' : '♡'}</button>
+                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
+                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
                   </div>
-                  <div class="track-meta">
-                    <div class="track-title">{track.title}</div>
-                    <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
-                  </div>
-                  <span class="badge">{track.format}</span>
-                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                </button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -423,23 +504,27 @@
             </div>
             <div class="track-list">
               {#each tracks as track, i (track.id)}
-                <button
-                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                  onclick={() => player.playList(tracks, i)}
-                >
-                  <div class="thumb">
-                    {#if track.has_cover}
-                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                    {:else}
-                      <span>♪</span>
-                    {/if}
+                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
+                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
+                    <div class="thumb">
+                      {#if track.has_cover}
+                        <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                      {:else}
+                        <span>♪</span>
+                      {/if}
+                    </div>
+                    <div class="track-meta">
+                      <div class="track-title">{track.title}</div>
+                      <div class="track-sub">{track.album ?? 'Single'}</div>
+                    </div>
+                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                  </button>
+                  <div class="row-actions">
+                    <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)}>
+                      {track.is_favorite ? '♥' : '♡'}
+                    </button>
                   </div>
-                  <div class="track-meta">
-                    <div class="track-title">{track.title}</div>
-                    <div class="track-sub">{track.album ?? 'Single'}</div>
-                  </div>
-                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                </button>
+                </div>
               {/each}
             </div>
           {:else}
@@ -475,17 +560,16 @@
             </div>
             <div class="track-list">
               {#each tracks as track, i (track.id)}
-                <button
-                  class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                  onclick={() => player.playList(tracks, i)}
-                >
-                  <span class="track-num">{track.track_number ?? i + 1}</span>
-                  <div class="track-meta">
-                    <div class="track-title">{track.title}</div>
-                    <div class="track-sub">{track.artist}</div>
-                  </div>
-                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                </button>
+                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
+                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
+                    <span class="track-num">{track.track_number ?? i + 1}</span>
+                    <div class="track-meta">
+                      <div class="track-title">{track.title}</div>
+                      <div class="track-sub">{track.artist}</div>
+                    </div>
+                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                  </button>
+                </div>
               {/each}
             </div>
           {:else}
@@ -529,26 +613,29 @@
               </button>
             {/each}
             {#each folderListing.tracks as track, i (track.id)}
-              <button
-                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
-                onclick={() => player.playList(folderListing.tracks, i)}
-              >
-                <div class="thumb">
-                  {#if track.has_cover}
-                    <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                  {:else}
-                    <span>♪</span>
-                  {/if}
-                </div>
-                <div class="track-meta">
-                  <div class="track-title">{track.title}</div>
-                  <div class="track-sub">{track.artist}</div>
-                </div>
-                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-              </button>
+              <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
+                <button class="track-main" onclick={() => player.playList(folderListing.tracks, i)}>
+                  <div class="thumb">
+                    {#if track.has_cover}
+                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                    {:else}
+                      <span>♪</span>
+                    {/if}
+                  </div>
+                  <div class="track-meta">
+                    <div class="track-title">{track.title}</div>
+                    <div class="track-sub">{track.artist}</div>
+                  </div>
+                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+                </button>
+              </div>
             {/each}
           </div>
         </section>
+      {:else if tab === 'playlists'}
+        <PlaylistsView onToggleFavorite={toggleFavorite} />
+      {:else if tab === 'stats'}
+        <StatsView />
       {:else if tab === 'libraries'}
         <section class="section">
           <h1>Libraries</h1>
@@ -599,6 +686,26 @@
       {/if}
     </main>
 
+    {#if playlistPickerTrack}
+      <div class="modal-backdrop">
+        <div class="modal card">
+          <h3>Add "{playlistPickerTrack.title}" to playlist</h3>
+          <div class="modal-list">
+            {#each userPlaylists as pl (pl.id)}
+              <button class="ghost-btn" onclick={() => addTrackToPlaylist(pl.id)}>
+                {pl.name} ({pl.track_count})
+              </button>
+            {:else}
+              <div class="track-sub">Create a playlist in the Playlists tab first.</div>
+            {/each}
+          </div>
+          <button class="ghost-btn" onclick={() => { playlistPickerTrack = null; }}>Cancel</button>
+        </div>
+      </div>
+    {/if}
+
+    <AudioDrawer open={drawerOpen} onClose={() => { drawerOpen = false; }} />
+
     {#if player.currentTrack}
       <footer class="player-bar">
         <div class="now-info">
@@ -629,19 +736,24 @@
           </div>
           <div class="scrubber">
             <span class="time">{formatSeconds(player.currentTime)}</span>
-            <input
-              type="range"
-              min="0"
-              max={player.duration || 1}
-              step="0.25"
-              value={player.currentTime}
-              oninput={(e) => player.seek(Number((e.currentTarget as HTMLInputElement).value))}
+            <WaveformScrubber
+              peaks={player.waveformPeaks}
+              currentTime={player.currentTime}
+              duration={player.duration}
+              onSeek={(s) => player.seek(s)}
             />
             <span class="time">{formatSeconds(player.duration)}</span>
           </div>
         </div>
 
         <div class="vol-controls">
+          <button
+            class={['icon-btn', { on: drawerOpen || player.eqEnabled || player.speed !== 1 }]}
+            onclick={() => { drawerOpen = !drawerOpen; }}
+            title="Queue, EQ, Speed & Sleep Timer"
+          >
+            ≡
+          </button>
           <button class="icon-btn" onclick={() => player.toggleMute()} title="Mute">
             {player.muted || player.volume === 0 ? '🔇' : '🔊'}
           </button>
@@ -672,7 +784,7 @@
     min-height: 100vh;
   }
   .shell.has-player .main {
-    padding-bottom: 112px;
+    padding-bottom: 118px;
   }
 
   .sidebar {
@@ -683,7 +795,6 @@
     flex-direction: column;
     gap: 20px;
   }
-
   .brand {
     display: flex;
     align-items: center;
@@ -864,14 +975,16 @@
     gap: 4px;
   }
   .track-row {
-    all: unset;
-    cursor: pointer;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 8px 12px;
+    gap: 8px;
+    padding: 6px 10px;
     border-radius: 10px;
     transition: background 100ms ease;
+    border: none;
+    background: transparent;
+    color: inherit;
+    text-align: left;
   }
   .track-row:hover {
     background: var(--bg-hover);
@@ -881,6 +994,21 @@
   }
   .track-row.playing .track-title {
     color: var(--accent);
+  }
+  .track-main {
+    all: unset;
+    cursor: pointer;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
   }
 
   .thumb {
@@ -1091,17 +1219,43 @@
     color: var(--text-muted);
   }
 
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.65);
+    display: grid;
+    place-items: center;
+    z-index: 60;
+    padding: 20px;
+  }
+  .modal {
+    width: 100%;
+    max-width: 360px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .modal h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  .modal-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
   .player-bar {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    height: 86px;
+    height: 92px;
     background: rgba(16, 20, 29, 0.94);
     backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) minmax(280px, 1.6fr) minmax(140px, 0.8fr);
+    grid-template-columns: minmax(180px, 1fr) minmax(300px, 1.8fr) minmax(160px, 0.85fr);
     align-items: center;
     gap: 20px;
     padding: 0 22px;
@@ -1117,7 +1271,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
   }
   .transport {
     display: flex;
@@ -1128,7 +1282,7 @@
     all: unset;
     cursor: pointer;
     color: var(--text-muted);
-    font-size: 1rem;
+    font-size: 0.95rem;
     padding: 4px 7px;
     border-radius: 6px;
   }
@@ -1136,11 +1290,14 @@
   .icon-btn.on {
     color: var(--accent);
   }
+  .icon-btn.fav {
+    color: #fb7185;
+  }
   .play-btn {
     all: unset;
     cursor: pointer;
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
     background: var(--accent);
     color: #091018;
@@ -1154,29 +1311,24 @@
     align-items: center;
     gap: 10px;
   }
-  .scrubber input[type='range'],
   .vol-controls input[type='range'] {
     accent-color: var(--accent);
     cursor: pointer;
-  }
-  .scrubber input[type='range'] {
-    flex: 1;
+    width: 88px;
   }
   .time {
     font-family: var(--font-mono);
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     color: var(--text-muted);
-    width: 38px;
+    width: 36px;
     text-align: center;
+    flex-shrink: 0;
   }
   .vol-controls {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
-  }
-  .vol-controls input[type='range'] {
-    width: 96px;
+    gap: 6px;
   }
 
   @media (max-width: 780px) {
@@ -1195,7 +1347,7 @@
       display: none;
     }
     .main {
-      padding: 18px 16px 112px;
+      padding: 18px 16px 118px;
     }
     .lib-inputs {
       grid-template-columns: 1fr;
@@ -1205,7 +1357,7 @@
       height: auto;
       padding: 10px 14px;
     }
-    .vol-controls {
+    .vol-controls input[type='range'] {
       display: none;
     }
   }

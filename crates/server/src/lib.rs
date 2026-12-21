@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod auth;
 pub mod config;
 pub mod db;
@@ -480,5 +481,188 @@ mod tests {
             .unwrap();
         assert_eq!(chunk.len(), 100);
         assert_eq!(&chunk[0..4], b"RIFF");
+    }
+
+    #[tokio::test]
+    async fn playlists_m3u8_favorites_smart_playlists_stats_and_now_playing() {
+        let (_data_dir, state) = test_state();
+        let music_dir = tempdir().unwrap();
+        std::fs::write(music_dir.path().join("alpha.wav"), minimal_wav_bytes()).unwrap();
+        std::fs::write(music_dir.path().join("beta.wav"), minimal_wav_bytes()).unwrap();
+
+        let lib = library::create_library(&state.db, "Music", music_dir.path(), None, true).unwrap();
+        library::scan_library(&state.db, &state.config.cache_dir(), &lib.id).unwrap();
+
+        let app = build_app(state);
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        let tracks_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tjson: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(tracks_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        let t1 = tjson["tracks"][0]["id"].as_str().unwrap().to_string();
+
+        // Favorite track 1
+        let fav_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/favorites/{t1}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fav_res.status(), StatusCode::NO_CONTENT);
+
+        // Smart playlist "favorites" returns track 1
+        let sp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/smart-playlists/favorites")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sp_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(sp_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sp_json["tracks"].as_array().unwrap().len(), 1);
+
+        // Import M3U8 playlist
+        let m3u_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/playlists/import-m3u8")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Roadtrip",
+                            "content": "#EXTM3U\nalpha.wav\nmissing.opus\nbeta.wav\n"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(m3u_res.status(), StatusCode::CREATED);
+        let m3u_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(m3u_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(m3u_json["matched"], 2);
+        assert_eq!(m3u_json["unmatched"], 1);
+
+        // Record play event + check stats
+        let play_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/plays")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "plays": [{
+                                "id": "play-evt-1",
+                                "track_id": t1,
+                                "started_at": library::now_unix(),
+                                "listened_ms": 180000,
+                                "duration_ms": 185000,
+                                "completed": true,
+                                "skipped": false,
+                                "source": "web"
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(play_res.status(), StatusCode::OK);
+
+        let stats_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/stats?range=week")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let st_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(stats_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(st_json["total_plays"], 1);
+        assert_eq!(st_json["completed_plays"], 1);
+
+        // Now playing report & readback
+        let np_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/now-playing")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "track_id": t1,
+                            "position_ms": 42000,
+                            "speed": 1.25,
+                            "playing": true,
+                            "source": "web"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(np_post.status(), StatusCode::NO_CONTENT);
+
+        let np_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/now-playing")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let np_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(np_get.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(np_json["playing"], true);
+        assert_eq!(np_json["track_id"], t1);
     }
 }

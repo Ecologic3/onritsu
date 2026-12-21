@@ -1,5 +1,7 @@
 pub mod auth;
 pub mod library;
+pub mod playlists;
+pub mod stats;
 pub mod stream;
 pub mod tracks;
 
@@ -7,7 +9,7 @@ use crate::AppState;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::Serialize;
@@ -101,9 +103,38 @@ pub fn api_router() -> Router<AppState> {
         .route("/tracks/{id}/stream", get(stream::stream_track))
         .route("/tracks/{id}/file", get(stream::download_track_file))
         .route("/tracks/{id}/cover", get(stream::get_track_cover))
+        .route("/tracks/{id}/waveform", get(stream::get_track_waveform))
         .route("/artists", get(tracks::list_artists))
         .route("/albums", get(tracks::list_albums))
         .route("/folders", get(tracks::list_folders))
+        .route("/playlists", get(playlists::list_playlists).post(playlists::create_playlist))
+        .route("/playlists/order", put(playlists::reorder_playlists))
+        .route("/playlists/import-m3u8", post(playlists::import_m3u8))
+        .route(
+            "/playlists/{id}",
+            get(playlists::get_playlist)
+                .patch(playlists::rename_playlist)
+                .delete(playlists::delete_playlist),
+        )
+        .route(
+            "/playlists/{id}/tracks",
+            put(playlists::replace_playlist_tracks)
+                .post(playlists::append_playlist_tracks)
+                .delete(playlists::remove_playlist_tracks),
+        )
+        .route("/smart-playlists", get(playlists::list_smart_playlists))
+        .route("/smart-playlists/{kind}", get(playlists::get_smart_playlist))
+        .route(
+            "/favorites/{track_id}",
+            post(playlists::add_favorite).delete(playlists::remove_favorite),
+        )
+        .route("/plays", post(stats::record_plays))
+        .route("/stats", get(stats::get_stats))
+        .route("/stats/tracks/{id}", get(stats::get_track_stats))
+        .route(
+            "/now-playing",
+            get(stats::get_now_playing).post(stats::post_now_playing),
+        )
         .fallback(api_not_found)
 }
 

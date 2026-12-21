@@ -31,6 +31,8 @@ pub struct TrackDto {
     pub cover_hash: Option<String>,
     pub replay_gain_db: Option<f64>,
     pub created_at: i64,
+    pub is_favorite: bool,
+    pub play_count: i64,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +42,7 @@ pub struct TrackQuery {
     pub album: Option<String>,
     pub folder: Option<String>,
     pub q: Option<String>,
+    pub favorites: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -75,7 +78,7 @@ pub struct FolderEntry {
     pub track_count: usize,
 }
 
-fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
+pub fn row_to_track_with_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
     let cover_hash: Option<String> = r.get(17)?;
     Ok(TrackDto {
         id: r.get(0)?,
@@ -99,15 +102,19 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         cover_hash,
         replay_gain_db: r.get(18)?,
         created_at: r.get(19)?,
+        is_favorite: r.get::<_, i64>(20)? != 0,
+        play_count: r.get(21)?,
     })
 }
 
-const TRACK_SELECT: &str = "
-    SELECT id, library_id, rel_path, file_size, format, duration_ms,
-           bitrate_kbps, sample_rate, channels, title, artist, album_artist,
-           album, track_number, disc_number, year, genre, cover_hash,
-           replay_gain_db, created_at
-    FROM tracks
+const TRACK_SELECT_USER: &str = "
+    SELECT t.id, t.library_id, t.rel_path, t.file_size, t.format, t.duration_ms,
+           t.bitrate_kbps, t.sample_rate, t.channels, t.title, t.artist, t.album_artist,
+           t.album, t.track_number, t.disc_number, t.year, t.genre, t.cover_hash,
+           t.replay_gain_db, t.created_at,
+           EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = ? AND f.track_id = t.id) AS is_favorite,
+           (SELECT COUNT(*) FROM play_events pe WHERE pe.user_id = ? AND pe.track_id = t.id) AS play_count
+    FROM tracks t
 ";
 
 fn in_clause(count: usize) -> String {
@@ -142,36 +149,41 @@ pub async fn list_tracks(
     let offset = query.offset.unwrap_or(0).max(0);
 
     let res = state.db.with_conn(|c| {
-        let mut sql = String::from(TRACK_SELECT);
+        let mut sql = String::from(TRACK_SELECT_USER);
         let mut clauses: Vec<String> = Vec::new();
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> =
+            vec![user.id.clone().into(), user.id.clone().into()];
 
-        clauses.push(format!("library_id IN ({})", in_clause(allowed_libs.len())));
+        clauses.push(format!("t.library_id IN ({})", in_clause(allowed_libs.len())));
         for id in &allowed_libs {
             values.push(id.clone().into());
         }
 
         if let Some(lib_id) = query.library_id.filter(|s| !s.is_empty()) {
-            clauses.push("library_id = ?".to_string());
+            clauses.push("t.library_id = ?".to_string());
             values.push(lib_id.into());
         }
         if let Some(artist) = query.artist.filter(|s| !s.is_empty()) {
-            clauses.push("artist = ?".to_string());
+            clauses.push("t.artist = ?".to_string());
             values.push(artist.into());
         }
         if let Some(album) = query.album.filter(|s| !s.is_empty()) {
-            clauses.push("album = ?".to_string());
+            clauses.push("t.album = ?".to_string());
             values.push(album.into());
         }
         if let Some(folder) = query.folder.filter(|s| !s.is_empty()) {
             let prefix = format!("{}/%", folder.trim_matches('/'));
-            clauses.push("rel_path LIKE ?".to_string());
+            clauses.push("t.rel_path LIKE ?".to_string());
             values.push(prefix.into());
+        }
+        if query.favorites == Some(true) {
+            clauses.push("EXISTS(SELECT 1 FROM favorites f2 WHERE f2.user_id = ? AND f2.track_id = t.id)".to_string());
+            values.push(user.id.clone().into());
         }
         if let Some(q) = query.q.filter(|s| !s.trim().is_empty()) {
             let pattern = format!("%{}%", q.trim());
             clauses.push(
-                "(title LIKE ? OR artist LIKE ? OR COALESCE(album, '') LIKE ? OR rel_path LIKE ?)"
+                "(t.title LIKE ? OR t.artist LIKE ? OR COALESCE(t.album, '') LIKE ? OR t.rel_path LIKE ?)"
                     .to_string(),
             );
             for _ in 0..4 {
@@ -182,18 +194,18 @@ pub async fn list_tracks(
         sql.push_str(" WHERE ");
         sql.push_str(&clauses.join(" AND "));
         sql.push_str(
-            " ORDER BY artist COLLATE NOCASE ASC,
-                       COALESCE(album, '') COLLATE NOCASE ASC,
-                       COALESCE(disc_number, 0) ASC,
-                       COALESCE(track_number, 0) ASC,
-                       title COLLATE NOCASE ASC
+            " ORDER BY t.artist COLLATE NOCASE ASC,
+                       COALESCE(t.album, '') COLLATE NOCASE ASC,
+                       COALESCE(t.disc_number, 0) ASC,
+                       COALESCE(t.track_number, 0) ASC,
+                       t.title COLLATE NOCASE ASC
               LIMIT ? OFFSET ?",
         );
         values.push(limit.into());
         values.push(offset.into());
 
         let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), row_to_track)?;
+        let rows = stmt.query_map(params_from_iter(values), row_to_track_with_user)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     });
 
@@ -217,8 +229,9 @@ pub async fn get_track(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let res = state.db.with_conn(|c| {
-        let sql = format!("{TRACK_SELECT} WHERE id = ?1");
-        c.query_row(&sql, params![id], row_to_track).optional()
+        let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
+        c.query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
+            .optional()
     });
 
     match res {
@@ -393,18 +406,21 @@ pub async fn list_folders(
 
     let res = state.db.with_conn(|c| {
         let mut sql = format!(
-            "{TRACK_SELECT} WHERE library_id IN ({})",
+            "{TRACK_SELECT_USER} WHERE t.library_id IN ({})",
             in_clause(allowed_libs.len())
         );
         let mut values: Vec<rusqlite::types::Value> =
-            allowed_libs.into_iter().map(Into::into).collect();
+            vec![user.id.clone().into(), user.id.clone().into()];
+        for id in allowed_libs {
+            values.push(id.into());
+        }
         if let Some(lib_id) = query.library_id.filter(|s| !s.is_empty()) {
-            sql.push_str(" AND library_id = ?");
+            sql.push_str(" AND t.library_id = ?");
             values.push(lib_id.into());
         }
-        sql.push_str(" ORDER BY rel_path COLLATE NOCASE ASC");
+        sql.push_str(" ORDER BY t.rel_path COLLATE NOCASE ASC");
         let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), row_to_track)?;
+        let rows = stmt.query_map(params_from_iter(values), row_to_track_with_user)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     });
 
