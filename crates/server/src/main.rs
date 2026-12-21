@@ -1,5 +1,7 @@
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
+use onritsu_server::library::{ensure_default_library, scan_library};
+use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -17,6 +19,29 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(config.cache_dir())?;
 
     let db = Database::open(&config.db_path())?;
+
+    if let Some(ref music_dir) = config.default_music_dir
+        && let Ok(Some(lib)) = ensure_default_library(&db, music_dir)
+    {
+        let db_scan = db.clone();
+        let cache_dir = config.cache_dir();
+        let lib_id = lib.id.clone();
+        tokio::task::spawn_blocking(move || match scan_library(&db_scan, &cache_dir, &lib_id) {
+            Ok(rep) => tracing::info!(
+                "Initial scan complete for '{}': +{} ~{} -{} (skipped {}, errors {})",
+                lib.name,
+                rep.added,
+                rep.updated,
+                rep.removed,
+                rep.skipped,
+                rep.errors
+            ),
+            Err(err) => tracing::warn!("Initial scan failed: {err}"),
+        });
+    }
+
+    spawn_library_watcher(db.clone(), config.cache_dir());
+
     let bind_addr = config.bind_addr;
     let state = AppState { config, db };
 

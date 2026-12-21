@@ -1,82 +1,558 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    api,
+    type AlbumSummary,
+    type ArtistSummary,
+    type FolderListing,
+    type HealthResponse,
+    type LibraryRecord,
+    type Track,
+  } from './lib/api';
+  import { formatDurationMs, formatSeconds } from './lib/format';
+  import { player } from './lib/player.svelte';
 
-  interface HealthResponse {
-    status: string;
-    name: string;
-    version: string;
-    setup_required: boolean;
-    track_count: number;
+  type Tab = 'home' | 'songs' | 'artists' | 'albums' | 'folders' | 'libraries';
+
+  let tab = $state<Tab>('songs');
+  let health = $state<HealthResponse | null>(null);
+  let libraries = $state<LibraryRecord[]>([]);
+  let tracks = $state<Track[]>([]);
+  let artists = $state<ArtistSummary[]>([]);
+  let albums = $state<AlbumSummary[]>([]);
+  let folderListing = $state<FolderListing>({ path: '', folders: [], tracks: [] });
+
+  let searchQuery = $state('');
+  let selectedArtist = $state<string | null>(null);
+  let selectedAlbum = $state<string | null>(null);
+  let statusBanner = $state<string | null>(null);
+  let errorMsg = $state<string | null>(null);
+  let loading = $state(false);
+
+  // Add library form state
+  let newLibName = $state('');
+  let newLibPath = $state('');
+  let scanningId = $state<string | null>(null);
+
+  async function refreshOverview() {
+    loading = true;
+    errorMsg = null;
+    try {
+      const [h, libs, tr] = await Promise.all([api.health(), api.libraries(), api.tracks()]);
+      health = h;
+      libraries = libs.libraries;
+      tracks = tr.tracks;
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed loading Onritsu data';
+    } finally {
+      loading = false;
+    }
   }
 
-  let health = $state<HealthResponse | null>(null);
-  let error = $state<string | null>(null);
-
-  onMount(async () => {
+  async function loadTab(next: Tab) {
+    tab = next;
+    selectedArtist = null;
+    selectedAlbum = null;
+    errorMsg = null;
     try {
-      const res = await fetch('/api/v1/health');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      health = (await res.json()) as HealthResponse;
+      if (next === 'songs' || next === 'home') {
+        const res = await api.tracks({ q: searchQuery || undefined });
+        tracks = res.tracks;
+      } else if (next === 'artists') {
+        const res = await api.artists();
+        artists = res.artists;
+      } else if (next === 'albums') {
+        const res = await api.albums();
+        albums = res.albums;
+      } else if (next === 'folders') {
+        folderListing = await api.folders('');
+      } else if (next === 'libraries') {
+        const res = await api.libraries();
+        libraries = res.libraries;
+      }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Unable to reach Onritsu server';
+      errorMsg = err instanceof Error ? err.message : 'Request failed';
     }
+  }
+
+  async function runSearch() {
+    tab = 'songs';
+    selectedArtist = null;
+    selectedAlbum = null;
+    const res = await api.tracks({ q: searchQuery || undefined });
+    tracks = res.tracks;
+  }
+
+  async function openArtist(name: string) {
+    selectedArtist = name;
+    selectedAlbum = null;
+    const res = await api.tracks({ artist: name });
+    tracks = res.tracks;
+  }
+
+  async function openAlbum(name: string) {
+    selectedAlbum = name;
+    selectedArtist = null;
+    const res = await api.tracks({ album: name });
+    tracks = res.tracks;
+  }
+
+  async function openFolder(path: string) {
+    folderListing = await api.folders(path);
+  }
+
+  async function handleAddLibrary(e: Event) {
+    e.preventDefault();
+    if (!newLibName.trim() || !newLibPath.trim()) return;
+    errorMsg = null;
+    statusBanner = 'Scanning library...';
+    try {
+      const res = await api.createLibrary(newLibName.trim(), newLibPath.trim());
+      newLibName = '';
+      newLibPath = '';
+      statusBanner = `Added "${res.library.name}": +${res.scan.added} tracks (${res.scan.errors} errors)`;
+      await refreshOverview();
+    } catch (err) {
+      statusBanner = null;
+      errorMsg = err instanceof Error ? err.message : 'Failed to add library';
+    }
+  }
+
+  async function handleRescan(id: string) {
+    scanningId = id;
+    errorMsg = null;
+    try {
+      const rep = await api.scanLibrary(id);
+      statusBanner = `Scan done: +${rep.added} added, ${rep.updated} updated, ${rep.removed} removed, ${rep.skipped} unchanged`;
+      await refreshOverview();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Scan failed';
+    } finally {
+      scanningId = null;
+    }
+  }
+
+  async function handleDeleteLibrary(id: string) {
+    errorMsg = null;
+    try {
+      await api.deleteLibrary(id);
+      statusBanner = 'Library removed from index (audio files on disk untouched)';
+      await refreshOverview();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed to remove library';
+    }
+  }
+
+  function folderBreadcrumbs(path: string): Array<{ label: string; path: string }> {
+    const crumbs = [{ label: 'Root', path: '' }];
+    if (!path) return crumbs;
+    const parts = path.split('/').filter(Boolean);
+    let acc = '';
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      player.togglePlay();
+    } else if (e.code === 'ArrowRight') {
+      e.preventDefault();
+      player.seekRelative(5);
+    } else if (e.code === 'ArrowLeft') {
+      e.preventDefault();
+      player.seekRelative(-5);
+    }
+  }
+
+  onMount(() => {
+    void refreshOverview();
+    window.addEventListener('keydown', handleKeydown);
+    return () => window.removeEventListener('keydown', handleKeydown);
   });
 </script>
 
-<div class="shell">
+<div class={['shell', { 'has-player': Boolean(player.currentTrack) }]}>
   <aside class="sidebar">
     <div class="brand">
       <img src="/icon.svg" alt="Onritsu" class="logo" />
       <div>
         <div class="brand-name">Onritsu</div>
-        <div class="brand-sub">音律</div>
+        <div class="brand-sub">音律 {health ? `v${health.version}` : ''}</div>
       </div>
     </div>
 
     <nav class="nav">
-      <button class="nav-item active" type="button">Home</button>
-      <button class="nav-item" type="button" disabled>Songs</button>
-      <button class="nav-item" type="button" disabled>Artists</button>
-      <button class="nav-item" type="button" disabled>Albums</button>
-      <button class="nav-item" type="button" disabled>Folders</button>
-      <button class="nav-item" type="button" disabled>Playlists</button>
-      <button class="nav-item" type="button" disabled>Stats</button>
+      <button class={['nav-item', { active: tab === 'home' }]} onclick={() => loadTab('home')}>Home</button>
+      <button class={['nav-item', { active: tab === 'songs' }]} onclick={() => loadTab('songs')}>Songs</button>
+      <button class={['nav-item', { active: tab === 'artists' }]} onclick={() => loadTab('artists')}>Artists</button>
+      <button class={['nav-item', { active: tab === 'albums' }]} onclick={() => loadTab('albums')}>Albums</button>
+      <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
+      <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
     </nav>
   </aside>
 
   <main class="main">
-    <section class="hero">
-      <h1>Onritsu Server Online</h1>
-      <p class="lead">
-        Foundation slice running. Dark-first precision UI embedded straight into the Rust binary.
-      </p>
+    <header class="topbar">
+      <form class="search-form" onsubmit={(e) => { e.preventDefault(); void runSearch(); }}>
+        <input
+          type="search"
+          placeholder="Search songs, artists, albums..."
+          bind:value={searchQuery}
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            class="ghost-btn"
+            onclick={() => {
+              searchQuery = '';
+              void runSearch();
+            }}
+          >Clear</button>
+        {/if}
+      </form>
+      <div class="topbar-meta">
+        {#if health}
+          <span class="pill">{health.track_count} tracks</span>
+        {/if}
+      </div>
+    </header>
 
-      {#if error}
-        <div class="card error">Server check failed: {error}</div>
-      {:else if health}
-        <div class="grid">
+    {#if errorMsg}
+      <div class="banner error">{errorMsg}</div>
+    {/if}
+    {#if statusBanner}
+      <div class="banner info">{statusBanner}</div>
+    {/if}
+
+    {#if tab === 'home'}
+      <section class="section">
+        <h1>Welcome to Onritsu</h1>
+        <div class="stat-grid">
+          <div class="card">
+            <span class="label">Tracks</span>
+            <strong class="value ok">{health?.track_count ?? 0}</strong>
+          </div>
+          <div class="card">
+            <span class="label">Libraries</span>
+            <strong class="value">{libraries.length}</strong>
+          </div>
           <div class="card">
             <span class="label">Status</span>
-            <strong class="value ok">{health.status}</strong>
-          </div>
-          <div class="card">
-            <span class="label">Version</span>
-            <strong class="value">{health.version}</strong>
-          </div>
-          <div class="card">
-            <span class="label">Tracks Indexed</span>
-            <strong class="value">{health.track_count}</strong>
-          </div>
-          <div class="card">
-            <span class="label">Setup</span>
-            <strong class="value">{health.setup_required ? 'Owner setup pending' : 'Ready'}</strong>
+            <strong class="value">{health?.status ?? '...'}</strong>
           </div>
         </div>
-      {:else}
-        <div class="card">Connecting to Onritsu server...</div>
-      {/if}
-    </section>
+
+        {#if tracks.length === 0 && !loading}
+          <div class="empty">
+            <p>No music indexed yet. Point Onritsu at a local folder in <strong>Libraries</strong> to start playing.</p>
+            <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
+          </div>
+        {:else}
+          <h2>Quick Play</h2>
+          <div class="track-list">
+            {#each tracks.slice(0, 20) as track, i (track.id)}
+              <button
+                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                onclick={() => player.playList(tracks, i)}
+              >
+                <div class="thumb">
+                  {#if track.has_cover}
+                    <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                  {:else}
+                    <span>♪</span>
+                  {/if}
+                </div>
+                <div class="track-meta">
+                  <div class="track-title">{track.title}</div>
+                  <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+                </div>
+                <span class="badge">{track.format}</span>
+                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {:else if tab === 'songs'}
+      <section class="section">
+        <div class="section-head">
+          <h1>Songs</h1>
+          {#if tracks.length > 0}
+            <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play All</button>
+          {/if}
+        </div>
+        {#if tracks.length === 0 && !loading}
+          <div class="empty">
+            <p>{searchQuery ? 'No tracks match your search.' : 'No tracks indexed yet.'}</p>
+            {#if !searchQuery}
+              <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
+            {/if}
+          </div>
+        {:else}
+          <div class="track-list">
+            {#each tracks as track, i (track.id)}
+              <button
+                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                onclick={() => player.playList(tracks, i)}
+              >
+                <div class="thumb">
+                  {#if track.has_cover}
+                    <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                  {:else}
+                    <span>♪</span>
+                  {/if}
+                </div>
+                <div class="track-meta">
+                  <div class="track-title">{track.title}</div>
+                  <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
+                </div>
+                <span class="badge">{track.format}</span>
+                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {:else if tab === 'artists'}
+      <section class="section">
+        {#if selectedArtist}
+          <div class="section-head">
+            <div>
+              <button class="ghost-btn" onclick={() => { selectedArtist = null; }}>← All Artists</button>
+              <h1>{selectedArtist}</h1>
+            </div>
+            {#if tracks.length > 0}
+              <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Artist</button>
+            {/if}
+          </div>
+          <div class="track-list">
+            {#each tracks as track, i (track.id)}
+              <button
+                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                onclick={() => player.playList(tracks, i)}
+              >
+                <div class="thumb">
+                  {#if track.has_cover}
+                    <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                  {:else}
+                    <span>♪</span>
+                  {/if}
+                </div>
+                <div class="track-meta">
+                  <div class="track-title">{track.title}</div>
+                  <div class="track-sub">{track.album ?? 'Single'}</div>
+                </div>
+                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <h1>Artists</h1>
+          <div class="media-grid">
+            {#each artists as artist (artist.name)}
+              <button class="media-card" onclick={() => openArtist(artist.name)}>
+                <div class="cover-box round">
+                  {#if artist.cover_track_id}
+                    <img src={api.coverUrl(artist.cover_track_id, 256)} alt="" loading="lazy" />
+                  {:else}
+                    <span>♪</span>
+                  {/if}
+                </div>
+                <div class="media-title">{artist.name}</div>
+                <div class="media-sub">{artist.track_count} tracks · {artist.album_count} albums</div>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {:else if tab === 'albums'}
+      <section class="section">
+        {#if selectedAlbum}
+          <div class="section-head">
+            <div>
+              <button class="ghost-btn" onclick={() => { selectedAlbum = null; }}>← All Albums</button>
+              <h1>{selectedAlbum}</h1>
+            </div>
+            {#if tracks.length > 0}
+              <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Album</button>
+            {/if}
+          </div>
+          <div class="track-list">
+            {#each tracks as track, i (track.id)}
+              <button
+                class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+                onclick={() => player.playList(tracks, i)}
+              >
+                <span class="track-num">{track.track_number ?? i + 1}</span>
+                <div class="track-meta">
+                  <div class="track-title">{track.title}</div>
+                  <div class="track-sub">{track.artist}</div>
+                </div>
+                <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <h1>Albums</h1>
+          <div class="media-grid">
+            {#each albums as album (`${album.artist}-${album.name}`)}
+              <button class="media-card" onclick={() => openAlbum(album.name)}>
+                <div class="cover-box">
+                  {#if album.cover_track_id}
+                    <img src={api.coverUrl(album.cover_track_id, 256)} alt="" loading="lazy" />
+                  {:else}
+                    <span>♪</span>
+                  {/if}
+                </div>
+                <div class="media-title">{album.name}</div>
+                <div class="media-sub">
+                  {album.artist}{album.year ? ` · ${album.year}` : ''} · {album.track_count} tracks
+                </div>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {:else if tab === 'folders'}
+      <section class="section">
+        <h1>Folders</h1>
+        <div class="breadcrumbs">
+          {#each folderBreadcrumbs(folderListing.path) as crumb, idx (crumb.path)}
+            {#if idx > 0}<span class="sep">/</span>{/if}
+            <button class="ghost-btn" onclick={() => openFolder(crumb.path)}>{crumb.label}</button>
+          {/each}
+        </div>
+        <div class="track-list">
+          {#each folderListing.folders as dir (dir.path)}
+            <button class="track-row" onclick={() => openFolder(dir.path)}>
+              <div class="thumb">📁</div>
+              <div class="track-meta">
+                <div class="track-title">{dir.name}</div>
+                <div class="track-sub">{dir.track_count} tracks</div>
+              </div>
+            </button>
+          {/each}
+          {#each folderListing.tracks as track, i (track.id)}
+            <button
+              class={['track-row', { playing: player.currentTrack?.id === track.id }]}
+              onclick={() => player.playList(folderListing.tracks, i)}
+            >
+              <div class="thumb">
+                {#if track.has_cover}
+                  <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                {:else}
+                  <span>♪</span>
+                {/if}
+              </div>
+              <div class="track-meta">
+                <div class="track-title">{track.title}</div>
+                <div class="track-sub">{track.artist}</div>
+              </div>
+              <span class="dur">{formatDurationMs(track.duration_ms)}</span>
+            </button>
+          {/each}
+        </div>
+      </section>
+    {:else if tab === 'libraries'}
+      <section class="section">
+        <h1>Libraries</h1>
+        <form class="lib-form card" onsubmit={handleAddLibrary}>
+          <h3>Add Music Folder</h3>
+          <div class="lib-inputs">
+            <input type="text" placeholder="Library name (e.g. Main Music)" bind:value={newLibName} required />
+            <input type="text" placeholder="Absolute folder path (e.g. /srv/media/music)" bind:value={newLibPath} required />
+            <button type="submit" class="primary-btn">Add & Scan</button>
+          </div>
+        </form>
+
+        <div class="lib-list">
+          {#each libraries as lib (lib.id)}
+            <div class="card lib-row">
+              <div>
+                <div class="track-title">{lib.name}</div>
+                <div class="track-sub mono">{lib.root_path}</div>
+                <div class="track-sub">{lib.track_count} tracks indexed</div>
+              </div>
+              <div class="lib-actions">
+                <button
+                  class="ghost-btn"
+                  disabled={scanningId === lib.id}
+                  onclick={() => handleRescan(lib.id)}
+                >
+                  {scanningId === lib.id ? 'Scanning...' : 'Rescan'}
+                </button>
+                <button class="ghost-btn danger" onclick={() => handleDeleteLibrary(lib.id)}>Remove</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
   </main>
+
+  {#if player.currentTrack}
+    <footer class="player-bar">
+      <div class="now-info">
+        <div class="thumb lg">
+          {#if player.currentTrack.has_cover}
+            <img src={api.coverUrl(player.currentTrack.id, 128)} alt="" />
+          {:else}
+            <span>♪</span>
+          {/if}
+        </div>
+        <div class="track-meta">
+          <div class="track-title">{player.currentTrack.title}</div>
+          <div class="track-sub">{player.currentTrack.artist}</div>
+        </div>
+      </div>
+
+      <div class="controls-center">
+        <div class="transport">
+          <button class={['icon-btn', { on: player.shuffle }]} onclick={() => player.toggleShuffle()} title="Shuffle">⇄</button>
+          <button class="icon-btn" onclick={() => player.prev()} title="Previous">⏮</button>
+          <button class="play-btn" onclick={() => player.togglePlay()} title="Play / Pause">
+            {player.playing ? '⏸' : '▶'}
+          </button>
+          <button class="icon-btn" onclick={() => player.next()} title="Next">⏭</button>
+          <button class={['icon-btn', { on: player.repeat !== 'off' }]} onclick={() => player.cycleRepeat()} title="Repeat">
+            {player.repeat === 'one' ? '↻1' : '↻'}
+          </button>
+        </div>
+        <div class="scrubber">
+          <span class="time">{formatSeconds(player.currentTime)}</span>
+          <input
+            type="range"
+            min="0"
+            max={player.duration || 1}
+            step="0.25"
+            value={player.currentTime}
+            oninput={(e) => player.seek(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+          <span class="time">{formatSeconds(player.duration)}</span>
+        </div>
+      </div>
+
+      <div class="vol-controls">
+        <button class="icon-btn" onclick={() => player.toggleMute()} title="Mute">
+          {player.muted || player.volume === 0 ? '🔇' : '🔊'}
+        </button>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.02"
+          value={player.muted ? 0 : player.volume}
+          oninput={(e) => player.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
+        />
+      </div>
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -85,6 +561,9 @@
     grid-template-columns: 232px 1fr;
     min-height: 100vh;
   }
+  .shell.has-player .main {
+    padding-bottom: 112px;
+  }
 
   .sidebar {
     background: var(--bg-elevated);
@@ -92,7 +571,7 @@
     padding: 20px 14px;
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 20px;
   }
 
   .brand {
@@ -101,19 +580,16 @@
     gap: 12px;
     padding: 4px 8px;
   }
-
   .logo {
     width: 36px;
     height: 36px;
     border-radius: 10px;
   }
-
   .brand-name {
     font-size: 1.05rem;
     font-weight: 700;
     letter-spacing: -0.02em;
   }
-
   .brand-sub {
     font-size: 0.75rem;
     color: var(--text-muted);
@@ -124,7 +600,6 @@
     flex-direction: column;
     gap: 4px;
   }
-
   .nav-item {
     all: unset;
     cursor: pointer;
@@ -134,82 +609,431 @@
     color: var(--text-muted);
     transition: background 120ms ease, color 120ms ease;
   }
-
-  .nav-item:hover:not(:disabled) {
+  .nav-item:hover {
     background: var(--bg-hover);
     color: var(--text);
   }
-
   .nav-item.active {
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 600;
   }
 
-  .nav-item:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-
   .main {
-    padding: 36px 40px;
-    background: radial-gradient(circle at top right, var(--accent-soft), transparent 42%), var(--bg);
+    padding: 24px 32px 48px;
+    background: radial-gradient(circle at top right, var(--accent-soft), transparent 45%), var(--bg);
+    min-width: 0;
   }
 
-  .hero {
-    max-width: 780px;
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+  .search-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    max-width: 440px;
+  }
+  input[type='search'],
+  input[type='text'] {
+    width: 100%;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 9px 13px;
+    border-radius: 9px;
+    font-size: 0.9rem;
+    outline: none;
+  }
+  input[type='search']:focus,
+  input[type='text']:focus {
+    border-color: var(--accent);
+  }
+  .pill {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
   }
 
-  h1 {
-    margin: 0 0 8px;
-    font-size: 1.85rem;
+  .banner {
+    padding: 10px 14px;
+    border-radius: 9px;
+    margin-bottom: 16px;
+    font-size: 0.88rem;
+  }
+  .banner.error {
+    background: rgba(248, 113, 113, 0.12);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: #fca5a5;
+  }
+  .banner.info {
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  .section h1 {
+    margin: 0 0 16px;
+    font-size: 1.65rem;
     letter-spacing: -0.03em;
   }
-
-  .lead {
-    margin: 0 0 28px;
+  .section h2 {
+    margin: 28px 0 12px;
+    font-size: 1.1rem;
     color: var(--text-muted);
-    line-height: 1.5;
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
   }
 
-  .grid {
+  .stat-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 14px;
   }
-
   .card {
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 16px 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
   }
-
-  .card.error {
-    border-color: rgba(248, 113, 113, 0.45);
-    color: #fca5a5;
-  }
-
   .label {
-    font-size: 0.78rem;
+    display: block;
+    font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--text-muted);
+    margin-bottom: 6px;
   }
-
   .value {
-    font-size: 1.15rem;
+    font-size: 1.25rem;
     font-family: var(--font-mono);
   }
-
   .value.ok {
     color: var(--accent);
   }
 
-  @media (max-width: 720px) {
+  .track-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .track-row {
+    all: unset;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    transition: background 100ms ease;
+  }
+  .track-row:hover {
+    background: var(--bg-hover);
+  }
+  .track-row.playing {
+    background: var(--accent-soft);
+  }
+  .track-row.playing .track-title {
+    color: var(--accent);
+  }
+
+  .thumb {
+    width: 40px;
+    height: 40px;
+    border-radius: 7px;
+    background: var(--bg-hover);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+  .thumb.lg {
+    width: 48px;
+    height: 48px;
+  }
+  .thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .track-num {
+    width: 28px;
+    text-align: center;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+  }
+  .track-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .track-title {
+    font-size: 0.94rem;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .track-sub {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+  }
+  .badge {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .dur {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .media-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 16px;
+  }
+  .media-card {
+    all: unset;
+    cursor: pointer;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .media-card:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent-soft);
+  }
+  .cover-box {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 9px;
+    background: var(--bg);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    font-size: 2rem;
+    color: var(--text-muted);
+  }
+  .cover-box.round {
+    border-radius: 50%;
+  }
+  .cover-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .media-title {
+    font-weight: 600;
+    font-size: 0.92rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .media-sub {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .breadcrumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .sep {
+    color: var(--text-muted);
+  }
+
+  .lib-form h3 {
+    margin: 0 0 12px;
+    font-size: 0.98rem;
+  }
+  .lib-inputs {
+    display: grid;
+    grid-template-columns: 1fr 1.6fr auto;
+    gap: 10px;
+  }
+  .lib-list {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .lib-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .lib-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .primary-btn {
+    border: none;
+    cursor: pointer;
+    background: var(--accent);
+    color: #091018;
+    font-weight: 700;
+    padding: 9px 16px;
+    border-radius: 9px;
+    font-size: 0.88rem;
+  }
+  .ghost-btn {
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    padding: 7px 12px;
+    border-radius: 8px;
+    font-size: 0.84rem;
+  }
+  .ghost-btn:hover {
+    background: var(--bg-hover);
+  }
+  .ghost-btn.danger {
+    color: #fca5a5;
+    border-color: rgba(248, 113, 113, 0.35);
+  }
+
+  .empty {
+    margin-top: 24px;
+    padding: 36px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  .player-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 86px;
+    background: rgba(16, 20, 29, 0.94);
+    backdrop-filter: blur(18px);
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) minmax(280px, 1.6fr) minmax(140px, 0.8fr);
+    align-items: center;
+    gap: 20px;
+    padding: 0 22px;
+    z-index: 40;
+  }
+  .now-info {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .controls-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .icon-btn {
+    all: unset;
+    cursor: pointer;
+    color: var(--text-muted);
+    font-size: 1rem;
+    padding: 4px 7px;
+    border-radius: 6px;
+  }
+  .icon-btn:hover,
+  .icon-btn.on {
+    color: var(--accent);
+  }
+  .play-btn {
+    all: unset;
+    cursor: pointer;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #091018;
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+  }
+  .scrubber {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .scrubber input[type='range'],
+  .vol-controls input[type='range'] {
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .scrubber input[type='range'] {
+    flex: 1;
+  }
+  .time {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    width: 38px;
+    text-align: center;
+  }
+  .vol-controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .vol-controls input[type='range'] {
+    width: 96px;
+  }
+
+  @media (max-width: 780px) {
     .shell {
       grid-template-columns: 1fr;
     }
@@ -222,7 +1046,18 @@
       overflow-x: auto;
     }
     .main {
-      padding: 24px 20px;
+      padding: 18px 16px 112px;
+    }
+    .lib-inputs {
+      grid-template-columns: 1fr;
+    }
+    .player-bar {
+      grid-template-columns: 1fr auto;
+      height: auto;
+      padding: 10px 14px;
+    }
+    .vol-controls {
+      display: none;
     }
   }
 </style>

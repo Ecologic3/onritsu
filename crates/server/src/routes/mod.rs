@@ -1,8 +1,12 @@
+pub mod library;
+pub mod stream;
+pub mod tracks;
+
 use crate::AppState;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::Serialize;
@@ -77,6 +81,17 @@ async fn serve_spa(uri: Uri) -> Response {
 pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/libraries", get(library::get_libraries).post(library::post_library))
+        .route("/libraries/{id}", delete(library::remove_library))
+        .route("/libraries/{id}/scan", post(library::post_scan_library))
+        .route("/tracks", get(tracks::list_tracks))
+        .route("/tracks/{id}", get(tracks::get_track))
+        .route("/tracks/{id}/stream", get(stream::stream_track))
+        .route("/tracks/{id}/file", get(stream::download_track_file))
+        .route("/tracks/{id}/cover", get(stream::get_track_cover))
+        .route("/artists", get(tracks::list_artists))
+        .route("/albums", get(tracks::list_albums))
+        .route("/folders", get(tracks::list_folders))
         .fallback(api_not_found)
 }
 
