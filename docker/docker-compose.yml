@@ -1,0 +1,17 @@
+services:
+  onritsu:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: onritsu
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ONRITSU_BIND: "0.0.0.0:8080"
+      ONRITSU_DATA_DIR: "/data"
+      ONRITSU_MUSIC_DIR: "/music"
+      RUST_LOG: "info"
+    volumes:
+      - ./data:/data
+      - ./music:/music:ro

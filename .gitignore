@@ -1,0 +1,33 @@
+# Rust
+/target
+Cargo.lock.bak
+
+# Web
+/web/node_modules
+/web/dist
+/web/.vite
+
+# Runtime & local state
+/state
+/data
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+
+# Android
+/android/.gradle
+/android/build
+/android/*/build
+/android/local.properties
+*.keystore
+*.jks
+
+# OS / editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

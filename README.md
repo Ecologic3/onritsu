@@ -1,0 +1,57 @@
+# Onritsu (音律)
+
+A fast, self-hosted and local-first music player ecosystem: **Rust server**, **Svelte 5 Web PWA**, and **native Android app** (with Tauri desktop planned for v2).
+
+## Philosophy
+
+- **Own your music:** Onritsu is built for your own audio library (Opus, FLAC, MP3, M4A/AAC, Ogg, WAV). Your files and embedded tags are the source of truth.
+- **Local-first + self-hosted:** Run standalone on Android against local folders, self-host the single-binary server on a mini PC / NAS / Raspberry Pi for multi-device streaming and sync, or expand into multi-user family libraries.
+- **Clean core, open seams:** Onritsu core contains no platform scrapers or third-party downloaders. Bring music via watched folders, direct upload, `.m3u8` import, or any user-configured external service implementing the open **HTTP Sidecar Importer** protocol.
+- **Web and Android parity:** Both clients share the same features, shortcuts, and dark-first dynamic-accent design language.
+
+## Planned v1 Features
+
+- Multi-user accounts (1-click solo owner setup, invite links, personal API keys) with private and shared libraries
+- Songs, Artists, Albums, and Folder browsing
+- Custom-ordered playlists, `.m3u8` import, Favorites, and dynamic Smart Playlists
+- Gapless playback, optional crossfade, playback speed (`0.5x-2x`), sleep timer, built-in Equalizer
+- EBU R128 loudness normalization ("even volume") and waveform seek bar
+- Synced/plain lyrics (local `.lrc` files + optional user-configured LRCLIB lookup)
+- In-app tag and cover art editing (written back directly to audio files via `lofty`)
+- On-the-fly transcoding for mobile bandwidth savings
+- Play history, detailed listening stats, offline sync, Android 3x1 widget, and Discord Rich Presence
+
+## Repository Layout
+
+- `crates/core` - Shared Rust library (audio tag/cover read+write via `lofty`, scanner, waveform & loudness helpers, shared models; also powers Android via UniFFI and future Tauri desktop)
+- `crates/server` - Rust (`axum`) HTTP API server + SQLite (Postgres-ready) + embedded Web PWA
+- `web/` - Svelte 5 + TypeScript + Vite SPA/PWA
+- `android/` - Native Kotlin + Jetpack Compose + Media3 (ExoPlayer) app (Milestone 2)
+- `docker/` - Multi-stage Dockerfile and `docker-compose.yml`
+- `docs/` - Architecture blueprint (`ARCHITECTURE.md`) and live build handoff log (`PROGRESS.md`)
+
+## Development Quickstart
+
+### Prerequisites
+- Rust toolchain (`rustc`, `cargo`)
+- Node.js + `npm`
+- `ffmpeg` and `ffprobe` on `PATH` (for waveforms, EBU R128 loudness, and transcoding)
+
+### Build Web UI & Run Server
+
+```bash
+cd web && npm install && npm run build && cd ..
+cargo run -p onritsu-server
+```
+
+Open `http://127.0.0.1:8080`.
+
+### Run Tests
+
+```bash
+cargo test --workspace
+```
+
+## License
+
+Onritsu is licensed under **GNU AGPLv3 or later** (`AGPL-3.0-or-later`). See [LICENSE](LICENSE) and [CLA.md](CLA.md).
