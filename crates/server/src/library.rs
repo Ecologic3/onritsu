@@ -101,9 +101,22 @@ pub fn create_library(
     if !canonical.is_dir() {
         anyhow::bail!("library path '{}' is not a directory", canonical.display());
     }
+    let path_str = canonical.to_string_lossy().to_string();
+
+    let duplicate: Option<String> = db.with_conn(|c| {
+        c.query_row(
+            "SELECT id FROM libraries WHERE root_path = ?1 AND (is_shared = 1 OR owner_user_id IS ?2) LIMIT 1",
+            params![path_str, owner_user_id],
+            |r| r.get(0),
+        )
+        .optional()
+    })?;
+    if duplicate.is_some() {
+        anyhow::bail!("a library for '{}' already exists", canonical.display());
+    }
+
     let id = Uuid::now_v7().to_string();
     let created_at = now_unix();
-    let path_str = canonical.to_string_lossy().to_string();
 
     db.with_conn(|c| {
         c.execute(

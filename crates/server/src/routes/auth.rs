@@ -117,11 +117,20 @@ pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
                 .into_response();
         }
     };
-    let default_music_dir = state
-        .config
-        .default_music_dir
-        .as_ref()
-        .map(|p| p.to_string_lossy().to_string());
+    let has_libraries: bool = state
+        .db
+        .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get::<_, i64>(0)))
+        .unwrap_or(0)
+        > 0;
+    let default_music_dir = if has_libraries {
+        None
+    } else {
+        state
+            .config
+            .default_music_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+    };
 
     (
         StatusCode::OK,
@@ -191,7 +200,7 @@ pub async fn post_setup(
         Ok(true) => {}
     }
 
-    // Optionally create & scan initial shared library if provided.
+    // Optionally create & scan initial shared library if provided (or claim an existing auto-registered one).
     if let Some(lib_path) = body.library_path.filter(|s| !s.trim().is_empty()) {
         let db = state.db.clone();
         let cache = state.config.cache_dir();
@@ -202,6 +211,20 @@ pub async fn post_setup(
         let owner_id = user_id.clone();
         let path = PathBuf::from(lib_path.trim());
         let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(canonical) = std::fs::canonicalize(&path) {
+                let path_str = canonical.to_string_lossy().to_string();
+                let claimed = db
+                    .with_conn(|c| {
+                        c.execute(
+                            "UPDATE libraries SET name = ?1, owner_user_id = ?2 WHERE root_path = ?3",
+                            params![lib_name, owner_id, path_str],
+                        )
+                    })
+                    .unwrap_or(0);
+                if claimed > 0 {
+                    return;
+                }
+            }
             if let Ok(lib) = create_library(&db, &lib_name, &path, Some(&owner_id), true) {
                 let _ = scan_library(&db, &cache, &lib.id);
             }
