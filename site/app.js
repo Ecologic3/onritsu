@@ -174,15 +174,56 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
 
   const PEAKS = TRACKS.map((_, i) => makePeaks(i + 1));
 
-  let activeIdx = 0;
+  const STORAGE_KEY = 'onritsu.site.v1';
+
+  function loadSavedState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  const saved = loadSavedState();
+  let activeIdx = Number.isInteger(saved?.trackIdx) && saved.trackIdx >= 0 && saved.trackIdx < TRACKS.length
+    ? saved.trackIdx
+    : 0;
   let playing = true;
-  let progress = 0.28;
+  let progress = typeof saved?.progress === 'number' && saved.progress >= 0 && saved.progress < 0.99
+    ? saved.progress
+    : 0;
   let hoverRatio = null;
-  let speed = 1.0;
-  let theme = 'dark';
-  let activePreset = 'Bass Boost';
-  let eqDb = [...EQ_PRESETS[activePreset].db];
-  let eqTarget = [...EQ_PRESETS[activePreset].pct];
+  let speed = typeof saved?.speed === 'number' && saved.speed >= 0.5 && saved.speed <= 2.0
+    ? saved.speed
+    : 1.0;
+  let theme = saved?.theme === 'light' ? 'light' : 'dark';
+  let activePreset = typeof saved?.eqPreset === 'string' && (saved.eqPreset === '' || EQ_PRESETS[saved.eqPreset])
+    ? saved.eqPreset
+    : 'Bass Boost';
+  let eqDb = Array.isArray(saved?.eqDb) && saved.eqDb.length === 10
+    ? saved.eqDb.map(Number)
+    : [...(EQ_PRESETS[activePreset] || EQ_PRESETS['Bass Boost']).db];
+  let eqTarget = Array.isArray(saved?.eqTarget) && saved.eqTarget.length === 10
+    ? saved.eqTarget.map(Number)
+    : [...(EQ_PRESETS[activePreset] || EQ_PRESETS['Bass Boost']).pct];
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        trackIdx: activeIdx,
+        progress: Number(progress.toFixed(4)),
+        speed,
+        theme,
+        eqPreset: activePreset,
+        eqDb,
+        eqTarget,
+      }));
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const SVG_PLAY = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>`;
   const SVG_PAUSE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>`;
@@ -425,6 +466,19 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     root.style.setProperty('--accent-rgb', theme === 'light' ? tr.rgbLight : tr.rgbDark);
   }
 
+  function switchTrack(nextIdx) {
+    activeIdx = ((nextIdx % TRACKS.length) + TRACKS.length) % TRACKS.length;
+    progress = 0;
+    seqStep = 0;
+    playing = true;
+    if (audioEnabled && audioCtx) {
+      nextStepTime = audioCtx.currentTime + 0.03;
+    }
+    saveState();
+    syncUi();
+    syncAudioPlayback();
+  }
+
   function renderTrackList() {
     const wrap = document.getElementById('demo-track-list');
     if (!wrap) return;
@@ -442,12 +496,14 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
         <span class="dt-fmt">${tr.format}</span>
       `;
       btn.addEventListener('click', () => {
-        activeIdx = i;
-        progress = 0.06;
-        seqStep = 0;
-        playing = true;
-        syncUi();
-        syncAudioPlayback();
+        if (i === activeIdx) {
+          playing = !playing;
+          saveState();
+          syncUi();
+          syncAudioPlayback();
+        } else {
+          switchTrack(i);
+        }
       });
       wrap.appendChild(btn);
     });
@@ -565,7 +621,8 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       dragging = true;
       canvas.setPointerCapture(e.pointerId);
       progress = ratioFor(e.clientX);
-      seqStep = Math.floor(progress * 16) % 16;
+      seqStep = Math.floor((progress * TRACKS[activeIdx].duration * TRACKS[activeIdx].bpm) / 15) % 16;
+      saveState();
       updatePlaybackFrame(performance.now() / 1000);
     });
     canvas.addEventListener('pointermove', (e) => {
@@ -573,11 +630,14 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       hoverRatio = r;
       if (dragging) {
         progress = r;
-        seqStep = Math.floor(progress * 16) % 16;
+        seqStep = Math.floor((progress * TRACKS[activeIdx].duration * TRACKS[activeIdx].bpm) / 15) % 16;
       }
       updatePlaybackFrame(performance.now() / 1000);
     });
-    canvas.addEventListener('pointerup', () => { dragging = false; });
+    canvas.addEventListener('pointerup', () => {
+      if (dragging) saveState();
+      dragging = false;
+    });
     canvas.addEventListener('pointercancel', () => { dragging = false; });
     canvas.addEventListener('pointerleave', () => {
       hoverRatio = null;
@@ -599,18 +659,18 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     syncAudioPlayback();
   });
   document.getElementById('phone-prev')?.addEventListener('click', () => {
-    activeIdx = (activeIdx - 1 + TRACKS.length) % TRACKS.length;
-    progress = 0.05;
-    seqStep = 0;
-    syncUi();
-    syncAudioPlayback();
+    if (progress * TRACKS[activeIdx].duration > 3) {
+      progress = 0;
+      seqStep = 0;
+      if (audioEnabled && audioCtx) nextStepTime = audioCtx.currentTime + 0.03;
+      saveState();
+      syncUi();
+    } else {
+      switchTrack(activeIdx - 1);
+    }
   });
   document.getElementById('phone-next')?.addEventListener('click', () => {
-    activeIdx = (activeIdx + 1) % TRACKS.length;
-    progress = 0.05;
-    seqStep = 0;
-    syncUi();
-    syncAudioPlayback();
+    switchTrack(activeIdx + 1);
   });
 
   const SPEEDS = [1.0, 1.25, 1.5, 2.0, 0.5, 0.75];
@@ -620,6 +680,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       const stepDur = (60 / (TRACKS[activeIdx].bpm * speed)) / 4;
       nextStepTime = Math.min(nextStepTime, audioCtx.currentTime + stepDur);
     }
+    saveState();
     syncUi();
   });
 
@@ -631,6 +692,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   });
 
   document.querySelectorAll('.eq-chip').forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.preset === activePreset);
     chip.addEventListener('click', () => {
       const name = chip.dataset.preset;
       if (!name || !EQ_PRESETS[name]) return;
@@ -639,6 +701,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       eqTarget = [...EQ_PRESETS[name].pct];
       document.querySelectorAll('.eq-chip').forEach((c) => c.classList.toggle('active', c === chip));
       applyEqToAudio();
+      saveState();
     });
   });
 
@@ -662,16 +725,22 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       updateBand(e.clientY);
     });
     track.addEventListener('pointermove', (e) => { if (dragging) updateBand(e.clientY); });
-    track.addEventListener('pointerup', () => { dragging = false; });
+    track.addEventListener('pointerup', () => {
+      if (dragging) saveState();
+      dragging = false;
+    });
     track.addEventListener('pointercancel', () => { dragging = false; });
   });
 
   const themeBtn = document.getElementById('theme-toggle');
+  root.dataset.theme = theme;
+  if (themeBtn) themeBtn.textContent = theme === 'dark' ? 'Light' : 'Dark';
   themeBtn?.addEventListener('click', () => {
     theme = theme === 'dark' ? 'light' : 'dark';
     root.dataset.theme = theme;
     themeBtn.textContent = theme === 'dark' ? 'Light' : 'Dark';
     applyThemeForTrack();
+    saveState();
     updatePlaybackFrame(performance.now() / 1000);
   });
 
@@ -804,6 +873,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let lastTs = performance.now();
+  let lastSaveTs = lastTs;
 
   function tick(now) {
     const dt = Math.min(0.05, (now - lastTs) / 1000);
@@ -813,13 +883,13 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     if (playing && !reducedMotion) {
       progress += (dt * speed) / TRACKS[activeIdx].duration;
       if (progress >= 1) {
-        activeIdx = (activeIdx + 1) % TRACKS.length;
-        progress = 0;
-        seqStep = 0;
-        syncUi();
-        syncAudioPlayback();
+        switchTrack(activeIdx + 1);
       } else {
         updatePlaybackFrame(phase);
+        if (now - lastSaveTs > 1500) {
+          lastSaveTs = now;
+          saveState();
+        }
       }
     }
 
