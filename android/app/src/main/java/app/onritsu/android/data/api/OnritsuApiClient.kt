@@ -148,6 +148,24 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
+    suspend fun status(): ServerStatusDto {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/status").get().build()
+        return executeJson(req)
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        val payload = buildJsonObject {
+            put("current_password", currentPassword)
+            put("new_password", newPassword)
+            put("revoke_other_sessions", true)
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/auth/change-password")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        executeUnit(req)
+    }
+
     suspend fun libraries(): LibrariesResponseDto {
         val req = Request.Builder().url("${baseUrl()}/api/v1/libraries").get().build()
         return executeJson(req)

@@ -46,6 +46,7 @@ fun TrackRow(
     isPlaying: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onPlayNext: (() -> Unit)? = null,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onDownloadOffline: (() -> Unit)? = null,
@@ -159,6 +160,15 @@ fun TrackRow(
                 )
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (onPlayNext != null) {
+                    DropdownMenuItem(
+                        text = { Text("Play Next") },
+                        onClick = {
+                            menuOpen = false
+                            onPlayNext()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Add to Queue") },
                     onClick = {

@@ -6,6 +6,7 @@ import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.api.OnritsuApiClient
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.LocalScanner
+import app.onritsu.android.data.local.LocalWaveformGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -119,5 +120,16 @@ class DataLogicTest {
             OnritsuApiClient.parseApiError(401, """{"error":"invalid_credentials"}"""),
         )
         assertEquals("HTTP 502", OnritsuApiClient.parseApiError(502, ""))
+    }
+
+    @Test
+    fun normalizesLocalWaveformEnvelopeWithContrast() {
+        val raw = DoubleArray(LocalWaveformGenerator.BUCKETS) { idx ->
+            if (idx < LocalWaveformGenerator.BUCKETS / 2) 100.0 else 900.0
+        }
+        val peaks = LocalWaveformGenerator.normalizeEnvelope(raw)
+        assertEquals(LocalWaveformGenerator.BUCKETS, peaks.size)
+        assertTrue(peaks.last() > peaks.first())
+        assertTrue(peaks.all { it in 0.1f..1.0f })
     }
 }

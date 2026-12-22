@@ -71,6 +71,9 @@ data class TrackPatchDto(
     @SerialName("disc_number") val discNumber: Int? = null,
     val year: Int? = null,
     val genre: String? = null,
+    @SerialName("cover_base64") val coverBase64: String? = null,
+    @SerialName("cover_mime") val coverMime: String? = null,
+    @SerialName("clear_cover") val clearCover: Boolean = false,
 )
 
 @Serializable
@@ -211,4 +214,17 @@ data class ImportM3u8ResponseDto(
 @Serializable
 data class ApiErrorBodyDto(
     val error: String? = null,
+)
+
+@Serializable
+data class ServerStatusDto(
+    val version: String = "",
+    @SerialName("schema_version") val schemaVersion: Int = 1,
+    @SerialName("total_tracks") val totalTracks: Long = 0,
+    @SerialName("analyzed_loudness") val analyzedLoudness: Long = 0,
+    @SerialName("analyzed_waveform") val analyzedWaveform: Long = 0,
+    @SerialName("library_count") val libraryCount: Long = 0,
+    @SerialName("user_count") val userCount: Long = 0,
+    @SerialName("transcode_cache_bytes") val transcodeCacheBytes: Long = 0,
+    @SerialName("transcode_cache_max_bytes") val transcodeCacheMaxBytes: Long = 0,
 )

@@ -266,6 +266,35 @@ class PlaybackManager(
         _state.update { it.copy(queue = it.queue + track) }
     }
 
+    fun playNext(track: TrackEntity) {
+        val player = exoPlayer
+        val cur = _state.value
+        if (player == null || cur.queue.isEmpty() || cur.currentIndex !in cur.queue.indices) {
+            playList(listOf(track), 0)
+            return
+        }
+        val item = buildMediaItem(track) ?: return
+        val insertAt = (cur.currentIndex + 1).coerceIn(0, cur.queue.size)
+        player.addMediaItem(insertAt, item)
+        _state.update { s ->
+            val next = s.queue.toMutableList().apply { add(insertAt.coerceIn(0, size), track) }
+            s.copy(queue = next)
+        }
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        val player = exoPlayer ?: return
+        val cur = _state.value
+        if (from == to || from !in cur.queue.indices || to !in cur.queue.indices) return
+        player.moveMediaItem(from, to)
+        _state.update { s ->
+            val next = s.queue.toMutableList()
+            val moved = next.removeAt(from)
+            next.add(to, moved)
+            s.copy(queue = next, currentIndex = player.currentMediaItemIndex)
+        }
+    }
+
     fun jumpToQueueIndex(index: Int) {
         val player = exoPlayer ?: return
         if (index !in _state.value.queue.indices) return

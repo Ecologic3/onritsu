@@ -104,6 +104,10 @@ class Prefs(context: Context) {
         get() = sp.getStringSet("local_folder_uris", emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet("local_folder_uris", value).apply()
 
+    var themeMode: String
+        get() = sp.getString("theme_mode", "dark") ?: "dark"
+        set(value) = sp.edit().putString("theme_mode", if (value == "light") "light" else "dark").apply()
+
     fun clearServerSession() {
         sp.edit()
             .remove("bearer_token")

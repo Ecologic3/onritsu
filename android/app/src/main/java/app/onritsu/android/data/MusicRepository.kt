@@ -11,6 +11,7 @@ import app.onritsu.android.data.api.OnritsuApiClient
 import app.onritsu.android.data.api.PlayEventUploadDto
 import app.onritsu.android.data.api.RemoteTrackDto
 import app.onritsu.android.data.api.ScanReportDto
+import app.onritsu.android.data.api.ServerStatusDto
 import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.api.TopArtistStatDto
 import app.onritsu.android.data.api.TopTrackStatDto
@@ -22,6 +23,7 @@ import app.onritsu.android.data.db.PlaylistTrackEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.CoreTagBridge
 import app.onritsu.android.data.local.LocalScanner
+import app.onritsu.android.data.local.LocalWaveformGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +47,7 @@ class MusicRepository(private val context: Context) {
         onUnauthorized = { _sessionExpired.value = true },
     )
     private val scanner = LocalScanner(context)
+    private val localWaveforms = LocalWaveformGenerator(context)
     private val offlineDir = File(context.filesDir, "offline_audio").apply { mkdirs() }
     private val offlineCoversDir = File(context.filesDir, "offline_covers").apply { mkdirs() }
 
@@ -241,10 +244,28 @@ class MusicRepository(private val context: Context) {
         api.libraries().libraries
     }
 
+    suspend fun fetchServerStatus(): Result<ServerStatusDto> = runCatching {
+        api.status()
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = runCatching {
+        api.changePassword(currentPassword, newPassword)
+    }
+
     suspend fun scanServerLibrary(libraryId: String): Result<ScanReportDto> = runCatching {
         val rep = api.scanLibrary(libraryId)
         syncFromServer()
         rep
+    }
+
+    suspend fun downloadTracksOffline(tracks: List<TrackEntity>): Pair<Int, Int> {
+        var downloaded = 0
+        var failed = 0
+        for (t in tracks) {
+            if (t.remoteId == null || !t.offlinePath.isNullOrBlank()) continue
+            if (downloadTrackOffline(t).isSuccess) downloaded++ else failed++
+        }
+        return downloaded to failed
     }
 
     suspend fun downloadTrackOffline(track: TrackEntity): Result<File> = runCatching {
@@ -453,6 +474,9 @@ class MusicRepository(private val context: Context) {
         album: String?,
         year: Int?,
         genre: String?,
+        coverBase64: String? = null,
+        coverMime: String? = null,
+        clearCover: Boolean = false,
     ): Result<TrackEntity> = runCatching {
         if (track.remoteId != null && api.isConfigured()) {
             val updated = api.patchTrack(
@@ -463,14 +487,26 @@ class MusicRepository(private val context: Context) {
                     album = album.orEmpty(),
                     year = year,
                     genre = genre.orEmpty(),
+                    coverBase64 = coverBase64,
+                    coverMime = coverMime,
+                    clearCover = clearCover,
                 ),
             )
+            // Invalidate cached offline cover file when cover changed or cleared.
+            val nextCoverPath = if (clearCover || coverBase64 != null) {
+                track.coverPath?.let { runCatching { File(it).delete() } }
+                null
+            } else {
+                track.coverPath
+            }
             val entity = track.copy(
                 title = updated.title,
                 artist = updated.artist,
                 album = updated.album,
                 year = updated.year,
                 genre = updated.genre,
+                hasCover = updated.hasCover,
+                coverPath = nextCoverPath,
                 updatedAt = System.currentTimeMillis() / 1000L,
             )
             dao.upsertTrack(entity)
@@ -557,9 +593,15 @@ class MusicRepository(private val context: Context) {
     }
 
     suspend fun fetchWaveform(track: TrackEntity): List<Float>? {
-        val remoteId = track.remoteId ?: return null
-        if (!api.isConfigured()) return null
-        return runCatching { api.waveform(remoteId) }.getOrNull()
+        val remoteId = track.remoteId
+        if (remoteId != null && api.isConfigured()) {
+            val remote = runCatching { api.waveform(remoteId) }.getOrNull()
+            if (!remote.isNullOrEmpty()) return remote
+        }
+        val localUri = track.offlinePath?.takeIf { File(it).isFile }?.let { Uri.fromFile(File(it)) }
+            ?: track.localUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: return null
+        return localWaveforms.getOrCompute(track.id, localUri, track.durationMs)
     }
 
     suspend fun fetchLyrics(track: TrackEntity): LyricsResponseDto {

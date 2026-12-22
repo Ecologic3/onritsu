@@ -47,6 +47,7 @@ import app.onritsu.android.data.AlbumKey
 import app.onritsu.android.data.MusicRepository
 import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.api.LibraryRecordDto
+import app.onritsu.android.data.api.ServerStatusDto
 import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
@@ -108,6 +109,10 @@ fun HomeScreen(
                     isPlaying = track.id == currentTrackId,
                     onClick = { playback.playList(recent, idx) },
                     onToggleFavorite = { scope.launch { repository.toggleFavorite(track) } },
+                    onPlayNext = {
+                        playback.playNext(track)
+                        onStatus("Playing next: ${track.title}")
+                    },
                     onAddToQueue = {
                         playback.enqueue(track)
                         onStatus("Added to queue")
@@ -227,6 +232,10 @@ fun LibraryBrowseScreen(
                             isPlaying = track.id == currentTrackId,
                             onClick = { playback.playList(filtered, idx) },
                             onToggleFavorite = { scope.launch { repository.toggleFavorite(track) } },
+                            onPlayNext = {
+                                playback.playNext(track)
+                                onStatus("Playing next: ${track.title}")
+                            },
                             onAddToQueue = {
                                 playback.enqueue(track)
                                 onStatus("Added to queue")
@@ -292,7 +301,23 @@ fun LibraryBrowseScreen(
                 if (selectedAlbum != null) {
                     val chosen = selectedAlbum!!
                     val albumTracks = filtered.filter { TrackGrouping.albumKeyFor(it) == chosen }
-                    TextButton(onClick = { selectedAlbum = null }) { Text("← All Albums") }
+                    val downloadable = albumTracks.count { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { selectedAlbum = null }) { Text("← All Albums") }
+                        if (downloadable > 0) {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    onStatus("Downloading $downloadable track(s) offline...")
+                                    val (ok, fail) = repository.downloadTracksOffline(albumTracks)
+                                    onStatus("Saved $ok offline" + if (fail > 0) " ($fail failed)" else "")
+                                }
+                            }) { Text("Download ($downloadable)") }
+                        }
+                    }
                     Text(
                         "${chosen.name} · ${chosen.artist}",
                         style = MaterialTheme.typography.titleMedium,
@@ -444,6 +469,7 @@ fun PlaylistsScreen(
                 "recently-added" -> recentlyAdded
                 else -> neverPlayed
             }
+            val downloadable = list.count { it.remoteId != null && it.offlinePath.isNullOrBlank() }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -451,6 +477,15 @@ fun PlaylistsScreen(
             ) {
                 TextButton(onClick = { activeSmart = null; activeCustomId = null }) { Text("← Playlists") }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (downloadable > 0) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                onStatus("Downloading $downloadable track(s) offline...")
+                                val (ok, fail) = repository.downloadTracksOffline(list)
+                                onStatus("Saved $ok offline" + if (fail > 0) " ($fail failed)" else "")
+                            }
+                        }) { Text("Offline ($downloadable)") }
+                    }
                     if (activeCustom != null) {
                         OutlinedButton(onClick = {
                             renameDraft = activeCustom.name
@@ -773,6 +808,8 @@ fun StatsScreen(repository: MusicRepository) {
 fun SettingsScreen(
     repository: MusicRepository,
     playback: PlaybackManager,
+    darkTheme: Boolean,
+    onThemeChange: (Boolean) -> Unit,
     onRequestAudioPermissionAndScan: () -> Unit,
     onPickLocalFolder: () -> Unit,
     onStatus: (String) -> Unit,
@@ -785,6 +822,10 @@ fun SettingsScreen(
     var registerMode by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(repository.isServerConnected()) }
     var serverLibraries by remember { mutableStateOf<List<LibraryRecordDto>>(emptyList()) }
+    var serverStatus by remember { mutableStateOf<ServerStatusDto?>(null) }
+    var showChangePw by remember { mutableStateOf(false) }
+    var currentPw by remember { mutableStateOf("") }
+    var newPw by remember { mutableStateOf("") }
     var quality by remember { mutableStateOf(repository.prefs.streamQuality) }
     var discordEnabled by remember { mutableStateOf(repository.prefs.discordRpcEnabled) }
     var discordAppId by remember { mutableStateOf(repository.prefs.discordAppId) }
@@ -797,8 +838,10 @@ fun SettingsScreen(
     LaunchedEffect(connected) {
         if (connected) {
             repository.fetchServerLibraries().onSuccess { serverLibraries = it }
+            repository.fetchServerStatus().onSuccess { serverStatus = it }
         } else {
             serverLibraries = emptyList()
+            serverStatus = null
         }
     }
 
@@ -810,6 +853,24 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Appearance", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = darkTheme,
+                        onClick = { onThemeChange(true) },
+                        label = { Text("Dark") },
+                    )
+                    FilterChip(
+                        selected = !darkTheme,
+                        onClick = { onThemeChange(false) },
+                        label = { Text("Light") },
+                    )
+                }
+            }
+        }
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -835,26 +896,36 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             scope.launch {
                                 repository.syncFromServer()
                                     .onSuccess {
                                         repository.fetchServerLibraries().onSuccess { libs -> serverLibraries = libs }
+                                        repository.fetchServerStatus().onSuccess { st -> serverStatus = st }
                                         onStatus("Synced $it remote tracks")
                                     }
                                     .onFailure { onStatus("Sync failed: ${it.message}") }
                             }
                         }) { Text("Sync Now") }
+                        OutlinedButton(onClick = { showChangePw = true }) { Text("Password") }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 playback.clearRemotePlayback()
                                 repository.disconnectServer()
                                 connected = false
                                 serverLibraries = emptyList()
+                                serverStatus = null
                                 onStatus("Disconnected from server")
                             }
                         }) { Text("Disconnect") }
+                    }
+                    serverStatus?.let { st ->
+                        Text(
+                            "Server v${st.version} · Loudness ${st.analyzedLoudness}/${st.totalTracks} · Waveforms ${st.analyzedWaveform}/${st.totalTracks}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     if (serverLibraries.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
@@ -1002,5 +1073,55 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(84.dp))
+    }
+
+    if (showChangePw) {
+        AlertDialog(
+            onDismissRequest = { showChangePw = false },
+            title = { Text("Change Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = currentPw,
+                        onValueChange = { currentPw = it },
+                        label = { Text("Current password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newPw,
+                        onValueChange = { newPw = it },
+                        label = { Text("New password (8+ chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (newPw.length < 8) {
+                            onStatus("New password must be at least 8 characters")
+                            return@TextButton
+                        }
+                        val cur = currentPw
+                        val next = newPw
+                        showChangePw = false
+                        currentPw = ""
+                        newPw = ""
+                        scope.launch {
+                            repository.changePassword(cur, next)
+                                .onSuccess { onStatus("Password updated") }
+                                .onFailure { onStatus("Password change failed: ${it.message}") }
+                        }
+                    },
+                ) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChangePw = false }) { Text("Cancel") }
+            },
+        )
     }
 }

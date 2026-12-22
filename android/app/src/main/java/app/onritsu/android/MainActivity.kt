@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
             val playlists by app.repository.playlists.collectAsState(initial = emptyList())
 
             var accentColor by remember { mutableStateOf(OnritsuDefaultAccent) }
+            var darkTheme by remember { mutableStateOf(app.repository.prefs.themeMode != "light") }
             var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
             var showNowPlaying by rememberSaveable { mutableStateOf(false) }
             var playlistPickerTrack by remember { mutableStateOf<TrackEntity?>(null) }
@@ -176,7 +177,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            OnritsuTheme(accentColor = accentColor) {
+            OnritsuTheme(accentColor = accentColor, darkTheme = darkTheme) {
                 if (showNowPlaying && playbackState.currentTrack != null) {
                     NowPlayingSheet(
                         state = playbackState,
@@ -319,6 +320,11 @@ class MainActivity : ComponentActivity() {
                                 MainTab.SETTINGS -> SettingsScreen(
                                     repository = app.repository,
                                     playback = app.playbackManager,
+                                    darkTheme = darkTheme,
+                                    onThemeChange = { isDark ->
+                                        darkTheme = isDark
+                                        app.repository.prefs.themeMode = if (isDark) "dark" else "light"
+                                    },
                                     onRequestAudioPermissionAndScan = { requestAudioPermissionAndScan(showMsg) },
                                     onPickLocalFolder = { folderPickerLauncher.launch(null) },
                                     onStatus = showMsg,
@@ -363,10 +369,20 @@ class MainActivity : ComponentActivity() {
                         TagEditorDialog(
                             track = track,
                             onDismiss = { editingTrack = null },
-                            onSave = { title, artist, album, year, genre ->
+                            onSave = { title, artist, album, year, genre, coverBase64, coverMime, clearCover ->
                                 editingTrack = null
                                 scope.launch {
-                                    app.repository.editTrackTags(track, title, artist, album, year, genre)
+                                    app.repository.editTrackTags(
+                                        track = track,
+                                        title = title,
+                                        artist = artist,
+                                        album = album,
+                                        year = year,
+                                        genre = genre,
+                                        coverBase64 = coverBase64,
+                                        coverMime = coverMime,
+                                        clearCover = clearCover,
+                                    )
                                         .onSuccess { snackbar.showSnackbar("Saved tags for ${it.title}") }
                                         .onFailure { snackbar.showSnackbar("Tag save failed: ${it.message}") }
                                 }

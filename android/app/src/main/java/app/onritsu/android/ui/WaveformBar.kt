@@ -24,7 +24,7 @@ fun WaveformBar(
     modifier: Modifier = Modifier,
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    val inactive = Color.White.copy(alpha = 0.2f)
+    val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
     val bars = if (!peaks.isNullOrEmpty()) peaks else List(72) { 0.28f }
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
