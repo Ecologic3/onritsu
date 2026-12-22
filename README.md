@@ -41,14 +41,30 @@ A fast, self-hosted and local-first music player ecosystem: **Rust server**, **S
 
 ```bash
 cd web && npm install && npm run build && cd ..
-cargo run -p onritsu-server
+ONRITSU_MUSIC_DIR=/path/to/music cargo run -p onritsu-server
 ```
 
-Open `http://127.0.0.1:8080`.
+Open `http://127.0.0.1:8080` and complete the 1-click owner setup wizard.
+
+### Environment Variables
+
+- `ONRITSU_BIND` - Listen address (default: `127.0.0.1:8080`)
+- `ONRITSU_DATA_DIR` - SQLite DB and cover/transcode cache folder (default: `./data`)
+- `ONRITSU_MUSIC_DIR` - Optional initial music directory to auto-register and scan on startup
+
+### Migrate Existing Legacy Library DB
+
+After completing owner setup and scanning your music library, import legacy playlists, play history, and EBU R128 loudness records idempotently:
+
+```bash
+cargo run -p onritsu-server -- migrate-legacy /path/to/music.db <username>
+```
 
 ### Run Tests
 
 ```bash
+npm --prefix web run check && npm --prefix web run build
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 

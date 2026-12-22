@@ -3,8 +3,10 @@ use onritsu_server::auth::LoginGuard;
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
 use onritsu_server::library::{ensure_default_library, scan_library};
+use onritsu_server::migrate::migrate_legacy_db;
 use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
+use std::path::PathBuf;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -21,6 +23,21 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(config.cache_dir())?;
 
     let db = Database::open(&config.db_path())?;
+
+    // CLI subcommand: onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("migrate-legacy") {
+        let Some(legacy_path) = args.get(2) else {
+            anyhow::bail!("usage: onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]");
+        };
+        let Some(username) = args.get(3) else {
+            anyhow::bail!("usage: onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]");
+        };
+        let lib_id = args.get(4).map(String::as_str);
+        let report = migrate_legacy_db(&db, &PathBuf::from(legacy_path), username, lib_id)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
 
     if let Some(ref music_dir) = config.default_music_dir
         && let Ok(Some(lib)) = ensure_default_library(&db, music_dir)

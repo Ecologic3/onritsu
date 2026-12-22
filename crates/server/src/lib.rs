@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod library;
+pub mod migrate;
 pub mod routes;
 pub mod watcher;
 
