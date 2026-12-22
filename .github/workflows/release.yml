@@ -88,7 +88,7 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build Android release APK
+      - name: Build Android release APK & Play Store AAB
         working-directory: android
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -100,11 +100,13 @@ jobs:
             echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/onritsu-release.jks"
             export ONRITSU_KEYSTORE_PATH="$RUNNER_TEMP/onritsu-release.jks"
           fi
-          ./gradlew :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
 
   publish-release:
     needs: [docker, server-binary, android-apk]

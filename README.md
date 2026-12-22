@@ -29,7 +29,8 @@ A fast, self-hosted and local-first music player ecosystem: **Rust server**, **S
 - `web/` - Svelte 5 + TypeScript + Vite SPA/PWA
 - `android/` - Native Kotlin + Jetpack Compose + Media3 (ExoPlayer) + Room + Glance 3x1 widget app
 - `docker/` - Multi-stage Dockerfile and `docker-compose.yml`
-- `docs/` - [Architecture](docs/ARCHITECTURE.md), [Self-Hosting Guide](docs/SELF_HOSTING.md), [Play Store Checklist](docs/PLAY_STORE_CHECKLIST.md), and [Agent Progress Log](docs/PROGRESS.md)
+- `scripts/` - Utility scripts (`build-android-ffi.sh`, `onritsu-presence.py` desktop Discord Rich Presence bridge)
+- `docs/` - [Architecture](docs/ARCHITECTURE.md), [Self-Hosting Guide](docs/SELF_HOSTING.md), [Privacy Policy](docs/PRIVACY.md), [Play Store Checklist](docs/PLAY_STORE_CHECKLIST.md), and [Agent Progress Log](docs/PROGRESS.md)
 
 ## Development Quickstart
 
