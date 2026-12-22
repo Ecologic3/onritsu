@@ -1,9 +1,73 @@
+import { formatSeconds } from './format';
+
+export interface UploadFailure {
+  name: string;
+  error: string;
+}
+
+interface ErrorBody {
+  error?: string;
+  retry_after_secs?: number;
+  failed?: string[];
+  failed_details?: UploadFailure[];
+}
+
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  code: string;
+  retryAfterSecs: number | null;
+  failedDetails: UploadFailure[];
+  constructor(status: number, code: string, body: ErrorBody | null = null) {
+    const retryAfterSecs = body?.retry_after_secs ?? null;
+    super(
+      retryAfterSecs !== null && retryAfterSecs > 0
+        ? `${errorLabel(code)}. Try again in ${formatSeconds(retryAfterSecs)}`
+        : errorLabel(code),
+    );
     this.status = status;
+    this.code = code;
+    this.retryAfterSecs = retryAfterSecs;
+    this.failedDetails = body ? uploadFailures(body) : [];
   }
+}
+
+const ERROR_LABELS: Record<string, string> = {
+  unauthorized: 'Session expired',
+  forbidden: 'Not allowed',
+  admin_required: 'Not allowed',
+  insufficient_scope: 'Not allowed for this API key',
+  internal_error: 'Server error',
+  network_error: 'Server unreachable',
+  bad_response: 'Unexpected server response',
+  invalid_credentials: 'Wrong username or password',
+  invalid_current_password: 'Current password is wrong',
+  library_unavailable: 'Library folder is unavailable',
+  payload_too_large: 'File is too large',
+  no_valid_audio: 'No readable audio files',
+  invalid_cover_base64: 'Invalid cover image',
+};
+
+const STATUS_CODES: Record<number, string> = {
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'not_found',
+  413: 'payload_too_large',
+  429: 'too_many_attempts',
+};
+
+/** Turns an API error code into text; messages that are already text pass through. */
+export function errorLabel(code: string): string {
+  const known = ERROR_LABELS[code];
+  if (known) return known;
+  const text = /^[a-z0-9_]+$/.test(code) ? code.replaceAll('_', ' ') : code;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export function uploadFailures(body: {
+  failed?: string[];
+  failed_details?: UploadFailure[];
+}): UploadFailure[] {
+  return body.failed_details ?? (body.failed ?? []).map((name) => ({ name, error: 'failed' }));
 }
 
 export interface HealthResponse {
@@ -11,7 +75,6 @@ export interface HealthResponse {
   name: string;
   version: string;
   setup_required: boolean;
-  track_count: number;
 }
 
 export interface ServerStatus {
@@ -49,9 +112,12 @@ export interface UserSummary extends UserInfo {
   disabled: boolean;
 }
 
+export type ApiKeyScope = 'full' | 'now_playing';
+
 export interface ApiKeyInfo {
   id: string;
   label: string;
+  scope?: ApiKeyScope;
   created_at: number;
   last_used_at: number;
 }
@@ -73,6 +139,9 @@ export interface LibraryRecord {
   is_shared: boolean;
   track_count: number;
   created_at: number;
+  can_write: boolean;
+  can_manage: boolean;
+  available: boolean;
 }
 
 export interface ScanReport {
@@ -82,6 +151,16 @@ export interface ScanReport {
   removed: number;
   skipped: number;
   errors: number;
+  moved: number;
+  restored: number;
+}
+
+export interface UploadResponse {
+  uploaded: string[];
+  duplicates?: string[];
+  failed?: string[];
+  failed_details?: UploadFailure[];
+  scan: ScanReport | null;
 }
 
 export interface Track {
@@ -108,6 +187,19 @@ export interface Track {
   created_at: number;
   is_favorite: boolean;
   play_count: number;
+}
+
+export interface TrackListParams {
+  q?: string;
+  library_id?: string;
+  artist?: string;
+  album?: string;
+  album_artist?: string;
+  no_album?: boolean;
+  folder?: string;
+  favorites?: boolean;
+  limit?: number;
+  offset?: number;
 }
 
 export interface ArtistSummary {
@@ -178,6 +270,14 @@ export interface ImporterSummary {
   created_at: number;
 }
 
+export type ClearableTrackField =
+  | 'album'
+  | 'album_artist'
+  | 'genre'
+  | 'year'
+  | 'track_number'
+  | 'disc_number';
+
 export interface TrackPatchInput {
   title?: string;
   artist?: string;
@@ -190,6 +290,7 @@ export interface TrackPatchInput {
   cover_base64?: string;
   cover_mime?: string;
   clear_cover?: boolean;
+  clear_fields?: ClearableTrackField[];
 }
 
 export type StreamQuality = 'original' | 'high' | 'medium' | 'low';
@@ -199,6 +300,7 @@ export interface StatsResponse {
   total_plays: number;
   total_listened_ms: number;
   completed_plays: number;
+  skipped_plays?: number;
   top_tracks: Array<{
     track_id: string;
     title: string;
@@ -220,37 +322,64 @@ export interface StatsResponse {
   }>;
 }
 
+const TRACK_PAGE_SIZE = 5000;
+
 let onUnauthorized: (() => void) | null = null;
+let sessionActive = false;
+let sessionSeq = 0;
 
 export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
 
+function startSession<T>(res: T): T {
+  if (!sessionActive) {
+    sessionActive = true;
+    sessionSeq += 1;
+  }
+  return res;
+}
+
+function responseError(status: number, body: ErrorBody | null, seq: number): ApiError {
+  const code = body?.error || STATUS_CODES[status] || `HTTP ${status}`;
+  // Only the first 401 of the current session signs out. Wrong passwords and late
+  // answers to requests from an earlier session do not count.
+  if (
+    status === 401 &&
+    sessionActive &&
+    seq === sessionSeq &&
+    code !== 'invalid_credentials' &&
+    code !== 'invalid_current_password'
+  ) {
+    sessionActive = false;
+    onUnauthorized?.();
+  }
+  return new ApiError(status, code, body);
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    ...init,
-  });
+  const seq = sessionSeq;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: 'same-origin',
+      ...init,
+    });
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    throw new ApiError(0, 'network_error');
+  }
   if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const data = (await res.json()) as { error?: string };
-      if (data.error) msg = data.error;
-    } catch {
-      // ignore parse errors
-    }
-    if (
-      res.status === 401 &&
-      !url.endsWith('/auth/login') &&
-      !url.endsWith('/auth/register') &&
-      !url.endsWith('/setup')
-    ) {
-      onUnauthorized?.();
-    }
-    throw new ApiError(res.status, msg);
+    const body = (await res.json().catch(() => null)) as ErrorBody | null;
+    throw responseError(res.status, body, seq);
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    throw new ApiError(res.status, 'bad_response');
+  }
 }
 
 export const api = {
@@ -267,15 +396,18 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, mode: 'cookie' }),
-    }),
+    }).then(startSession),
   login: (username: string, password: string) =>
     apiJson<{ user: UserInfo }>('/api/v1/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password, mode: 'cookie' }),
-    }),
-  logout: () => apiJson<void>('/api/v1/auth/logout', { method: 'POST' }),
-  me: () => apiJson<{ user: UserInfo }>('/api/v1/auth/me'),
+    }).then(startSession),
+  logout: () => {
+    sessionActive = false;
+    return apiJson<void>('/api/v1/auth/logout', { method: 'POST' });
+  },
+  me: () => apiJson<{ user: UserInfo }>('/api/v1/auth/me').then(startSession),
   changePassword: (current_password: string, new_password: string, revoke_other_sessions = true) =>
     apiJson<void>('/api/v1/auth/change-password', {
       method: 'POST',
@@ -287,13 +419,13 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ invite_code, username, password, mode: 'cookie' }),
-    }),
+    }).then(startSession),
   listApiKeys: () => apiJson<{ api_keys: ApiKeyInfo[] }>('/api/v1/auth/api-keys'),
-  createApiKey: (label: string) =>
+  createApiKey: (label: string, scope: ApiKeyScope = 'full') =>
     apiJson<{ id: string; label: string; token: string }>('/api/v1/auth/api-keys', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({ label, scope }),
     }),
   revokeApiKey: (id: string) =>
     apiJson<void>(`/api/v1/auth/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -347,25 +479,37 @@ export const api = {
     apiJson<void>(`/api/v1/libraries/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  tracks: (params?: {
-    q?: string;
-    artist?: string;
-    album?: string;
-    album_artist?: string;
-    no_album?: boolean;
-    folder?: string;
-    favorites?: boolean;
-  }) => {
+  tracks: (params?: TrackListParams, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
+    if (params?.library_id) qs.set('library_id', params.library_id);
     if (params?.artist) qs.set('artist', params.artist);
     if (params?.album) qs.set('album', params.album);
     if (params?.album_artist) qs.set('album_artist', params.album_artist);
     if (params?.no_album) qs.set('no_album', 'true');
     if (params?.folder) qs.set('folder', params.folder);
     if (params?.favorites) qs.set('favorites', 'true');
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiJson<{ tracks: Track[]; count: number }>(`/api/v1/tracks${suffix}`);
+    return apiJson<{ tracks: Track[]; count: number }>(`/api/v1/tracks${suffix}`, { signal });
+  },
+  /** Loads every page. `onPage` gets all tracks loaded so far after each page. */
+  allTracks: async (
+    params?: Omit<TrackListParams, 'limit' | 'offset'>,
+    onPage?: (loaded: Track[]) => void,
+    signal?: AbortSignal,
+  ): Promise<Track[]> => {
+    const loaded = new Map<string, Track>();
+    for (let offset = 0; ; offset += TRACK_PAGE_SIZE) {
+      const { tracks } = await api.tracks({ ...params, limit: TRACK_PAGE_SIZE, offset }, signal);
+      const known = loaded.size;
+      for (const track of tracks) loaded.set(track.id, track);
+      onPage?.([...loaded.values()]);
+      if (tracks.length < TRACK_PAGE_SIZE || loaded.size === known) {
+        return [...loaded.values()];
+      }
+    }
   },
   track: (trackId: string) =>
     apiJson<Track>(`/api/v1/tracks/${encodeURIComponent(trackId)}`),
@@ -404,13 +548,13 @@ export const api = {
       body: JSON.stringify({ ids }),
     }),
   appendPlaylistTracks: (id: string, track_ids: string[]) =>
-    apiJson<{ added: number }>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
+    apiJson<{ added: number; skipped?: string[] }>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ track_ids }),
     }),
   replacePlaylistTracks: (id: string, track_ids: string[]) =>
-    apiJson<void>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
+    apiJson<{ skipped?: string[] } | undefined>(`/api/v1/playlists/${encodeURIComponent(id)}/tracks`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ track_ids }),
@@ -422,14 +566,17 @@ export const api = {
       body: JSON.stringify({ track_ids }),
     }),
   importM3u8: (name: string, content: string) =>
-    apiJson<{ playlist_id: string; name: string; matched: number; unmatched: number }>(
-      '/api/v1/playlists/import-m3u8',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, content }),
-      },
-    ),
+    apiJson<{
+      playlist_id: string;
+      name: string;
+      matched: number;
+      unmatched: number;
+      unmatched_entries?: string[];
+    }>('/api/v1/playlists/import-m3u8', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, content }),
+    }),
 
   smartPlaylists: () => apiJson<{ smart_playlists: SmartPlaylistSummary[] }>('/api/v1/smart-playlists'),
   getSmartPlaylist: (kind: string) =>
@@ -459,7 +606,9 @@ export const api = {
       body: JSON.stringify({ plays }),
     }),
   stats: (range: 'week' | 'month' | 'year' | 'all' = 'month') =>
-    apiJson<StatsResponse>(`/api/v1/stats?range=${range}`),
+    apiJson<StatsResponse>(
+      `/api/v1/stats?range=${range}&tz_offset_minutes=${-new Date().getTimezoneOffset()}`,
+    ),
   postNowPlaying: (body: {
     track_id: string | null;
     position_ms: number;
@@ -477,8 +626,9 @@ export const api = {
     quality === 'original'
       ? `/api/v1/tracks/${encodeURIComponent(trackId)}/stream`
       : `/api/v1/tracks/${encodeURIComponent(trackId)}/stream?quality=${quality}`,
-  coverUrl: (trackId: string, size = 256) =>
-    `/api/v1/tracks/${encodeURIComponent(trackId)}/cover?size=${size}`,
+  coverUrl: (trackId: string, size = 256, coverHash?: string | null) =>
+    `/api/v1/tracks/${encodeURIComponent(trackId)}/cover?size=${size}` +
+    (coverHash ? `&v=${encodeURIComponent(coverHash)}` : ''),
   lyrics: (trackId: string, allowLrclib: boolean) =>
     apiJson<LyricsResponse>(
       `/api/v1/tracks/${encodeURIComponent(trackId)}/lyrics?allow_lrclib=${allowLrclib ? 'true' : 'false'}`,
@@ -491,28 +641,43 @@ export const api = {
     }),
   deleteTrack: (trackId: string) =>
     apiJson<void>(`/api/v1/tracks/${encodeURIComponent(trackId)}`, { method: 'DELETE' }),
-  uploadToLibrary: async (libraryId: string, files: FileList | File[], subfolder = '') => {
+  uploadToLibrary: (
+    libraryId: string,
+    files: FileList | File[],
+    subfolder = '',
+    onProgress?: (fraction: number) => void,
+  ) => {
     const fd = new FormData();
     if (subfolder.trim()) fd.append('subfolder', subfolder.trim());
     for (const f of Array.from(files)) {
       fd.append('file', f, f.name);
     }
-    const res = await fetch(`/api/v1/libraries/${encodeURIComponent(libraryId)}/upload`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      body: fd,
+    const seq = sessionSeq;
+    // fetch() does not report upload progress.
+    return new Promise<UploadResponse>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/v1/libraries/${encodeURIComponent(libraryId)}/upload`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress?.(e.loaded / e.total);
+      };
+      xhr.onload = () => {
+        let body: unknown = null;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          // ignore parse errors
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(responseError(xhr.status, body as ErrorBody | null, seq));
+        } else if (body === null) {
+          reject(new ApiError(xhr.status, 'bad_response'));
+        } else {
+          resolve(body as UploadResponse);
+        }
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'network_error'));
+      xhr.send(fd);
     });
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const d = (await res.json()) as { error?: string };
-        if (d.error) msg = d.error;
-      } catch {
-        // ignore
-      }
-      throw new ApiError(res.status, msg);
-    }
-    return (await res.json()) as { uploaded: string[]; failed?: string[]; scan: ScanReport | null };
   },
   importers: () => apiJson<{ importers: ImporterSummary[] }>('/api/v1/importers'),
   createImporter: (name: string, base_url: string, shared_secret?: string) =>
