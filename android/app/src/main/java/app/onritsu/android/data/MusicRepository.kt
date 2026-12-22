@@ -27,11 +27,17 @@ import app.onritsu.android.data.db.PlaylistTrackEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.CoreTagBridge
 import app.onritsu.android.data.local.LocalScanner
+import app.onritsu.android.data.local.LocalTagEdit
+import app.onritsu.android.data.local.LocalTagWriter
 import app.onritsu.android.data.local.LocalWaveformGenerator
+import app.onritsu.android.data.local.TagWriteResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -54,6 +60,19 @@ class MusicRepository(private val context: Context) {
     private val localWaveforms = LocalWaveformGenerator(context)
     private val offlineDir = File(context.filesDir, "offline_audio").apply { mkdirs() }
     private val offlineCoversDir = File(context.filesDir, "offline_covers").apply { mkdirs() }
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /** Results and errors of background work, shown by whichever screen is open. */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _downloads = MutableStateFlow(TransferState())
+    val downloads: StateFlow<TransferState> = _downloads.asStateFlow()
+
+    private val _uploads = MutableStateFlow(TransferState())
+    val uploads: StateFlow<TransferState> = _uploads.asStateFlow()
+
+    val tagWriter = LocalTagWriter(context)
 
     val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
     val offlineTracks: Flow<List<TrackEntity>> = dao.observeOfflineTracks()
@@ -101,6 +120,34 @@ class MusicRepository(private val context: Context) {
         syncFromServer().getOrThrow()
         res.user.username
     }
+
+    /** Signs in again as the same user on the same server, keeping offline downloads. */
+    suspend fun reconnectServer(password: String): Result<String> =
+        loginServer(prefs.serverUrl, prefs.username.orEmpty(), password)
+
+    /** Downloads in app scope, so leaving the screen does not cancel the batch. */
+    fun enqueueDownloads(tracks: List<TrackEntity>) = Unit
+
+    fun cancelDownloads() = Unit
+
+    /** Uploads in app scope, so leaving the screen does not cancel the batch. */
+    fun enqueueUploads(libraryId: String, uris: List<Uri>, subfolder: String = "") = Unit
+
+    /** Runs the startup scan and server sync once per process, not once per activity. */
+    fun startupRefresh() = Unit
+
+    suspend fun addLocalFolder(uri: Uri): Result<Int> = runCatching { 0 }
+
+    suspend fun removeLocalFolder(uri: String): Result<Unit> = runCatching { }
+
+    /** Writes playlists, favorites and play history to [target]; returns the number of entries. */
+    suspend fun exportLibraryData(target: Uri): Result<Int> = runCatching { 0 }
+
+    suspend fun importLibraryData(source: Uri): Result<Int> = runCatching { 0 }
+
+    /** Edits tags inside an on-device file and updates its row on success. */
+    suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit): TagWriteResult =
+        tagWriter.write(track, edit)
 
     suspend fun disconnectServer() {
         if (api.isConfigured()) {

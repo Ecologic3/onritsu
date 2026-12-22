@@ -21,9 +21,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -52,6 +58,12 @@ data class PlaybackUiState(
         get() = queue.getOrNull(currentIndex)
 }
 
+/** Kept apart from [PlaybackUiState] so the position tick redraws only the progress UI. */
+data class PlaybackPosition(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
 class PlaybackManager(
     private val context: Context,
     private val repository: MusicRepository,
@@ -67,6 +79,15 @@ class PlaybackManager(
         ),
     )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    val position: StateFlow<PlaybackPosition> = _state
+        .map { PlaybackPosition(it.positionMs, it.durationMs) }
+        .stateIn(scope, SharingStarted.Eagerly, PlaybackPosition())
+
+    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Playback failures, one short line each. */
+    val errors: SharedFlow<String> = _errors.asSharedFlow()
 
     private var exoPlayer: ExoPlayer? = null
     private var pendingQueue: Pair<List<TrackEntity>, Int>? = null

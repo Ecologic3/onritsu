@@ -25,14 +25,14 @@ pub fn build_app(state: AppState) -> Router {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use tempfile::tempdir;
     use tower::ServiceExt;
 
-    fn test_state() -> (tempfile::TempDir, AppState) {
+    pub(crate) fn test_state() -> (tempfile::TempDir, AppState) {
         let dir = tempdir().unwrap();
         let config = Config {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -52,7 +52,7 @@ mod tests {
         )
     }
 
-    fn minimal_wav_bytes() -> Vec<u8> {
+    pub(crate) fn minimal_wav_bytes() -> Vec<u8> {
         let sample_rate: u32 = 8000;
         let num_samples: u32 = 800;
         let data_size: u32 = num_samples * 2;
@@ -75,7 +75,7 @@ mod tests {
         buf
     }
 
-    async fn setup_owner_bearer(app: &Router, username: &str, password: &str) -> String {
+    pub(crate) async fn setup_owner_bearer(app: &Router, username: &str, password: &str) -> String {
         let res = app
             .clone()
             .oneshot(
@@ -801,7 +801,7 @@ mod tests {
         assert_eq!(imp_del.status(), StatusCode::NO_CONTENT);
     }
 
-    async fn json_body(res: axum::response::Response) -> serde_json::Value {
+    pub(crate) async fn json_body(res: axum::response::Response) -> serde_json::Value {
         let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
             .await
             .unwrap();
@@ -1447,7 +1447,7 @@ mod tests {
     #[tokio::test]
     async fn account_management_library_member_sharing_and_status_endpoint() {
         let (_data_dir, state) = test_state();
-        assert_eq!(state.db.schema_version().unwrap(), 2);
+        assert_eq!(state.db.schema_version().unwrap(), 3);
 
         let priv_dir = tempdir().unwrap();
         std::fs::write(priv_dir.path().join("private_song.wav"), minimal_wav_bytes()).unwrap();
@@ -1669,7 +1669,7 @@ mod tests {
             .unwrap();
         assert_eq!(status_res.status(), StatusCode::OK);
         let st = json_body(status_res).await;
-        assert_eq!(st["schema_version"], 2);
+        assert_eq!(st["schema_version"], 3);
         assert_eq!(st["total_tracks"], 1);
         assert_eq!(st["user_count"], 2);
 

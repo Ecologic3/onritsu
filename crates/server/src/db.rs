@@ -1,6 +1,6 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Thread-safe handle to the embedded SQLite database (WAL mode, FK enforced).
 /// Kept behind a dedicated repository boundary so Postgres can be added cleanly later.
@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS importers (
 );
 "#;
 
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 const MIGRATION_V2: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at DESC);
@@ -176,6 +176,21 @@ CREATE INDEX IF NOT EXISTS idx_tracks_cover_hash ON tracks(cover_hash);
 CREATE INDEX IF NOT EXISTS idx_library_members_user ON library_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 "#;
+
+/// - `tracks.missing_since`: file is gone from disk; the row (and everything that references it)
+///   is kept and hidden until the file returns, is recognised as moved, or the grace period ends.
+/// - `tracks.*_failed_at`: last failed analysis attempt, so failures are retried, not stored as results.
+/// - `sessions.scope` / `scope_library_id`: restricts API keys and importer callback tokens.
+const MIGRATION_V3: &str = r#"
+ALTER TABLE tracks ADD COLUMN missing_since INTEGER;
+ALTER TABLE tracks ADD COLUMN loudness_failed_at INTEGER;
+ALTER TABLE tracks ADD COLUMN waveform_failed_at INTEGER;
+ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full';
+ALTER TABLE sessions ADD COLUMN scope_library_id TEXT REFERENCES libraries(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_tracks_missing ON tracks(library_id, missing_since);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_V2), (3, MIGRATION_V3)];
 
 impl Database {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -204,8 +219,20 @@ impl Database {
     }
 
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-        let guard = self.conn.lock().expect("database mutex poisoned");
+        let guard = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         f(&guard)
+    }
+
+    /// Runs `f` inside a transaction: everything commits, or nothing does.
+    pub fn with_tx<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let mut guard = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
     }
 
     pub fn user_count(&self) -> rusqlite::Result<i64> {
@@ -213,7 +240,7 @@ impl Database {
     }
 
     pub fn track_count(&self) -> rusqlite::Result<i64> {
-        self.with_conn(|c| c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)))
+        self.with_conn(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing_since IS NULL", [], |r| r.get(0)))
     }
 }
 
@@ -229,19 +256,23 @@ fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(1);
 
-    if current < 2 {
+    if current > CURRENT_SCHEMA_VERSION {
+        anyhow::bail!(
+            "database schema version {current} is newer than this server supports ({CURRENT_SCHEMA_VERSION})"
+        );
+    }
+
+    for (version, sql) in MIGRATIONS {
+        if *version <= current {
+            continue;
+        }
         let tx = conn.transaction()?;
-        tx.execute_batch(MIGRATION_V2)?;
+        tx.execute_batch(sql)?;
         tx.execute(
             "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?1)",
-            [CURRENT_SCHEMA_VERSION.to_string()],
+            [version.to_string()],
         )?;
         tx.commit()?;
-    } else {
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', ?1)",
-            [CURRENT_SCHEMA_VERSION.to_string()],
-        )?;
     }
     Ok(())
 }
@@ -259,4 +290,70 @@ pub fn escape_like(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn columns(db: &Database, table: &str) -> Vec<String> {
+        db.with_conn(|c| {
+            let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
+            stmt.query_map([], |r| r.get::<_, String>(1))?.collect()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn upgrades_v2_database_in_place_and_keeps_rows() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("onritsu.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute_batch(MIGRATION_V2).unwrap();
+            conn.execute_batch(
+                "INSERT INTO schema_meta VALUES ('schema_version', '2');
+                 INSERT INTO libraries VALUES ('l', 'Music', '/music', NULL, 1, 0);
+                 INSERT INTO tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms,
+                                     title, artist, created_at, updated_at)
+                 VALUES ('t', 'l', 'a.mp3', 1, 1, 'mp3', 1, 'A', 'B', 0, 0);",
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+            assert_eq!(db.track_count().unwrap(), 1);
+            assert!(columns(&db, "tracks").contains(&"missing_since".to_string()));
+            assert!(columns(&db, "sessions").contains(&"scope".to_string()));
+        }
+    }
+
+    #[test]
+    fn refuses_a_newer_schema() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("onritsu.db");
+        Database::open(&path)
+            .unwrap()
+            .with_conn(|c| c.execute("UPDATE schema_meta SET value = '99' WHERE key = 'schema_version'", []))
+            .unwrap();
+        assert!(Database::open(&path).is_err());
+    }
+
+    #[test]
+    fn with_tx_rolls_back_on_error() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("onritsu.db")).unwrap();
+        let res = db.with_tx(|tx| {
+            tx.execute("INSERT INTO libraries VALUES ('l', 'Music', '/music', NULL, 1, 0)", [])?;
+            tx.execute("INSERT INTO nope VALUES (1)", [])
+        });
+        assert!(res.is_err());
+        let left: i64 = db
+            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
 }
