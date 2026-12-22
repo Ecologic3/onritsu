@@ -1,7 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type ImporterSummary, type LibraryRecord } from '../lib/api';
+  import {
+    ApiError,
+    api,
+    errorLabel,
+    uploadFailures,
+    type ImporterSummary,
+    type LibraryRecord,
+    type UploadFailure,
+  } from '../lib/api';
   import { formatDurationMs } from '../lib/format';
+
+  const POLL_MS = 2500;
+  const POLL_MAX_MS = 30_000;
 
   interface Props {
     libraries: LibraryRecord[];
@@ -14,7 +25,10 @@
   let targetLibraryId = $state('');
   let subfolder = $state('');
   let selectedFiles = $state<FileList | null>(null);
+  let fileInput: HTMLInputElement | null = $state(null);
   let uploading = $state(false);
+  let uploadPercent = $state(0);
+  let uploadIssues = $state<Array<{ name: string; reason: string; failed: boolean }>>([]);
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
 
@@ -28,61 +42,104 @@
   let searchingImp = $state(false);
   let refreshingJobs = $state(false);
   let pollTimer: number | null = null;
+  let pollDelay = POLL_MS;
+  let jobsSeq = 0;
+  let closed = false;
 
-  function schedulePollIfActive() {
+  function stopPolling() {
+    jobsSeq += 1;
     if (pollTimer !== null) {
       window.clearTimeout(pollTimer);
       pollTimer = null;
     }
-    const active = impJobs.some((j) => j.status === 'queued' || j.status === 'running');
-    if (!active || !activeImporterId) return;
+  }
+
+  function schedulePoll(delay: number) {
+    if (closed) return;
+    pollDelay = delay;
     pollTimer = window.setTimeout(() => {
+      pollTimer = null;
       void refreshJobs(true);
-    }, 2500);
+    }, delay);
   }
 
   // Admin add importer form
   let newImpName = $state('');
   let newImpUrl = $state('');
   let newImpSecret = $state('');
+  let addingImporter = $state(false);
+
+  const writableLibraries = $derived(libraries.filter((lib) => lib.can_write !== false));
 
   $effect(() => {
-    if (!targetLibraryId && libraries.length > 0) {
-      targetLibraryId = libraries[0].id;
+    const usable = writableLibraries.filter((lib) => lib.available !== false);
+    if (!usable.some((lib) => lib.id === targetLibraryId)) {
+      targetLibraryId = usable[0]?.id ?? '';
     }
   });
+
+  function errorText(err: unknown, fallback: string): string {
+    return err instanceof Error ? err.message : fallback;
+  }
 
   async function loadImporters() {
     try {
       const res = await api.importers();
       importers = res.importers;
-      if (!activeImporterId && importers.length > 0) {
-        activeImporterId = importers[0].id;
+      if (!importers.some((imp) => imp.id === activeImporterId)) {
+        activeImporterId = importers[0]?.id ?? '';
+        selectImporter(true);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      errorMsg = errorText(err, 'Failed loading importers');
     }
+  }
+
+  function selectImporter(silent: boolean) {
+    stopPolling();
+    impResults = [];
+    impJobs = [];
+    if (activeImporterId) void refreshJobs(silent);
+  }
+
+  function failedIssue(f: UploadFailure) {
+    return { name: f.name, reason: errorLabel(f.error), failed: true };
   }
 
   async function handleUpload(e: Event) {
     e.preventDefault();
-    if (!targetLibraryId || !selectedFiles || selectedFiles.length === 0) return;
+    if (uploading || !targetLibraryId || !selectedFiles || selectedFiles.length === 0) return;
     uploading = true;
+    uploadPercent = 0;
+    uploadIssues = [];
     errorMsg = null;
     statusMsg = null;
     try {
-      const res = await api.uploadToLibrary(targetLibraryId, selectedFiles, subfolder);
-      if (res.uploaded.length === 0) {
-        errorMsg = 'Upload failed: no files were written to the library folder.';
-        return;
-      }
-      statusMsg = `Uploaded ${res.uploaded.length} audio file(s) and indexed into library.` +
-        (res.failed && res.failed.length > 0 ? ` ${res.failed.length} file(s) failed.` : '');
+      const res = await api.uploadToLibrary(targetLibraryId, selectedFiles, subfolder, (done) => {
+        uploadPercent = Math.floor(done * 100);
+      });
+      const duplicates = res.duplicates ?? [];
+      const failures = uploadFailures(res);
+      uploadIssues = [
+        ...duplicates.map((name) => ({ name, reason: 'Duplicate', failed: false })),
+        ...failures.map(failedIssue),
+      ];
+      statusMsg = [
+        `${res.uploaded.length} uploaded`,
+        duplicates.length > 0 ? `${duplicates.length} duplicate` : '',
+        failures.length > 0 ? `${failures.length} failed` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       selectedFiles = null;
+      if (fileInput) fileInput.value = '';
       subfolder = '';
-      onLibraryUpdated();
+      if (res.uploaded.length > 0) onLibraryUpdated();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Upload failed';
+      errorMsg = errorText(err, 'Upload failed');
+      if (err instanceof ApiError) {
+        uploadIssues = err.failedDetails.map(failedIssue);
+      }
     } finally {
       uploading = false;
     }
@@ -90,36 +147,46 @@
 
   async function handleAddImporter(e: Event) {
     e.preventDefault();
-    if (!newImpName.trim() || !newImpUrl.trim()) return;
+    if (addingImporter || !newImpName.trim() || !newImpUrl.trim()) return;
+    addingImporter = true;
     errorMsg = null;
+    statusMsg = null;
     try {
       await api.createImporter(newImpName.trim(), newImpUrl.trim(), newImpSecret.trim() || undefined);
       newImpName = '';
       newImpUrl = '';
       newImpSecret = '';
+      statusMsg = 'Importer added';
       await loadImporters();
-      statusMsg = 'External HTTP sidecar importer registered.';
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed adding importer';
+      errorMsg = errorText(err, 'Failed adding importer');
+    } finally {
+      addingImporter = false;
     }
   }
 
   async function handleDeleteImporter(id: string) {
-    await api.deleteImporter(id);
-    if (activeImporterId === id) activeImporterId = '';
-    await loadImporters();
+    errorMsg = null;
+    statusMsg = null;
+    try {
+      await api.deleteImporter(id);
+      await loadImporters();
+    } catch (err) {
+      errorMsg = errorText(err, 'Failed removing importer');
+    }
   }
 
   async function handleImporterSearch(e: Event) {
     e.preventDefault();
     if (!activeImporterId || !impQuery.trim() || searchingImp) return;
+    const importerId = activeImporterId;
     searchingImp = true;
     errorMsg = null;
     try {
-      const res = await api.importerSearch(activeImporterId, impQuery.trim());
-      impResults = res.items ?? [];
+      const res = await api.importerSearch(importerId, impQuery.trim());
+      if (importerId === activeImporterId) impResults = res.items ?? [];
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Importer search failed';
+      errorMsg = errorText(err, 'Importer search failed');
     } finally {
       searchingImp = false;
     }
@@ -127,44 +194,63 @@
 
   async function refreshJobs(silent = false) {
     if (!activeImporterId) return;
-    if (!silent) refreshingJobs = true;
-    errorMsg = null;
+    stopPolling();
+    const seq = jobsSeq;
+    if (!silent) {
+      refreshingJobs = true;
+      errorMsg = null;
+    }
     try {
       const prevDone = impJobs.filter((j) => j.status === 'done').length;
-      const j = await api.importerJobs(activeImporterId);
-      impJobs = j.jobs ?? [];
-      const nowDone = impJobs.filter((x) => x.status === 'done').length;
+      const res = await api.importerJobs(activeImporterId);
+      if (seq !== jobsSeq) return;
+      impJobs = res.jobs ?? [];
+      const nowDone = impJobs.filter((j) => j.status === 'done').length;
       if (nowDone > prevDone) {
         onLibraryUpdated();
       }
-      schedulePollIfActive();
-    } catch (err) {
-      if (!silent) {
-        errorMsg = err instanceof Error ? err.message : 'Failed loading importer jobs';
+      if (impJobs.some((j) => j.status === 'queued' || j.status === 'running')) {
+        schedulePoll(POLL_MS);
       }
+    } catch (err) {
+      if (seq !== jobsSeq) return;
+      if (!silent) {
+        errorMsg = errorText(err, 'Failed loading importer jobs');
+      }
+      const gone = err instanceof ApiError && [401, 403, 404].includes(err.status);
+      if (!gone) schedulePoll(Math.min(pollDelay * 2, POLL_MAX_MS));
     } finally {
       if (!silent) refreshingJobs = false;
     }
   }
 
-  async function handleTriggerImport(opts: { id?: string; url?: string }) {
-    if (!activeImporterId || !targetLibraryId) return;
+  async function handleTriggerImport(opts: { id?: string; url?: string }): Promise<boolean> {
+    if (!activeImporterId || !targetLibraryId) return false;
     errorMsg = null;
+    statusMsg = null;
     try {
       await api.importerTrigger(activeImporterId, { ...opts, library_id: targetLibraryId });
-      statusMsg = 'Import job submitted to sidecar importer.';
-      await refreshJobs();
+      statusMsg = 'Import started';
+      await refreshJobs(true);
+      return true;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed starting import job';
+      errorMsg = errorText(err, 'Failed starting import job');
+      return false;
     }
   }
 
+  async function handleUrlImport(e: Event) {
+    e.preventDefault();
+    const url = impUrl.trim();
+    if (!url) return;
+    if (await handleTriggerImport({ url })) impUrl = '';
+  }
+
   onMount(() => {
-    void loadImporters().then(() => {
-      if (activeImporterId) void refreshJobs(true);
-    });
+    void loadImporters();
     return () => {
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      closed = true;
+      stopPolling();
     };
   });
 </script>
@@ -173,10 +259,10 @@
   <h1>Import</h1>
 
   {#if errorMsg}
-    <div class="banner err">{errorMsg}</div>
+    <div class="banner err" role="alert">{errorMsg}</div>
   {/if}
   {#if statusMsg}
-    <div class="banner info">{statusMsg}</div>
+    <div class="banner info" role="status">{statusMsg}</div>
   {/if}
 
   <div class="card">
@@ -186,8 +272,12 @@
         <label>
           <span>Library</span>
           <select bind:value={targetLibraryId} required>
-            {#each libraries as lib (lib.id)}
-              <option value={lib.id}>{lib.name} ({lib.is_shared ? 'Shared' : 'Private'})</option>
+            {#each writableLibraries as lib (lib.id)}
+              <option value={lib.id} disabled={lib.available === false}>
+                {lib.name} ({lib.available === false ? 'Unavailable' : lib.is_shared ? 'Shared' : 'Private'})
+              </option>
+            {:else}
+              <option value="" disabled>No writable libraries</option>
             {/each}
           </select>
         </label>
@@ -197,18 +287,37 @@
         </label>
       </div>
       <input
+        bind:this={fileInput}
         type="file"
         multiple
         accept=".opus,.flac,.mp3,.m4a,.ogg,.wav,.webm,audio/*"
         onchange={(e) => { selectedFiles = (e.currentTarget as HTMLInputElement).files; }}
+        disabled={uploading}
         required
       />
       <div>
-        <button type="submit" class="primary-btn" disabled={uploading || libraries.length === 0}>
-          {uploading ? 'Uploading...' : 'Upload'}
+        <button type="submit" class="primary-btn" disabled={uploading || !targetLibraryId}>
+          {#if !uploading}
+            Upload
+          {:else if uploadPercent < 100}
+            Uploading {uploadPercent}%
+          {:else}
+            Processing...
+          {/if}
         </button>
       </div>
     </form>
+
+    {#if uploadIssues.length > 0}
+      <div class="list">
+        {#each uploadIssues as issue, i (i)}
+          <div class="row">
+            <span class="name">{issue.name}</span>
+            <span class={['pill', { warn: issue.failed }]}>{issue.reason}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <div class="card">
@@ -217,14 +326,7 @@
     {#if importers.length > 0}
       <div class="imp-controls">
         <div class="inline">
-          <select
-            bind:value={activeImporterId}
-            onchange={() => {
-              impResults = [];
-              impJobs = [];
-              void refreshJobs();
-            }}
-          >
+          <select bind:value={activeImporterId} onchange={() => selectImporter(false)}>
             {#each importers as imp (imp.id)}
               <option value={imp.id}>{imp.name}</option>
             {/each}
@@ -246,19 +348,9 @@
           </button>
         </form>
 
-        <form
-          class="inline"
-          onsubmit={(e) => {
-            e.preventDefault();
-            if (impUrl.trim()) {
-              const target = impUrl.trim();
-              impUrl = '';
-              void handleTriggerImport({ url: target });
-            }
-          }}
-        >
+        <form class="inline" onsubmit={handleUrlImport}>
           <input type="url" placeholder="Import URL..." bind:value={impUrl} />
-          <button type="submit" class="ghost-btn">Import URL</button>
+          <button type="submit" class="ghost-btn" disabled={!targetLibraryId}>Import URL</button>
         </form>
       </div>
 
@@ -274,7 +366,11 @@
                   </div>
                 {/if}
               </div>
-              <button class="primary-btn" onclick={() => handleTriggerImport({ id: item.id })}>
+              <button
+                class="primary-btn"
+                disabled={!targetLibraryId}
+                onclick={() => handleTriggerImport({ id: item.id })}
+              >
                 Import
               </button>
             </div>
@@ -306,7 +402,7 @@
         <input type="text" placeholder="Name" bind:value={newImpName} required />
         <input type="url" placeholder="URL" bind:value={newImpUrl} required />
         <input type="password" placeholder="Secret (optional)" bind:value={newImpSecret} />
-        <button type="submit" class="primary-btn">Add</button>
+        <button type="submit" class="primary-btn" disabled={addingImporter}>Add</button>
       </form>
 
       {#if importers.length > 0}
@@ -408,18 +504,28 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 10px;
     padding: 10px 12px;
     border-radius: 9px;
     background: var(--bg);
     border: 1px solid var(--border);
   }
+  .row .name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .pill {
+    flex-shrink: 0;
     font-family: var(--font-mono);
     font-size: 0.74rem;
     padding: 3px 9px;
     border-radius: 999px;
     background: var(--accent-soft);
     color: var(--accent);
+  }
+  .pill.warn {
+    background: var(--danger-bg);
+    color: var(--danger);
   }
   .primary-btn {
     border: none;
@@ -429,6 +535,11 @@
     font-weight: 700;
     padding: 9px 15px;
     border-radius: 9px;
+  }
+  .primary-btn:disabled,
+  .ghost-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
   .ghost-btn {
     border: 1px solid var(--border);
