@@ -136,6 +136,44 @@ export interface SmartPlaylistSummary {
   track_count: number;
 }
 
+export interface SyncedLine {
+  t: number;
+  text: string;
+}
+
+export interface LyricsResponse {
+  found: boolean;
+  source: string;
+  instrumental: boolean;
+  synced: SyncedLine[];
+  plain: string | null;
+}
+
+export interface ImporterSummary {
+  id: string;
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  has_secret: boolean;
+  created_at: number;
+}
+
+export interface TrackPatchInput {
+  title?: string;
+  artist?: string;
+  album_artist?: string;
+  album?: string;
+  track_number?: number;
+  disc_number?: number;
+  year?: number;
+  genre?: string;
+  cover_base64?: string;
+  cover_mime?: string;
+  clear_cover?: boolean;
+}
+
+export type StreamQuality = 'original' | 'high' | 'medium' | 'low';
+
 export interface StatsResponse {
   range: string;
   total_plays: number;
@@ -361,7 +399,68 @@ export const api = {
       body: JSON.stringify({ ...body, source: body.source ?? 'web' }),
     }),
 
-  streamUrl: (trackId: string) => `/api/v1/tracks/${encodeURIComponent(trackId)}/stream`,
+  streamUrl: (trackId: string, quality: StreamQuality = 'original') =>
+    quality === 'original'
+      ? `/api/v1/tracks/${encodeURIComponent(trackId)}/stream`
+      : `/api/v1/tracks/${encodeURIComponent(trackId)}/stream?quality=${quality}`,
   coverUrl: (trackId: string, size = 256) =>
     `/api/v1/tracks/${encodeURIComponent(trackId)}/cover?size=${size}`,
+  lyrics: (trackId: string, allowLrclib: boolean) =>
+    apiJson<LyricsResponse>(
+      `/api/v1/tracks/${encodeURIComponent(trackId)}/lyrics?allow_lrclib=${allowLrclib ? 'true' : 'false'}`,
+    ),
+  patchTrack: (trackId: string, body: TrackPatchInput) =>
+    apiJson<Track>(`/api/v1/tracks/${encodeURIComponent(trackId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteTrack: (trackId: string) =>
+    apiJson<void>(`/api/v1/tracks/${encodeURIComponent(trackId)}`, { method: 'DELETE' }),
+  uploadToLibrary: async (libraryId: string, files: FileList | File[], subfolder = '') => {
+    const fd = new FormData();
+    if (subfolder.trim()) fd.append('subfolder', subfolder.trim());
+    for (const f of Array.from(files)) {
+      fd.append('file', f, f.name);
+    }
+    const res = await fetch(`/api/v1/libraries/${encodeURIComponent(libraryId)}/upload`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: fd,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const d = (await res.json()) as { error?: string };
+        if (d.error) msg = d.error;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return (await res.json()) as { uploaded: string[]; scan: ScanReport | null };
+  },
+  importers: () => apiJson<{ importers: ImporterSummary[] }>('/api/v1/importers'),
+  createImporter: (name: string, base_url: string, shared_secret?: string) =>
+    apiJson<{ importer: ImporterSummary }>('/api/v1/importers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, base_url, shared_secret, enabled: true }),
+    }),
+  deleteImporter: (id: string) =>
+    apiJson<void>(`/api/v1/importers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  importerSearch: (id: string, q: string) =>
+    apiJson<{ items?: Array<{ id: string; title: string; artist?: string; duration_ms?: number }> }>(
+      `/api/v1/importers/${encodeURIComponent(id)}/search?q=${encodeURIComponent(q)}`,
+    ),
+  importerTrigger: (id: string, body: { id?: string; url?: string; library_id: string }) =>
+    apiJson<{ job_id?: string }>(`/api/v1/importers/${encodeURIComponent(id)}/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  importerJobs: (id: string) =>
+    apiJson<{ jobs?: Array<{ id: string; status: string; title?: string; error?: string }> }>(
+      `/api/v1/importers/${encodeURIComponent(id)}/jobs`,
+    ),
 };

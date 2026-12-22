@@ -3,10 +3,12 @@ use crate::auth::{AuthUser, user_can_manage_library};
 use crate::library::{
     create_library, delete_library, list_libraries_for_user, scan_library,
 };
-use axum::extract::{Path, State};
+use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
+use onritsu_core::AudioFormat;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -166,4 +168,143 @@ pub async fn remove_library(
         )
             .into_response(),
     }
+}
+
+fn sanitize_subpath(raw: &str) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for seg in raw.replace('\\', "/").split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." {
+            continue;
+        }
+        if s == ".." || s.contains('\0') {
+            return None;
+        }
+        clean.push(s);
+    }
+    Some(clean)
+}
+
+pub async fn upload_to_library(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    if !user_can_manage_library(&state.db, &user, &id).unwrap_or(false) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "forbidden" })),
+        )
+            .into_response();
+    }
+
+    let root_path: Option<PathBuf> = match state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT root_path FROM libraries WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, String>(0).map(PathBuf::from),
+        )
+        .optional()
+    }) {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(root_path) = root_path else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "library_not_found" })),
+        )
+            .into_response();
+    };
+
+    let mut subfolder = PathBuf::new();
+    let mut uploaded: Vec<String> = Vec::new();
+    let mut pending_files: Vec<(String, Vec<u8>)> = Vec::new();
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "subfolder" {
+            if let Ok(txt) = field.text().await {
+                match sanitize_subpath(&txt) {
+                    Some(p) => subfolder = p,
+                    None => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(serde_json::json!({ "error": "invalid_subfolder" })),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            continue;
+        }
+
+        let Some(raw_filename) = field.file_name().map(str::to_string) else {
+            continue;
+        };
+        let safe_name = match PathBuf::from(&raw_filename)
+            .file_name()
+            .and_then(|s| s.to_str())
+        {
+            Some(f) if !f.starts_with('.') && !f.contains('\0') => f.to_string(),
+            _ => continue,
+        };
+        if AudioFormat::from_path(std::path::Path::new(&safe_name)).is_none() {
+            continue;
+        }
+        if let Ok(bytes) = field.bytes().await {
+            pending_files.push((safe_name, bytes.to_vec()));
+        }
+    }
+
+    if pending_files.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "no_supported_audio_files_uploaded" })),
+        )
+            .into_response();
+    }
+
+    let dest_dir = root_path.join(&subfolder);
+    if let Err(err) = tokio::fs::create_dir_all(&dest_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+
+    for (fname, bytes) in pending_files {
+        let target = dest_dir.join(&fname);
+        if tokio::fs::write(&target, bytes).await.is_ok() {
+            let rel = if subfolder.as_os_str().is_empty() {
+                fname
+            } else {
+                format!("{}/{}", subfolder.to_string_lossy(), fname)
+            };
+            uploaded.push(rel);
+        }
+    }
+
+    let db = state.db.clone();
+    let cache = state.config.cache_dir();
+    let lib_id = id.clone();
+    let scan = tokio::task::spawn_blocking(move || scan_library(&db, &cache, &lib_id))
+        .await
+        .ok()
+        .and_then(Result::ok);
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "uploaded": uploaded, "scan": scan })),
+    )
+        .into_response()
 }

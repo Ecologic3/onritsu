@@ -19,18 +19,25 @@ pub struct CoverQuery {
     pub size: Option<u32>,
 }
 
+#[derive(Deserialize)]
+pub struct StreamQuery {
+    pub quality: Option<String>,
+}
+
 struct TrackFileLocation {
     library_id: String,
     abs_path: PathBuf,
     rel_path: String,
     format: String,
+    bitrate_kbps: Option<i64>,
+    mtime: i64,
     cover_hash: Option<String>,
 }
 
 fn resolve_track_location(state: &AppState, id: &str) -> rusqlite::Result<Option<TrackFileLocation>> {
     state.db.with_conn(|c| {
         c.query_row(
-            "SELECT t.library_id, l.root_path, t.rel_path, t.format, t.cover_hash
+            "SELECT t.library_id, l.root_path, t.rel_path, t.format, t.bitrate_kbps, t.mtime, t.cover_hash
              FROM tracks t
              JOIN libraries l ON l.id = t.library_id
              WHERE t.id = ?1",
@@ -40,12 +47,16 @@ fn resolve_track_location(state: &AppState, id: &str) -> rusqlite::Result<Option
                 let root: String = r.get(1)?;
                 let rel: String = r.get(2)?;
                 let format: String = r.get(3)?;
-                let cover_hash: Option<String> = r.get(4)?;
+                let bitrate_kbps: Option<i64> = r.get(4)?;
+                let mtime: i64 = r.get(5)?;
+                let cover_hash: Option<String> = r.get(6)?;
                 Ok(TrackFileLocation {
                     library_id,
                     abs_path: PathBuf::from(root).join(&rel),
                     rel_path: rel,
                     format,
+                    bitrate_kbps,
+                    mtime,
                     cover_hash,
                 })
             },
@@ -173,10 +184,50 @@ async fn serve_file_with_range(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+fn ensure_opus_transcode(
+    cache_dir: &std::path::Path,
+    track_id: &str,
+    mtime: i64,
+    src_path: &std::path::Path,
+    quality: &str,
+    bitrate_k: u32,
+) -> anyhow::Result<PathBuf> {
+    let dir = cache_dir.join("transcodes");
+    std::fs::create_dir_all(&dir)?;
+    let out = dir.join(format!("{track_id}_{mtime}_{quality}.ogg"));
+    if out.is_file() {
+        return Ok(out);
+    }
+    let tmp = dir.join(format!("{track_id}_{mtime}_{quality}.{}.tmp.ogg", std::process::id()));
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(src_path)
+        .args([
+            "-map",
+            "0:a",
+            "-vn",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            &format!("{bitrate_k}k"),
+            "-f",
+            "ogg",
+        ])
+        .arg(&tmp)
+        .status()?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("ffmpeg transcode failed");
+    }
+    std::fs::rename(&tmp, &out)?;
+    Ok(out)
+}
+
 pub async fn stream_track(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
+    Query(query): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Response {
     let loc = match resolve_track_location(&state, &id) {
@@ -196,6 +247,33 @@ pub async fn stream_track(
                 .into_response();
         }
     };
+
+    let target_quality = match query.quality.as_deref() {
+        Some("high") => Some(("high", 192u32)),
+        Some("medium") => Some(("medium", 128u32)),
+        Some("low") => Some(("low", 64u32)),
+        _ => None,
+    };
+
+    if let Some((q_name, kbps)) = target_quality {
+        let already_efficient = matches!(loc.format.as_str(), "opus" | "webm")
+            && loc.bitrate_kbps.is_some_and(|b| b > 0 && b <= i64::from(kbps) + 16);
+
+        if !already_efficient {
+            let cache_dir = state.config.cache_dir();
+            let src = loc.abs_path.clone();
+            let tid = id.clone();
+            let mtime = loc.mtime;
+            let transcoded = tokio::task::spawn_blocking(move || {
+                ensure_opus_transcode(&cache_dir, &tid, mtime, &src, q_name, kbps)
+            })
+            .await;
+
+            if let Ok(Ok(cached_path)) = transcoded {
+                return serve_file_with_range(&cached_path, "audio/ogg", &headers, None).await;
+            }
+        }
+    }
 
     let mime = mime_for_format(&loc.format, &loc.abs_path);
     serve_file_with_range(&loc.abs_path, mime, &headers, None).await

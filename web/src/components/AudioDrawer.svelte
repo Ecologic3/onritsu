@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { StreamQuality } from '../lib/api';
   import { EQ_FREQS, EQ_PRESETS, player } from '../lib/player.svelte';
   import { formatSeconds } from '../lib/format';
 
@@ -8,11 +9,22 @@
   }
 
   let { open, onClose }: Props = $props();
-  let mode = $state<'queue' | 'audio'>('queue');
+  let mode = $state<'queue' | 'lyrics' | 'audio'>('queue');
 
   function formatFreq(hz: number): string {
     return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
   }
+
+  const activeLyricIndex = $derived.by(() => {
+    const lines = player.lyrics?.synced;
+    if (!lines || lines.length === 0) return -1;
+    let idx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].t <= player.currentTime + 0.15) idx = i;
+      else break;
+    }
+    return idx;
+  });
 </script>
 
 {#if open}
@@ -21,6 +33,9 @@
       <div class="tabs">
         <button class={['tab', { active: mode === 'queue' }]} onclick={() => { mode = 'queue'; }}>
           Queue ({player.queue.length})
+        </button>
+        <button class={['tab', { active: mode === 'lyrics' }]} onclick={() => { mode = 'lyrics'; }}>
+          Lyrics
         </button>
         <button class={['tab', { active: mode === 'audio' }]} onclick={() => { mode = 'audio'; }}>
           Audio & EQ
@@ -47,8 +62,64 @@
           <div class="muted">Queue is empty.</div>
         {/each}
       </div>
+    {:else if mode === 'lyrics'}
+      <div class="drawer-body lyrics-pane">
+        <label class="toggle-row">
+          <div>
+            <strong>Online LRCLIB lookup</strong>
+            <div class="sub">Local .lrc files always load first</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={player.allowLrclib}
+            onchange={(e) => player.setAllowLrclib((e.currentTarget as HTMLInputElement).checked)}
+          />
+        </label>
+
+        {#if !player.currentTrack}
+          <div class="muted">Start playing a track to view lyrics.</div>
+        {:else if player.lyricsLoading}
+          <div class="muted">Loading lyrics...</div>
+        {:else if player.lyrics?.instrumental}
+          <div class="muted">Instrumental track.</div>
+        {:else if player.lyrics && player.lyrics.synced.length > 0}
+          <div class="lyrics-list">
+            {#each player.lyrics.synced as line, i (`${line.t}-${i}`)}
+              <button
+                class={['lyric-line', { active: i === activeLyricIndex }]}
+                onclick={() => player.seek(line.t)}
+              >
+                {line.text || '♪'}
+              </button>
+            {/each}
+          </div>
+        {:else if player.lyrics?.plain}
+          <pre class="plain-lyrics">{player.lyrics.plain}</pre>
+        {:else}
+          <div class="muted">
+            No lyrics found. Drop a <code>.lrc</code> file beside the song or toggle online LRCLIB above.
+          </div>
+        {/if}
+      </div>
     {:else}
       <div class="drawer-body audio-controls">
+        <div class="control-block">
+          <div class="ctrl-head">
+            <span>Stream Quality</span>
+            <span class="mono">{player.streamQuality}</span>
+          </div>
+          <div class="chip-row">
+            {#each [['original', 'Original'], ['high', '192k Opus'], ['medium', '128k Opus'], ['low', '64k Opus']] as [val, label] (val)}
+              <button
+                class={['chip', { active: player.streamQuality === val }]}
+                onclick={() => player.setStreamQuality(val as StreamQuality)}
+              >
+                {label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
         <label class="toggle-row">
           <div>
             <strong>Even Volume (EBU R128)</strong>
@@ -161,8 +232,8 @@
     position: fixed;
     top: 0;
     right: 0;
-    bottom: 86px;
-    width: min(380px, 100vw);
+    bottom: 92px;
+    width: min(390px, 100vw);
     background: var(--bg-elevated);
     border-left: 1px solid var(--border);
     display: flex;
@@ -184,10 +255,10 @@
     border: 1px solid var(--border);
     background: transparent;
     color: var(--text-muted);
-    padding: 6px 11px;
+    padding: 6px 10px;
     border-radius: 8px;
     cursor: pointer;
-    font-size: 0.84rem;
+    font-size: 0.82rem;
   }
   .tab.active {
     background: var(--accent-soft);
@@ -248,6 +319,40 @@
     color: var(--text-muted);
     font-size: 0.8rem;
   }
+  .lyrics-pane {
+    gap: 14px;
+  }
+  .lyrics-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .lyric-line {
+    all: unset;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 6px;
+    font-size: 0.94rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+    transition: color 120ms ease, background 120ms ease;
+  }
+  .lyric-line:hover {
+    color: var(--text);
+  }
+  .lyric-line.active {
+    color: var(--accent);
+    font-weight: 700;
+    background: var(--accent-soft);
+  }
+  .plain-lyrics {
+    white-space: pre-wrap;
+    font-family: inherit;
+    font-size: 0.9rem;
+    line-height: 1.55;
+    color: var(--text);
+    margin: 0;
+  }
   .audio-controls {
     gap: 18px;
   }
@@ -289,8 +394,10 @@
     cursor: pointer;
     font-size: 0.76rem;
   }
-  .chip:hover {
+  .chip:hover,
+  .chip.active {
     border-color: var(--accent);
+    color: var(--accent);
   }
   .eq-grid {
     display: grid;

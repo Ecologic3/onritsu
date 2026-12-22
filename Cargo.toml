@@ -15,12 +15,14 @@ repository = "https://github.com/Ecologic3/onritsu"
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lofty = "0.22"
 mime_guess = "2"
 notify = "8"
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
@@ -33,5 +35,6 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7", "serde"] }
 walkdir = "2"

@@ -1,4 +1,4 @@
-import { api, type Track } from './api';
+import { api, type LyricsResponse, type StreamQuality, type Track } from './api';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -122,6 +122,18 @@ class PlayerStore {
   sleepEndOfTrack = $state<boolean>(false);
   sleepRemainingSec = $state<number>(0);
   waveformPeaks = $state<number[] | null>(null);
+  streamQuality = $state<StreamQuality>(
+    ((() => {
+      try {
+        return localStorage.getItem('onritsu.quality');
+      } catch {
+        return null;
+      }
+    })() as StreamQuality) || 'original',
+  );
+  allowLrclib = $state<boolean>(readStoredBool('onritsu.lrclib', false));
+  lyrics = $state<LyricsResponse | null>(null);
+  lyricsLoading = $state<boolean>(false);
   error = $state<string | null>(null);
 
   private decks: [HTMLAudioElement, HTMLAudioElement] | null = null;
@@ -339,6 +351,45 @@ class PlayerStore {
       .catch(() => {});
   }
 
+  loadLyrics(trackId: string) {
+    this.lyrics = null;
+    this.lyricsLoading = true;
+    void api
+      .lyrics(trackId, this.allowLrclib)
+      .then((res) => {
+        if (this.currentTrack?.id === trackId) {
+          this.lyrics = res;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.currentTrack?.id === trackId) {
+          this.lyricsLoading = false;
+        }
+      });
+  }
+
+  setStreamQuality(q: StreamQuality) {
+    this.streamQuality = q;
+    try {
+      localStorage.setItem('onritsu.quality', q);
+    } catch {
+      // ignore
+    }
+  }
+
+  setAllowLrclib(allow: boolean) {
+    this.allowLrclib = allow;
+    try {
+      localStorage.setItem('onritsu.lrclib', allow ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (this.currentTrack) {
+      this.loadLyrics(this.currentTrack.id);
+    }
+  }
+
   private computeNextIndex(): number | null {
     if (this.queue.length === 0) return null;
     if (this.shuffle && this.queue.length > 1) {
@@ -365,7 +416,7 @@ class PlayerStore {
     // Preload standby deck ~12s before end for gapless handoff.
     if (remaining <= 12 && this.preloadedNextId !== nextTrack.id) {
       const sb = this.standbyAudio;
-      sb.src = api.streamUrl(nextTrack.id);
+      sb.src = api.streamUrl(nextTrack.id, this.streamQuality);
       sb.load();
       this.preloadedNextId = nextTrack.id;
     }
@@ -382,7 +433,7 @@ class PlayerStore {
       const fade = Math.min(this.crossfadeSecs, Math.max(0.3, remaining));
 
       if (this.preloadedNextId !== nextTrack.id) {
-        sb.src = api.streamUrl(nextTrack.id);
+        sb.src = api.streamUrl(nextTrack.id, this.streamQuality);
       }
       sb.currentTime = 0;
       sb.playbackRate = this.speed;
@@ -404,6 +455,7 @@ class PlayerStore {
       this.applyEvenVolumeForTrack(nextTrack);
       this.updateMediaMetadata(nextTrack);
       this.loadWaveform(nextTrack.id);
+      this.loadLyrics(nextTrack.id);
 
       void sb.play().catch(() => {});
       const oldAudio = this.ensureAudio()[oldDeck];
@@ -496,11 +548,12 @@ class PlayerStore {
     this.listenedMs = 0;
     this.preloadedNextId = null;
 
-    el.src = api.streamUrl(track.id);
+    el.src = api.streamUrl(track.id, this.streamQuality);
     el.playbackRate = this.speed;
     this.applyEvenVolumeForTrack(track);
     this.updateMediaMetadata(track);
     this.loadWaveform(track.id);
+    this.loadLyrics(track.id);
 
     if (autoplay) {
       void el.play().catch((err) => {
@@ -731,6 +784,7 @@ class PlayerStore {
       this.applyEvenVolumeForTrack(nextTrack);
       this.updateMediaMetadata(nextTrack);
       this.loadWaveform(nextTrack.id);
+      this.loadLyrics(nextTrack.id);
       void el.play().catch(() => {});
     } else {
       this.loadIndex(nextIdx, true);

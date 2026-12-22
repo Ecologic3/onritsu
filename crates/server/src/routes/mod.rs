@@ -1,12 +1,14 @@
 pub mod auth;
+pub mod importers;
 pub mod library;
+pub mod lyrics;
 pub mod playlists;
 pub mod stats;
 pub mod stream;
 pub mod tracks;
 
 use crate::AppState;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -98,12 +100,28 @@ pub fn api_router() -> Router<AppState> {
         .route("/libraries", get(library::get_libraries).post(library::post_library))
         .route("/libraries/{id}", delete(library::remove_library))
         .route("/libraries/{id}/scan", post(library::post_scan_library))
+        .route(
+            "/libraries/{id}/upload",
+            post(library::upload_to_library).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
         .route("/tracks", get(tracks::list_tracks))
-        .route("/tracks/{id}", get(tracks::get_track))
+        .route(
+            "/tracks/{id}",
+            get(tracks::get_track)
+                .patch(tracks::patch_track)
+                .delete(tracks::delete_track),
+        )
         .route("/tracks/{id}/stream", get(stream::stream_track))
         .route("/tracks/{id}/file", get(stream::download_track_file))
         .route("/tracks/{id}/cover", get(stream::get_track_cover))
         .route("/tracks/{id}/waveform", get(stream::get_track_waveform))
+        .route("/tracks/{id}/lyrics", get(lyrics::get_track_lyrics))
+        .route("/importers", get(importers::list_importers).post(importers::create_importer))
+        .route("/importers/{id}", delete(importers::delete_importer))
+        .route("/importers/{id}/capabilities", get(importers::proxy_capabilities))
+        .route("/importers/{id}/search", get(importers::proxy_search))
+        .route("/importers/{id}/import", post(importers::proxy_trigger_import))
+        .route("/importers/{id}/jobs", get(importers::proxy_jobs))
         .route("/artists", get(tracks::list_artists))
         .route("/albums", get(tracks::list_albums))
         .route("/folders", get(tracks::list_folders))

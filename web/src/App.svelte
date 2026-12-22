@@ -2,9 +2,11 @@
   import { onMount } from 'svelte';
   import AudioDrawer from './components/AudioDrawer.svelte';
   import AuthView from './components/AuthView.svelte';
+  import ImportView from './components/ImportView.svelte';
   import PlaylistsView from './components/PlaylistsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import StatsView from './components/StatsView.svelte';
+  import TagEditorModal from './components/TagEditorModal.svelte';
   import WaveformScrubber from './components/WaveformScrubber.svelte';
   import {
     ApiError,
@@ -29,6 +31,7 @@
     | 'folders'
     | 'playlists'
     | 'stats'
+    | 'import'
     | 'libraries'
     | 'settings';
 
@@ -54,8 +57,9 @@
   let loading = $state(false);
   let drawerOpen = $state(false);
 
-  // Add-to-playlist quick modal
+  // Add-to-playlist quick modal & tag editor modal
   let playlistPickerTrack = $state<Track | null>(null);
+  let editingTrack = $state<Track | null>(null);
 
   // Add library form state
   let newLibName = $state('');
@@ -344,6 +348,7 @@
         <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
         <button class={['nav-item', { active: tab === 'playlists' }]} onclick={() => loadTab('playlists')}>Playlists</button>
         <button class={['nav-item', { active: tab === 'stats' }]} onclick={() => loadTab('stats')}>Stats</button>
+        <button class={['nav-item', { active: tab === 'import' }]} onclick={() => loadTab('import')}>Upload & Import</button>
         <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
         <button class={['nav-item', { active: tab === 'settings' }]} onclick={() => loadTab('settings')}>Settings</button>
       </nav>
@@ -436,6 +441,7 @@
                     >{track.is_favorite ? '♥' : '♡'}</button>
                     <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
                     <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
+                    <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
                   </div>
                 </div>
               {/each}
@@ -484,6 +490,7 @@
                     >{track.is_favorite ? '♥' : '♡'}</button>
                     <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
                     <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
+                    <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
                   </div>
                 </div>
               {/each}
@@ -636,6 +643,12 @@
         <PlaylistsView onToggleFavorite={toggleFavorite} />
       {:else if tab === 'stats'}
         <StatsView />
+      {:else if tab === 'import'}
+        <ImportView
+          {libraries}
+          {isAdmin}
+          onLibraryUpdated={() => void refreshOverview()}
+        />
       {:else if tab === 'libraries'}
         <section class="section">
           <h1>Libraries</h1>
@@ -702,6 +715,18 @@
           <button class="ghost-btn" onclick={() => { playlistPickerTrack = null; }}>Cancel</button>
         </div>
       </div>
+    {/if}
+
+    {#if editingTrack}
+      <TagEditorModal
+        track={editingTrack}
+        onSaved={(updated) => {
+          tracks = tracks.map((t) => (t.id === updated.id ? updated : t));
+          statusBanner = `Saved tags directly into "${updated.title}"`;
+          editingTrack = null;
+        }}
+        onClose={() => { editingTrack = null; }}
+      />
     {/if}
 
     <AudioDrawer open={drawerOpen} onClose={() => { drawerOpen = false; }} />

@@ -665,4 +665,136 @@ mod tests {
         assert_eq!(np_json["playing"], true);
         assert_eq!(np_json["track_id"], t1);
     }
+
+    #[tokio::test]
+    async fn local_lrc_lyrics_tag_editing_upload_and_importer_crud() {
+        let (_data_dir, state) = test_state();
+        let music_dir = tempdir().unwrap();
+        let wav_path = music_dir.path().join("track.wav");
+        std::fs::write(&wav_path, minimal_wav_bytes()).unwrap();
+        std::fs::write(
+            music_dir.path().join("track.lrc"),
+            "[00:01.00]Hello Onritsu\n[00:04.50]Second line\n",
+        )
+        .unwrap();
+
+        let lib = library::create_library(&state.db, "Music", music_dir.path(), None, true).unwrap();
+        library::scan_library(&state.db, &state.config.cache_dir(), &lib.id).unwrap();
+
+        let app = build_app(state);
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        let tracks_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tjson: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(tracks_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        let tid = tjson["tracks"][0]["id"].as_str().unwrap().to_string();
+
+        // Local .lrc lyrics returned even with allow_lrclib=false
+        let lyr_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/tracks/{tid}/lyrics?allow_lrclib=false"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lyr_res.status(), StatusCode::OK);
+        let lyr_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(lyr_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(lyr_json["found"], true);
+        assert_eq!(lyr_json["source"], "local_lrc");
+        assert_eq!(lyr_json["synced"].as_array().unwrap().len(), 2);
+
+        // In-app tag edit writes directly to disk & updates DB
+        let patch_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/tracks/{tid}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "Edited Title",
+                            "artist": "Edited Artist",
+                            "album": "Edited Album"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_res.status(), StatusCode::OK);
+        let patched: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(patch_res.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(patched["title"], "Edited Title");
+        assert_eq!(patched["artist"], "Edited Artist");
+        // Verify lofty wrote directly back to the file on disk
+        let reread = onritsu_core::read_track_metadata(&wav_path).unwrap();
+        assert_eq!(reread.title, "Edited Title");
+        assert_eq!(reread.artist, "Edited Artist");
+
+        // Generic HTTP Sidecar Importer registration + list + delete
+        let imp_create = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/importers")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Local Bridge",
+                            "base_url": "http://127.0.0.1:9999",
+                            "shared_secret": "s3cr3t"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imp_create.status(), StatusCode::CREATED);
+        let imp_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(imp_create.into_body(), 1024 * 64).await.unwrap(),
+        )
+        .unwrap();
+        let imp_id = imp_json["importer"]["id"].as_str().unwrap();
+
+        let imp_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/importers/{imp_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imp_del.status(), StatusCode::NO_CONTENT);
+    }
 }
