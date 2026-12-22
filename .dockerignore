@@ -1,0 +1,14 @@
+.git
+.github
+target
+web/node_modules
+web/dist
+web/.vite
+android
+data
+state
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local

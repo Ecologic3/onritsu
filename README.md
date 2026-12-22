@@ -23,12 +23,13 @@ A fast, self-hosted and local-first music player ecosystem: **Rust server**, **S
 
 ## Repository Layout
 
-- `crates/core` - Shared Rust library (audio tag/cover read+write via `lofty`, scanner, waveform & loudness helpers, shared models; also powers Android via UniFFI and future Tauri desktop)
+- `crates/core` - Shared Rust library (audio tag/cover read+write via `lofty`, scanner, loudness helpers; powers Server, Android JNI, and future Tauri desktop)
+- `crates/core-ffi` - Rust JNI native library for on-device Android local tag editing (`scripts/build-android-ffi.sh`)
 - `crates/server` - Rust (`axum`) HTTP API server + SQLite (Postgres-ready) + embedded Web PWA
 - `web/` - Svelte 5 + TypeScript + Vite SPA/PWA
-- `android/` - Native Kotlin + Jetpack Compose + Media3 (ExoPlayer) app (Milestone 2)
+- `android/` - Native Kotlin + Jetpack Compose + Media3 (ExoPlayer) + Room + Glance 3x1 widget app
 - `docker/` - Multi-stage Dockerfile and `docker-compose.yml`
-- `docs/` - Architecture blueprint (`ARCHITECTURE.md`) and live build handoff log (`PROGRESS.md`)
+- `docs/` - [Architecture](docs/ARCHITECTURE.md), [Self-Hosting Guide](docs/SELF_HOSTING.md), [Play Store Checklist](docs/PLAY_STORE_CHECKLIST.md), and [Agent Progress Log](docs/PROGRESS.md)
 
 ## Development Quickstart
 
