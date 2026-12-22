@@ -258,10 +258,7 @@ fun NowPlayingSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column {
-                                Text("Online LRCLIB lookup", fontWeight = FontWeight.Medium)
-                                Text("Local .lrc files always load first", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text("Online lyrics (LRCLIB)", fontWeight = FontWeight.Medium)
                             Switch(
                                 checked = allowLrclib,
                                 onCheckedChange = { enabled ->
@@ -312,7 +309,7 @@ fun NowPlayingSheet(
                             }
                         } else {
                             Text(
-                                "No lyrics found. Put a .lrc file next to the song or enable online LRCLIB lookup above.",
+                                "No lyrics.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }

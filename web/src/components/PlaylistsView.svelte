@@ -199,7 +199,7 @@
     </div>
 
     {#if activeTracks.length === 0}
-      <div class="empty">No tracks in this playlist yet.</div>
+      <div class="empty">Empty playlist.</div>
     {:else}
       <div class="track-list">
         {#each activeTracks as track, i (track.id)}
@@ -251,7 +251,6 @@
       {#each smartPlaylists as sp (sp.kind)}
         <button class="pl-card smart" onclick={() => openSmart(sp)}>
           <div class="pl-name">{sp.name}</div>
-          <div class="pl-sub">{sp.description}</div>
           <div class="pl-count">{sp.track_count} tracks</div>
         </button>
       {/each}
@@ -266,8 +265,8 @@
     {#if showImport}
       <form class="import-box" onsubmit={handleImportM3u8}>
         <input type="text" placeholder="Playlist name" bind:value={importName} required />
-        <textarea rows="5" placeholder="Paste .m3u8 contents here..." bind:value={importContent} required></textarea>
-        <button type="submit" class="primary-btn">Import Playlist</button>
+        <textarea rows="5" placeholder=".m3u8 contents" bind:value={importContent} required></textarea>
+        <button type="submit" class="primary-btn">Import</button>
       </form>
     {/if}
 
@@ -296,7 +295,7 @@
           {/if}
         </div>
       {:else}
-        <div class="muted">No custom playlists yet. Create one above or import an .m3u8 file.</div>
+        <div class="muted">No playlists yet.</div>
       {/each}
     </div>
   {/if}
@@ -377,10 +376,6 @@
   .pl-name {
     font-weight: 700;
     font-size: 0.98rem;
-  }
-  .pl-sub {
-    font-size: 0.8rem;
-    color: var(--text-muted);
   }
   .pl-count {
     font-family: var(--font-mono);

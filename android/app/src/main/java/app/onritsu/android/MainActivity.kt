@@ -356,7 +356,7 @@ class MainActivity : ComponentActivity() {
                             text = {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (playlists.isEmpty()) {
-                                        Text("Create a playlist in the Playlists tab first.")
+                                        Text("No playlists yet.")
                                     } else {
                                         playlists.forEach { pl ->
                                             TextButton(

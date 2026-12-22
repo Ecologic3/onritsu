@@ -390,7 +390,7 @@
     errorMsg = null;
     try {
       await api.deleteLibrary(id);
-      showStatus('Library removed from index (audio files on disk untouched)');
+      showStatus('Library removed');
       await refreshOverview();
     } catch (err) {
       handleError(err, 'Failed to remove library');
@@ -489,7 +489,7 @@
         <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
         <button class={['nav-item', { active: tab === 'playlists' }]} onclick={() => loadTab('playlists')}>Playlists</button>
         <button class={['nav-item', { active: tab === 'stats' }]} onclick={() => loadTab('stats')}>Stats</button>
-        <button class={['nav-item', { active: tab === 'import' }]} onclick={() => loadTab('import')}>Upload & Import</button>
+        <button class={['nav-item', { active: tab === 'import' }]} onclick={() => loadTab('import')}>Import</button>
         <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
         <button class={['nav-item', { active: tab === 'settings' }]} onclick={() => loadTab('settings')}>Settings</button>
       </nav>
@@ -506,7 +506,7 @@
           <input
             bind:this={searchInputEl}
             type="search"
-            placeholder="Search songs, artists, albums... (press /)"
+            placeholder="Search..."
             bind:value={searchQuery}
             oninput={onSearchInput}
           />
@@ -571,8 +571,8 @@
 
           {#if tracks.length === 0 && !loading}
             <div class="empty">
-              <p>No music indexed yet. Point Onritsu at a local folder in <strong>Libraries</strong> to start playing.</p>
-              <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
+              <p>No tracks yet.</p>
+              <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Library</button>
             </div>
           {:else}
             <h2>Quick Play</h2>
@@ -625,9 +625,9 @@
           </div>
           {#if tracks.length === 0 && !loading}
             <div class="empty">
-              <p>{searchQuery ? 'No tracks match your search.' : 'No tracks indexed yet.'}</p>
+              <p>{searchQuery ? 'No matching tracks.' : 'No tracks yet.'}</p>
               {#if !searchQuery}
-                <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Music Folder</button>
+                <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Library</button>
               {/if}
             </div>
           {:else}
@@ -871,19 +871,17 @@
           <h1>Libraries</h1>
           {#if isAdmin}
             <form class="lib-form card" onsubmit={handleAddLibrary}>
-              <h3>Add Music Folder</h3>
+              <h3>Add Library</h3>
               <div class="lib-inputs">
-                <input type="text" placeholder="Library name (e.g. Main Music)" bind:value={newLibName} required />
-                <input type="text" placeholder="Absolute folder path (e.g. /srv/media/music)" bind:value={newLibPath} required />
+                <input type="text" placeholder="Library name" bind:value={newLibName} required />
+                <input type="text" placeholder="Folder path" bind:value={newLibPath} required />
                 <button type="submit" class="primary-btn">Add & Scan</button>
               </div>
               <label class="share-toggle">
                 <input type="checkbox" bind:checked={newLibShared} />
-                <span>Shared library (visible to all users on this server)</span>
+                <span>Shared library</span>
               </label>
             </form>
-          {:else}
-            <div class="banner info">Only an admin can add or manage server libraries.</div>
           {/if}
 
           <div class="lib-list">
@@ -942,7 +940,7 @@
                 <button class="ghost-btn danger" onclick={() => handleRemoveLibraryMember(m.user_id)}>Revoke</button>
               </div>
             {:else}
-              <div class="track-sub">No individual members added yet.</div>
+              <div class="track-sub">No members.</div>
             {/each}
           </div>
           <button class="ghost-btn" onclick={() => { sharingLibrary = null; }}>Close</button>
@@ -978,7 +976,7 @@
                 {pl.name} ({pl.track_count})
               </button>
             {:else}
-              <div class="track-sub">Create a playlist in the Playlists tab first.</div>
+              <div class="track-sub">No playlists yet.</div>
             {/each}
           </div>
           <button class="ghost-btn" onclick={() => { playlistPickerTrack = null; }}>Cancel</button>
@@ -996,7 +994,7 @@
             tracks: folderListing.tracks.map((t) => (t.id === updated.id ? updated : t)),
           };
           player.updateTrack(updated);
-          showStatus(`Saved tags directly into "${updated.title}"`);
+          showStatus(`Saved "${updated.title}"`);
           editingTrack = null;
         }}
         onDeleted={(trackId) => {
@@ -1006,7 +1004,7 @@
             tracks: folderListing.tracks.filter((t) => t.id !== trackId),
           };
           player.removeTrackById(trackId);
-          showStatus('Deleted track from disk and library');
+          showStatus('Track deleted');
           editingTrack = null;
         }}
         onClose={() => { editingTrack = null; }}

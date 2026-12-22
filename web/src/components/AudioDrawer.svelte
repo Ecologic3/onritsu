@@ -96,10 +96,7 @@
     {:else if mode === 'lyrics'}
       <div class="drawer-body lyrics-pane">
         <label class="toggle-row">
-          <div>
-            <strong>Online LRCLIB lookup</strong>
-            <div class="sub">Local .lrc files always load first</div>
-          </div>
+          <strong>Online lyrics (LRCLIB)</strong>
           <input
             type="checkbox"
             checked={player.allowLrclib}
@@ -108,11 +105,11 @@
         </label>
 
         {#if !player.currentTrack}
-          <div class="muted">Start playing a track to view lyrics.</div>
+          <div class="muted">No track playing.</div>
         {:else if player.lyricsLoading}
-          <div class="muted">Loading lyrics...</div>
+          <div class="muted">Loading...</div>
         {:else if player.lyrics?.instrumental}
-          <div class="muted">Instrumental track.</div>
+          <div class="muted">Instrumental.</div>
         {:else if player.lyrics && player.lyrics.synced.length > 0}
           <div class="lyrics-list" bind:this={lyricsContainer}>
             {#each player.lyrics.synced as line, i (`${line.t}-${i}`)}
@@ -128,9 +125,7 @@
         {:else if player.lyrics?.plain}
           <pre class="plain-lyrics">{player.lyrics.plain}</pre>
         {:else}
-          <div class="muted">
-            No lyrics found. Drop a <code>.lrc</code> file beside the song or toggle online LRCLIB above.
-          </div>
+          <div class="muted">No lyrics.</div>
         {/if}
       </div>
     {:else}

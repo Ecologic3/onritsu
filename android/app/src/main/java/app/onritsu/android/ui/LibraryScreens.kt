@@ -80,7 +80,7 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Onritsu 音律", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                OutlinedButton(onClick = onOpenImport) { Text("Import / Plugins") }
+                OutlinedButton(onClick = onOpenImport) { Text("Import") }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -100,11 +100,6 @@ fun HomeScreen(
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("No tracks yet", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Scan local device folders or connect an Onritsu server in the Settings tab.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
@@ -199,7 +194,7 @@ fun LibraryBrowseScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search songs, artists, albums...") },
+            placeholder = { Text("Search...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -695,7 +690,7 @@ fun PlaylistsScreen(
         AlertDialog(
             onDismissRequest = { deletingPlaylist = null },
             title = { Text("Delete Playlist") },
-            text = { Text("Delete \"${pl.name}\"? Audio files are not affected.") },
+            text = { Text("Delete \"${pl.name}\"?") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -913,7 +908,7 @@ fun SettingsScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Appearance", fontWeight = FontWeight.SemiBold)
+                Text("Theme", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = darkTheme,
@@ -931,12 +926,7 @@ fun SettingsScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Local Music (Standalone Mode)", fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Works 100% offline with zero server. Scan device storage, pick custom folders, or share audio files into Onritsu.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("Local Music", fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onRequestAudioPermissionAndScan) { Text("Scan Device") }
                     OutlinedButton(onClick = onPickLocalFolder) { Text("Add Folder") }
@@ -946,10 +936,10 @@ fun SettingsScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Onritsu Server Sync (Optional)", fontWeight = FontWeight.SemiBold)
+                Text("Server", fontWeight = FontWeight.SemiBold)
                 if (connected) {
                     Text(
-                        "Connected to ${repository.prefs.serverUrl} as ${repository.prefs.username} (${repository.prefs.userRole ?: "member"})",
+                        "${repository.prefs.serverUrl} · ${repository.prefs.username} (${repository.prefs.userRole ?: "member"})",
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -965,7 +955,7 @@ fun SettingsScreen(
                                     .onFailure { onStatus("Sync failed: ${it.message}") }
                             }
                         }) { Text("Sync Now") }
-                        OutlinedButton(onClick = onOpenImport) { Text("Upload & Plugins") }
+                        OutlinedButton(onClick = onOpenImport) { Text("Import") }
                         OutlinedButton(onClick = { showChangePw = true }) { Text("Password") }
                         OutlinedButton(onClick = {
                             scope.launch {
@@ -1029,13 +1019,13 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
-                        label = { Text("Server URL (e.g. https://music.example.com)") },
+                        label = { Text("Server URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (isCleartextNonLocal) {
                         Text(
-                            "Using plain HTTP. Prefer HTTPS or Tailscale for remote servers.",
+                            "Plain HTTP connection",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )

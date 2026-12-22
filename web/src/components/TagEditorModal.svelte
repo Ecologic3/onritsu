@@ -101,10 +101,9 @@
 <div class="backdrop">
   <div class="modal">
     <div class="head">
-      <h2>Edit Track Tags</h2>
+      <h2>Edit Tags</h2>
       <button class="close" onclick={onClose}>✕</button>
     </div>
-    <p class="sub">Changes are written straight back into the audio file on disk.</p>
 
     {#if error}
       <div class="err">{error}</div>
@@ -152,12 +151,12 @@
 
       <div class="cover-row">
         <label class="file-label">
-          <span>Replace Cover Art (JPG/PNG/WebP)</span>
+          <span>Cover Art</span>
           <input type="file" accept="image/jpeg,image/png,image/webp" onchange={handleCoverFile} />
         </label>
         <label class="check-row">
           <input type="checkbox" bind:checked={clearCover} />
-          <span>Remove embedded cover</span>
+          <span>Remove cover</span>
         </label>
       </div>
 
@@ -218,11 +217,6 @@
     cursor: pointer;
     color: var(--text-muted);
     padding: 4px 8px;
-  }
-  .sub {
-    margin: 0;
-    font-size: 0.82rem;
-    color: var(--text-muted);
   }
   .err {
     padding: 9px 12px;

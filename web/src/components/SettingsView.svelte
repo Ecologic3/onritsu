@@ -191,7 +191,7 @@
 
   <div class="card">
     <div class="card-head">
-      <h2>Appearance</h2>
+      <h2>Theme</h2>
       <div class="row-actions">
         <button
           class={['ghost-btn', { active: theme === 'dark' }]}
@@ -203,7 +203,6 @@
         >Light</button>
       </div>
     </div>
-    <p class="muted">Dynamic album-art accent tinting adapts automatically to the current track.</p>
   </div>
 
   {#if serverStatus}
@@ -234,29 +233,27 @@
   {/if}
 
   <div class="card">
-    <h2>Change Password</h2>
-    <p class="muted">Updating your password signs out your other active sessions while keeping API keys intact.</p>
+    <h2>Password</h2>
     <form class="pw-form" onsubmit={handleChangePassword}>
       <input type="password" placeholder="Current password" bind:value={currentPassword} required />
       <input type="password" placeholder="New password (8+ chars)" bind:value={newPassword} minlength="8" required />
-      <input type="password" placeholder="Confirm new password" bind:value={confirmPassword} minlength="8" required />
+      <input type="password" placeholder="Confirm password" bind:value={confirmPassword} minlength="8" required />
       <button type="submit" class="primary-btn" disabled={changingPw}>
-        {changingPw ? 'Saving...' : 'Update Password'}
+        {changingPw ? 'Saving...' : 'Update'}
       </button>
     </form>
   </div>
 
   <div class="card">
-    <h2>Personal API Keys</h2>
-    <p class="muted">Use API keys for Discord Rich Presence helpers, scripts, or external tools.</p>
+    <h2>API Keys</h2>
     <form class="inline-form" onsubmit={handleCreateKey}>
-      <input type="text" placeholder="Key label (e.g. Laptop Discord RPC)" bind:value={newKeyLabel} required />
-      <button type="submit" class="primary-btn">Create Key</button>
+      <input type="text" placeholder="Key label" bind:value={newKeyLabel} required />
+      <button type="submit" class="primary-btn">Create</button>
     </form>
 
     {#if createdKeyToken}
       <div class="secret-box">
-        <div>Copy this key now (shown once):</div>
+        <div>Shown once:</div>
         <div class="secret-row">
           <code>{createdKeyToken}</code>
           <button type="button" class="ghost-btn" onclick={() => copyText(createdKeyToken!, 'API key')}>Copy</button>
@@ -269,20 +266,19 @@
         <div class="row">
           <div>
             <strong>{key.label}</strong>
-            <div class="muted mono">id: {key.id}</div>
+            <div class="muted mono">{key.id}</div>
           </div>
           <button class="ghost-btn danger" onclick={() => handleRevokeKey(key.id)}>Revoke</button>
         </div>
       {:else}
-        <div class="muted">No personal API keys yet.</div>
+        <div class="muted">No API keys.</div>
       {/each}
     </div>
   </div>
 
   {#if isAdmin}
     <div class="card">
-      <h2>Invite Links (Admin)</h2>
-      <p class="muted">Registration is invite-only. Generate a one-time or multi-use invite link.</p>
+      <h2>Invites</h2>
       <form class="invite-form" onsubmit={handleCreateInvite}>
         <select bind:value={inviteRole}>
           <option value="member">Member</option>
@@ -290,12 +286,12 @@
         </select>
         <input type="number" min="1" max="100" bind:value={inviteMaxUses} title="Max uses" />
         <input type="number" min="1" max="8760" bind:value={inviteHours} title="Expires in hours" />
-        <button type="submit" class="primary-btn">Generate Invite</button>
+        <button type="submit" class="primary-btn">Generate</button>
       </form>
 
       {#if createdInviteUrl}
         <div class="secret-box">
-          <div>Shareable invite link (shown once):</div>
+          <div>Shown once:</div>
           <div class="secret-row">
             <code>{createdInviteUrl}</code>
             <button type="button" class="ghost-btn" onclick={() => copyText(createdInviteUrl!, 'Invite link')}>Copy</button>

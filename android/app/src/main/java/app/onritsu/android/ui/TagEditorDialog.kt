@@ -71,27 +71,14 @@ fun TagEditorDialog(
         }
     }
 
-    val targetCaption = if (track.remoteId != null) {
-        "Saves directly to the audio file on your Onritsu server."
-    } else if (!track.offlinePath.isNullOrBlank()) {
-        "Writes tags directly into the local audio file."
-    } else {
-        "Direct tag writing requires a server track or imported local file."
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Track Tags") },
+        title = { Text("Edit Tags") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = targetCaption,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 if (validationError != null) {
                     Text(
                         text = validationError!!,

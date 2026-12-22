@@ -170,7 +170,7 @@
 </script>
 
 <section class="import-view">
-  <h1>Upload & Importers</h1>
+  <h1>Import</h1>
 
   {#if errorMsg}
     <div class="banner err">{errorMsg}</div>
@@ -180,12 +180,11 @@
   {/if}
 
   <div class="card">
-    <h2>Direct Audio Upload</h2>
-    <p class="muted">Upload Opus, FLAC, MP3, M4A, Ogg, or WAV files directly into a library.</p>
+    <h2>Upload</h2>
     <form class="form" onsubmit={handleUpload}>
       <div class="two">
         <label>
-          <span>Target Library</span>
+          <span>Library</span>
           <select bind:value={targetLibraryId} required>
             {#each libraries as lib (lib.id)}
               <option value={lib.id}>{lib.name} ({lib.is_shared ? 'Shared' : 'Private'})</option>
@@ -193,8 +192,8 @@
           </select>
         </label>
         <label>
-          <span>Subfolder (optional, e.g. Artist/Album)</span>
-          <input type="text" placeholder="Artist/Album" bind:value={subfolder} />
+          <span>Subfolder</span>
+          <input type="text" placeholder="Optional" bind:value={subfolder} />
         </label>
       </div>
       <input
@@ -206,17 +205,14 @@
       />
       <div>
         <button type="submit" class="primary-btn" disabled={uploading || libraries.length === 0}>
-          {uploading ? 'Uploading...' : 'Upload Audio Files'}
+          {uploading ? 'Uploading...' : 'Upload'}
         </button>
       </div>
     </form>
   </div>
 
   <div class="card">
-    <h2>External HTTP Sidecar Importers</h2>
-    <p class="muted">
-      Onritsu core stays clean and never bundles downloaders. Admins can optionally connect external services implementing Onritsu's open HTTP Sidecar Importer protocol.
-    </p>
+    <h2>Importers</h2>
 
     {#if importers.length > 0}
       <div class="imp-controls">
@@ -239,12 +235,12 @@
             disabled={refreshingJobs}
             onclick={() => void refreshJobs()}
           >
-            {refreshingJobs ? 'Refreshing...' : 'Refresh Jobs'}
+            {refreshingJobs ? 'Refreshing...' : 'Refresh'}
           </button>
         </div>
 
         <form class="inline" onsubmit={handleImporterSearch}>
-          <input type="text" placeholder="Search via configured importer..." bind:value={impQuery} />
+          <input type="text" placeholder="Search..." bind:value={impQuery} />
           <button type="submit" class="primary-btn" disabled={searchingImp}>
             {searchingImp ? 'Searching...' : 'Search'}
           </button>
@@ -261,7 +257,7 @@
             }
           }}
         >
-          <input type="url" placeholder="Or import by URL via importer..." bind:value={impUrl} />
+          <input type="url" placeholder="Import URL..." bind:value={impUrl} />
           <button type="submit" class="ghost-btn">Import URL</button>
         </form>
       </div>
@@ -287,7 +283,7 @@
       {/if}
 
       {#if impJobs.length > 0}
-        <h3>Recent Sidecar Jobs</h3>
+        <h3>Jobs</h3>
         <div class="list">
           {#each impJobs as job (job.id)}
             <div class="row">
@@ -301,15 +297,15 @@
         </div>
       {/if}
     {:else}
-      <div class="muted">No external importers configured.</div>
+      <div class="muted">No importers configured.</div>
     {/if}
 
     {#if isAdmin}
-      <h3>Register Sidecar Service (Admin)</h3>
+      <h3>Add Importer</h3>
       <form class="admin-form" onsubmit={handleAddImporter}>
-        <input type="text" placeholder="Display name" bind:value={newImpName} required />
-        <input type="url" placeholder="http://importer:9000" bind:value={newImpUrl} required />
-        <input type="password" placeholder="Shared secret (optional)" bind:value={newImpSecret} />
+        <input type="text" placeholder="Name" bind:value={newImpName} required />
+        <input type="url" placeholder="URL" bind:value={newImpUrl} required />
+        <input type="password" placeholder="Secret (optional)" bind:value={newImpSecret} />
         <button type="submit" class="primary-btn">Add</button>
       </form>
 

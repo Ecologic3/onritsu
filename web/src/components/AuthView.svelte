@@ -66,18 +66,7 @@
   <div class="auth-card">
     <div class="brand">
       <img src="/icon.svg" alt="Onritsu" class="logo" />
-      <div>
-        <h1>Onritsu</h1>
-        <p class="sub">
-          {#if setupRequired}
-            Create your owner account to finish setup.
-          {:else if mode === 'register'}
-            Join this Onritsu server with an invite code.
-          {:else}
-            Sign in to your music library.
-          {/if}
-        </p>
-      </div>
+      <h1>Onritsu</h1>
     </div>
 
     {#if error}
@@ -108,22 +97,16 @@
         />
       </label>
 
-      {#if setupRequired}
-        {#if libraryCount > 0}
-          <div class="ready-note">
-            {libraryCount} music {libraryCount === 1 ? 'library is' : 'libraries are'} already indexed and ready to play.
-          </div>
-        {:else}
-          <div class="divider">Optional initial shared music folder</div>
-          <label>
-            <span>Library Name</span>
-            <input type="text" bind:value={libraryName} placeholder="Music" />
-          </label>
-          <label>
-            <span>Folder Path (server filesystem)</span>
-            <input type="text" bind:value={libraryPath} placeholder="/srv/media/music" />
-          </label>
-        {/if}
+      {#if setupRequired && libraryCount === 0}
+        <div class="divider">Music folder (optional)</div>
+        <label>
+          <span>Library Name</span>
+          <input type="text" bind:value={libraryName} placeholder="Music" />
+        </label>
+        <label>
+          <span>Folder Path</span>
+          <input type="text" bind:value={libraryPath} placeholder="/music" />
+        </label>
       {/if}
 
       <button class="submit" type="submit" disabled={busy}>
@@ -189,11 +172,6 @@
     font-size: 1.4rem;
     letter-spacing: -0.02em;
   }
-  .sub {
-    margin: 4px 0 0;
-    font-size: 0.85rem;
-    color: var(--text-muted);
-  }
   .err {
     padding: 10px 12px;
     border-radius: 9px;
@@ -232,14 +210,6 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--text-muted);
-  }
-  .ready-note {
-    padding: 9px 12px;
-    border-radius: 9px;
-    background: var(--accent-soft);
-    border: 1px solid var(--border);
-    font-size: 0.84rem;
-    color: var(--text);
   }
   .submit {
     margin-top: 6px;

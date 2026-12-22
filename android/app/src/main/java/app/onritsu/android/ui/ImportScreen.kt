@@ -142,7 +142,7 @@ fun ImportScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Text(
-                    "Upload & Sidecar Plugins",
+                    "Import",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
@@ -151,9 +151,9 @@ fun ImportScreen(
             if (!connected) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Server Not Connected", fontWeight = FontWeight.SemiBold)
+                        Text("Not connected", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Connect your Onritsu server in Settings to upload tracks or use server-hosted HTTP Sidecar Importers. In standalone mode, share audio files directly into Onritsu from any Android app.",
+                            "Connect a server in Settings.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -165,7 +165,7 @@ fun ImportScreen(
             if (libraries.isNotEmpty()) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Target Library", fontWeight = FontWeight.SemiBold)
+                        Text("Library", fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             libraries.forEach { lib ->
                                 FilterChip(
@@ -178,7 +178,7 @@ fun ImportScreen(
                         OutlinedTextField(
                             value = uploadSubfolder,
                             onValueChange = { uploadSubfolder = it },
-                            label = { Text("Direct upload subfolder (optional)") },
+                            label = { Text("Subfolder (optional)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -186,7 +186,7 @@ fun ImportScreen(
                             enabled = !uploading && targetLibId.isNotBlank(),
                             onClick = { uploadPicker.launch(arrayOf("audio/*")) },
                         ) {
-                            Text(if (uploading) "Uploading..." else "Pick & Upload Audio Files")
+                            Text(if (uploading) "Uploading..." else "Upload Audio Files")
                         }
                     }
                 }
@@ -199,7 +199,7 @@ fun ImportScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("External HTTP Sidecar Plugins", fontWeight = FontWeight.SemiBold)
+                        Text("Importers", fontWeight = FontWeight.SemiBold)
                         if (activeImporterId.isNotBlank()) {
                             TextButton(onClick = {
                                 scope.launch {
@@ -213,11 +213,6 @@ fun ImportScreen(
                             }) { Text("Refresh") }
                         }
                     }
-                    Text(
-                        "Connect any external service implementing Onritsu's open HTTP Sidecar Importer protocol.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
 
                     if (importers.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -240,7 +235,7 @@ fun ImportScreen(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                label = { Text("Search via plugin...") },
+                                label = { Text("Search...") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
@@ -262,7 +257,7 @@ fun ImportScreen(
                             OutlinedTextField(
                                 value = importUrl,
                                 onValueChange = { importUrl = it },
-                                label = { Text("Or import by URL...") },
+                                label = { Text("Import URL...") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
@@ -352,7 +347,7 @@ fun ImportScreen(
                         }
                     } else {
                         Text(
-                            "No external sidecar plugins registered on this server yet.",
+                            "No importers configured.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -363,25 +358,25 @@ fun ImportScreen(
             if (isAdmin) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Register Sidecar Plugin (Admin)", fontWeight = FontWeight.SemiBold)
+                        Text("Add Importer", fontWeight = FontWeight.SemiBold)
                         OutlinedTextField(
                             value = newImpName,
                             onValueChange = { newImpName = it },
-                            label = { Text("Display name") },
+                            label = { Text("Name") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = newImpUrl,
                             onValueChange = { newImpUrl = it },
-                            label = { Text("Base URL (e.g. http://onritsu-sidecar:9000)") },
+                            label = { Text("Base URL") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = newImpSecret,
                             onValueChange = { newImpSecret = it },
-                            label = { Text("Shared secret (optional)") },
+                            label = { Text("Secret (optional)") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -398,13 +393,13 @@ fun ImportScreen(
                                             newImpName = ""
                                             newImpUrl = ""
                                             newImpSecret = ""
-                                            onStatus("Registered plugin \"$n\"")
+                                            onStatus("Added \"$n\"")
                                             reloadAll()
                                         }
-                                        .onFailure { onStatus("Register failed: ${it.message}") }
+                                        .onFailure { onStatus("Add failed: ${it.message}") }
                                 }
                             },
-                        ) { Text("Register Plugin") }
+                        ) { Text("Add") }
 
                         importers.forEach { imp ->
                             Row(
