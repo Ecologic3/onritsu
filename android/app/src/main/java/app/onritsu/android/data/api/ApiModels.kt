@@ -1,0 +1,176 @@
+package app.onritsu.android.data.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class HealthDto(
+    val status: String,
+    val name: String,
+    val version: String,
+    @SerialName("setup_required") val setupRequired: Boolean = false,
+    @SerialName("track_count") val trackCount: Long = 0,
+)
+
+@Serializable
+data class UserDto(
+    val id: String,
+    val username: String,
+    val role: String,
+)
+
+@Serializable
+data class LoginResponseDto(
+    val user: UserDto,
+    val token: String? = null,
+)
+
+@Serializable
+data class MeResponseDto(
+    val user: UserDto,
+)
+
+@Serializable
+data class TracksResponseDto(
+    val tracks: List<RemoteTrackDto> = emptyList(),
+    val count: Int = 0,
+)
+
+@Serializable
+data class RemoteTrackDto(
+    val id: String,
+    @SerialName("library_id") val libraryId: String,
+    @SerialName("rel_path") val relPath: String,
+    @SerialName("file_size") val fileSize: Long = 0,
+    val format: String,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    @SerialName("bitrate_kbps") val bitrateKbps: Int? = null,
+    val title: String,
+    val artist: String,
+    @SerialName("album_artist") val albumArtist: String? = null,
+    val album: String? = null,
+    @SerialName("track_number") val trackNumber: Int? = null,
+    @SerialName("disc_number") val discNumber: Int? = null,
+    val year: Int? = null,
+    val genre: String? = null,
+    @SerialName("has_cover") val hasCover: Boolean = false,
+    @SerialName("cover_hash") val coverHash: String? = null,
+    @SerialName("replay_gain_db") val replayGainDb: Double? = null,
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
+    @SerialName("play_count") val playCount: Int = 0,
+)
+
+@Serializable
+data class TrackPatchDto(
+    val title: String? = null,
+    val artist: String? = null,
+    @SerialName("album_artist") val albumArtist: String? = null,
+    val album: String? = null,
+    @SerialName("track_number") val trackNumber: Int? = null,
+    @SerialName("disc_number") val discNumber: Int? = null,
+    val year: Int? = null,
+    val genre: String? = null,
+)
+
+@Serializable
+data class PlaylistsResponseDto(
+    val playlists: List<RemotePlaylistDto> = emptyList(),
+)
+
+@Serializable
+data class CreatePlaylistResponseDto(
+    val playlist: RemotePlaylistDto,
+)
+
+@Serializable
+data class PlaylistTrackIdsBodyDto(
+    @SerialName("track_ids") val trackIds: List<String>,
+)
+
+@Serializable
+data class RemotePlaylistDto(
+    val id: String,
+    val name: String,
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("track_count") val trackCount: Int = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+)
+
+@Serializable
+data class PlaylistDetailDto(
+    val playlist: RemotePlaylistDto,
+    val tracks: List<RemoteTrackDto> = emptyList(),
+)
+
+@Serializable
+data class WaveformResponseDto(
+    val peaks: List<Float> = emptyList(),
+)
+
+@Serializable
+data class SyncedLineDto(
+    val t: Double,
+    val text: String,
+)
+
+@Serializable
+data class LyricsResponseDto(
+    val found: Boolean = false,
+    val source: String = "none",
+    val instrumental: Boolean = false,
+    val synced: List<SyncedLineDto> = emptyList(),
+    val plain: String? = null,
+)
+
+@Serializable
+data class PlayEventUploadDto(
+    val id: String,
+    @SerialName("track_id") val trackId: String,
+    @SerialName("started_at") val startedAt: Long,
+    @SerialName("listened_ms") val listenedMs: Long,
+    @SerialName("duration_ms") val durationMs: Long,
+    val completed: Boolean,
+    val skipped: Boolean,
+    val source: String = "android",
+)
+
+@Serializable
+data class RecordPlaysBodyDto(
+    val plays: List<PlayEventUploadDto>,
+)
+
+@Serializable
+data class NowPlayingBodyDto(
+    @SerialName("track_id") val trackId: String?,
+    @SerialName("position_ms") val positionMs: Long,
+    val speed: Double,
+    val playing: Boolean,
+    val source: String = "android",
+)
+
+@Serializable
+data class StatsResponseDto(
+    val range: String = "month",
+    @SerialName("total_plays") val totalPlays: Long = 0,
+    @SerialName("total_listened_ms") val totalListenedMs: Long = 0,
+    @SerialName("completed_plays") val completedPlays: Long = 0,
+    @SerialName("top_tracks") val topTracks: List<TopTrackStatDto> = emptyList(),
+    @SerialName("top_artists") val topArtists: List<TopArtistStatDto> = emptyList(),
+)
+
+@Serializable
+data class TopTrackStatDto(
+    @SerialName("track_id") val trackId: String,
+    val title: String,
+    val artist: String,
+    val plays: Long,
+    @SerialName("listened_ms") val listenedMs: Long,
+)
+
+@Serializable
+data class TopArtistStatDto(
+    val artist: String,
+    val plays: Long,
+    @SerialName("listened_ms") val listenedMs: Long,
+)
