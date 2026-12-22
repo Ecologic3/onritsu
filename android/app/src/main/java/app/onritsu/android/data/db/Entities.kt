@@ -36,6 +36,7 @@ data class TrackEntity(
     val coverPath: String? = null,
     val replayGainDb: Double? = null,
     val isFavorite: Boolean = false,
+    val pendingFavoriteSync: Boolean = false,
     val playCount: Int = 0,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,

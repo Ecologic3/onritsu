@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,23 +28,52 @@ fun TagEditorDialog(
     var album by remember(track.id) { mutableStateOf(track.album.orEmpty()) }
     var year by remember(track.id) { mutableStateOf(track.year?.toString().orEmpty()) }
     var genre by remember(track.id) { mutableStateOf(track.genre.orEmpty()) }
+    var validationError by remember(track.id) { mutableStateOf<String?>(null) }
+
+    val targetCaption = if (track.remoteId != null) {
+        "Saves directly to the audio file on your Onritsu server."
+    } else if (!track.offlinePath.isNullOrBlank()) {
+        "Writes tags directly into the local audio file."
+    } else {
+        "Direct tag writing requires a server track or imported local file."
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit Track Tags") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = targetCaption,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (validationError != null) {
+                    Text(
+                        text = validationError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = {
+                        title = it
+                        validationError = null
+                    },
                     label = { Text("Title") },
+                    isError = validationError != null && title.isBlank(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = artist,
-                    onValueChange = { artist = it },
+                    onValueChange = {
+                        artist = it
+                        validationError = null
+                    },
                     label = { Text("Artist") },
+                    isError = validationError != null && artist.isBlank(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -73,7 +103,9 @@ fun TagEditorDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (title.isNotBlank() && artist.isNotBlank()) {
+                    if (title.isBlank() || artist.isBlank()) {
+                        validationError = "Title and Artist are required."
+                    } else {
                         onSave(
                             title.trim(),
                             artist.trim(),

@@ -101,7 +101,15 @@ class OnritsuWidgetReceiver : GlanceAppWidgetReceiver() {
 
 class PlayPauseAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        (context.applicationContext as OnritsuApp).playbackManager.togglePlayPause()
+        val app = context.applicationContext as OnritsuApp
+        if (app.playbackManager.state.value.queue.isEmpty()) {
+            val all = app.repository.dao.getTracksBySource("local") + app.repository.dao.getTracksBySource("remote")
+            if (all.isNotEmpty()) {
+                app.playbackManager.playList(all, 0)
+            }
+        } else {
+            app.playbackManager.togglePlayPause()
+        }
         OnritsuWidgetUpdater.refresh(context)
     }
 }

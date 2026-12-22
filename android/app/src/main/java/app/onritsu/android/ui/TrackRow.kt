@@ -50,6 +50,9 @@ fun TrackRow(
     onAddToPlaylist: () -> Unit,
     onDownloadOffline: (() -> Unit)? = null,
     onRemoveOffline: (() -> Unit)? = null,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onEditTags: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -185,6 +188,33 @@ fun TrackRow(
                         onClick = {
                             menuOpen = false
                             onRemoveOffline()
+                        },
+                    )
+                }
+                if (onMoveUp != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move Up") },
+                        onClick = {
+                            menuOpen = false
+                            onMoveUp()
+                        },
+                    )
+                }
+                if (onMoveDown != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move Down") },
+                        onClick = {
+                            menuOpen = false
+                            onMoveDown()
+                        },
+                    )
+                }
+                if (onRemoveFromPlaylist != null) {
+                    DropdownMenuItem(
+                        text = { Text("Remove from Playlist") },
+                        onClick = {
+                            menuOpen = false
+                            onRemoveFromPlaylist()
                         },
                     )
                 }

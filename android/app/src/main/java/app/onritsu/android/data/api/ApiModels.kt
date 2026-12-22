@@ -174,3 +174,41 @@ data class TopArtistStatDto(
     val plays: Long,
     @SerialName("listened_ms") val listenedMs: Long,
 )
+
+@Serializable
+data class LibraryRecordDto(
+    val id: String,
+    val name: String,
+    @SerialName("root_path") val rootPath: String,
+    @SerialName("owner_user_id") val ownerUserId: String? = null,
+    @SerialName("is_shared") val isShared: Boolean = false,
+    @SerialName("track_count") val trackCount: Long = 0,
+)
+
+@Serializable
+data class LibrariesResponseDto(
+    val libraries: List<LibraryRecordDto> = emptyList(),
+)
+
+@Serializable
+data class ScanReportDto(
+    @SerialName("library_id") val libraryId: String,
+    val added: Int = 0,
+    val updated: Int = 0,
+    val removed: Int = 0,
+    val skipped: Int = 0,
+    val errors: Int = 0,
+)
+
+@Serializable
+data class ImportM3u8ResponseDto(
+    @SerialName("playlist_id") val playlistId: String,
+    val name: String,
+    val matched: Int = 0,
+    val unmatched: Int = 0,
+)
+
+@Serializable
+data class ApiErrorBodyDto(
+    val error: String? = null,
+)

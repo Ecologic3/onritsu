@@ -62,6 +62,8 @@ music.example.com {
 | `ONRITSU_BIND` | `127.0.0.1:8080` | Bind address and port |
 | `ONRITSU_DATA_DIR` | `./data` | SQLite database (`onritsu.db`), cover cache, and Opus transcode cache |
 | `ONRITSU_MUSIC_DIR` | *(unset)* | Optional folder to auto-register as a shared library on startup |
+| `ONRITSU_PUBLIC_URL` | *(derived from bind addr)* | Canonical base URL passed to sidecar importers as the upload callback target |
+| `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | LRU disk cap (MiB, min `64`) for cached Opus transcodes |
 | `RUST_LOG` | `info` | Tracing log filter (`error`, `warn`, `info`, `debug`) |
 
 ## Backups

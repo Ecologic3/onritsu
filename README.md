@@ -9,17 +9,17 @@ A fast, self-hosted and local-first music player ecosystem: **Rust server**, **S
 - **Clean core, open seams:** Onritsu core contains no platform scrapers or third-party downloaders. Bring music via watched folders, direct upload, `.m3u8` import, or any user-configured external service implementing the open **HTTP Sidecar Importer** protocol.
 - **Web and Android parity:** Both clients share the same features, shortcuts, and dark-first dynamic-accent design language.
 
-## Planned v1 Features
+## v1 Features
 
 - Multi-user accounts (1-click solo owner setup, invite links, personal API keys) with private and shared libraries
 - Songs, Artists, Albums, and Folder browsing
 - Custom-ordered playlists, `.m3u8` import, Favorites, and dynamic Smart Playlists
-- Gapless playback, optional crossfade, playback speed (`0.5x-2x`), sleep timer, built-in Equalizer
-- EBU R128 loudness normalization ("even volume") and waveform seek bar
-- Synced/plain lyrics (local `.lrc` files + optional user-configured LRCLIB lookup)
+- Gapless playback (plus dual-deck crossfade on Web), playback speed (`0.5x-2x`), sleep timer, built-in Equalizer
+- EBU R128 loudness normalization ("even volume") and interactive waveform seek bar
+- Synced/plain lyrics (local `.lrc`/`.txt` files + optional opt-in LRCLIB lookup)
 - In-app tag and cover art editing (written back directly to audio files via `lofty`)
-- On-the-fly transcoding for mobile bandwidth savings
-- Play history, detailed listening stats, offline sync, Android 3x1 widget, and Discord Rich Presence
+- On-the-fly cached Opus transcoding with LRU disk cap for mobile bandwidth savings
+- Play history, detailed listening stats, offline sync ("On Phone"), Android 3x1 widget, and Discord Rich Presence
 
 ## Repository Layout
 
@@ -52,6 +52,8 @@ Open `http://127.0.0.1:8080` and complete the 1-click owner setup wizard.
 - `ONRITSU_BIND` - Listen address (default: `127.0.0.1:8080`)
 - `ONRITSU_DATA_DIR` - SQLite DB and cover/transcode cache folder (default: `./data`)
 - `ONRITSU_MUSIC_DIR` - Optional initial music directory to auto-register and scan on startup
+- `ONRITSU_PUBLIC_URL` - Optional canonical server base URL (e.g. `https://music.example.com`) used for sidecar importer callback uploads
+- `ONRITSU_TRANSCODE_CACHE_MB` - Maximum disk size in MiB for the LRU Opus transcode cache (default: `1024`, minimum: `64`)
 
 ### Migrate Existing Legacy Library DB
 

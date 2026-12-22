@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Onritsu connects optionally to user-owned self-hosted servers on private LANs or VPNs
+  (e.g. 192.168.x.x, 10.x.x.x, Tailscale 100.x.y.z) where users may test over HTTP before
+  configuring TLS. The app warns users in Settings whenever an http:// server URL is entered.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

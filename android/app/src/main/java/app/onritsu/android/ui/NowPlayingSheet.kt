@@ -73,6 +73,7 @@ fun NowPlayingSheet(
     val track = state.currentTrack ?: return
     var subTab by remember { mutableStateOf(PlayerTab.PLAYER) }
     var allowLrclib by remember { mutableStateOf(repository.prefs.allowLrclib) }
+    var activeEqPreset by remember { mutableStateOf<String?>(null) }
 
     val gradient = Brush.verticalGradient(
         colors = listOf(
@@ -412,8 +413,11 @@ fun NowPlayingSheet(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("Flat", "Bass Boost", "Vocal", "Treble", "Acoustic").forEach { preset ->
                                     FilterChip(
-                                        selected = false,
-                                        onClick = { playback.applyEqPreset(preset) },
+                                        selected = activeEqPreset == preset,
+                                        onClick = {
+                                            activeEqPreset = preset
+                                            playback.applyEqPreset(preset)
+                                        },
                                         label = { Text(preset) },
                                     )
                                 }
@@ -430,12 +434,15 @@ fun NowPlayingSheet(
                                     )
                                     Slider(
                                         value = band.levelMb.toFloat(),
-                                        onValueChange = { playback.setEqBand(band.index, it.toInt()) },
+                                        onValueChange = {
+                                            activeEqPreset = null
+                                            playback.setEqBand(band.index, it.toInt())
+                                        },
                                         valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = "${band.levelMb / 100}dB",
+                                        text = "${"%.1f".format(band.levelMb / 100f)}dB",
                                         style = MaterialTheme.typography.labelSmall,
                                     )
                                 }

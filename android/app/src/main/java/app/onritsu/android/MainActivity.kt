@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,11 +81,19 @@ private enum class MainTab { HOME, LIBRARY, PLAYLISTS, STATS, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as OnritsuApp
+    private var pendingScanStatus: ((String) -> Unit)? = null
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                lifecycleScope.launch { app.repository.scanLocalLibrary() }
+            val notify = pendingScanStatus
+            pendingScanStatus = null
+            lifecycleScope.launch {
+                val n = app.repository.scanLocalLibrary()
+                if (granted) {
+                    notify?.invoke("Scanned $n local tracks")
+                } else {
+                    notify?.invoke("Audio permission denied (scanned $n app/folder tracks)")
+                }
             }
         }
 
@@ -124,6 +134,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val playbackState by app.playbackManager.state.collectAsState()
+            val sessionExpired by app.repository.sessionExpired.collectAsState()
             val allTracks by app.repository.allTracks.collectAsState(initial = emptyList())
             val offlineTracks by app.repository.offlineTracks.collectAsState(initial = emptyList())
             val favorites by app.repository.favoriteTracks.collectAsState(initial = emptyList())
@@ -133,13 +144,24 @@ class MainActivity : ComponentActivity() {
             val playlists by app.repository.playlists.collectAsState(initial = emptyList())
 
             var accentColor by remember { mutableStateOf(OnritsuDefaultAccent) }
-            var currentTab by remember { mutableStateOf(MainTab.HOME) }
-            var showNowPlaying by remember { mutableStateOf(false) }
+            var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+            var showNowPlaying by rememberSaveable { mutableStateOf(false) }
             var playlistPickerTrack by remember { mutableStateOf<TrackEntity?>(null) }
             var editingTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
             val snackbar = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
+
+            LaunchedEffect(sessionExpired) {
+                if (sessionExpired) {
+                    app.repository.clearSessionExpiredFlag()
+                    snackbar.showSnackbar("Server session expired. Reconnect in Settings.")
+                }
+            }
+
+            BackHandler(enabled = showNowPlaying) {
+                showNowPlaying = false
+            }
 
             LaunchedEffect(playbackState.currentTrack?.id) {
                 val track = playbackState.currentTrack
@@ -291,11 +313,13 @@ class MainActivity : ComponentActivity() {
                                     playback = app.playbackManager,
                                     onSelectPlaylistPicker = { playlistPickerTrack = it },
                                     onEditTags = { editingTrack = it },
+                                    onStatus = showMsg,
                                 )
                                 MainTab.STATS -> StatsScreen(app.repository)
                                 MainTab.SETTINGS -> SettingsScreen(
                                     repository = app.repository,
-                                    onRequestAudioPermission = { requestAudioPermission() },
+                                    playback = app.playbackManager,
+                                    onRequestAudioPermissionAndScan = { requestAudioPermissionAndScan(showMsg) },
                                     onPickLocalFolder = { folderPickerLauncher.launch(null) },
                                     onStatus = showMsg,
                                 )
@@ -359,13 +383,21 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
     }
 
-    private fun requestAudioPermission() {
+    private fun requestAudioPermissionAndScan(onStatus: (String) -> Unit) {
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        audioPermissionLauncher.launch(perm)
+        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+            lifecycleScope.launch {
+                val n = app.repository.scanLocalLibrary()
+                onStatus("Scanned $n local tracks")
+            }
+        } else {
+            pendingScanStatus = onStatus
+            audioPermissionLauncher.launch(perm)
+        }
     }
 
     private fun handleShareIntent(intent: Intent?) {

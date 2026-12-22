@@ -1,11 +1,14 @@
 package app.onritsu.android.data.local
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import app.onritsu.android.data.db.TrackEntity
 import kotlinx.coroutines.Dispatchers
@@ -13,36 +16,71 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 
+data class LocalScanResult(
+    val tracks: List<TrackEntity>,
+    val importedScanned: Boolean,
+    val safScanned: Boolean,
+    val mediaStoreScanned: Boolean,
+)
+
 class LocalScanner(private val context: Context) {
 
     private val supportedExtensions = setOf("opus", "flac", "mp3", "m4a", "aac", "ogg", "oga", "wav", "webm")
     private val coversDir = File(context.filesDir, "local_covers").apply { mkdirs() }
     val importedDir = File(context.filesDir, "imported_audio").apply { mkdirs() }
 
-    suspend fun scanAll(extraTreeUris: Set<String>): List<TrackEntity> = withContext(Dispatchers.IO) {
-        val collected = LinkedHashMap<String, TrackEntity>()
+    fun hasAudioPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    suspend fun scanAll(extraTreeUris: Set<String>): LocalScanResult = withContext(Dispatchers.IO) {
+        val collected = mutableListOf<TrackEntity>()
 
         // 1. App-local imported folder (populated by Android Share intents / external tools)
-        scanDirectoryFiles(importedDir, importedDir, collected)
+        val importedOk = runCatching {
+            scanDirectoryFiles(importedDir, importedDir, collected)
+            true
+        }.getOrDefault(false)
 
         // 2. User-selected SAF folders (Android Storage Access Framework)
+        var safOk = true
         for (rawUri in extraTreeUris) {
-            runCatching {
-                val tree = DocumentFile.fromTreeUri(context, Uri.parse(rawUri)) ?: return@runCatching
+            val ok = runCatching {
+                val tree = DocumentFile.fromTreeUri(context, Uri.parse(rawUri)) ?: return@runCatching false
+                if (!tree.canRead()) return@runCatching false
                 scanDocumentTree(tree, "", collected)
-            }
+                true
+            }.getOrDefault(false)
+            if (!ok) safOk = false
         }
 
-        // 3. System MediaStore audio library (when READ_MEDIA_AUDIO / READ_EXTERNAL_STORAGE granted)
-        runCatching { scanMediaStore(collected) }
+        // 3. System MediaStore audio library (only when permission is granted)
+        val mediaStoreOk = if (hasAudioPermission()) {
+            runCatching {
+                scanMediaStore(collected)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
 
-        collected.values.toList()
+        LocalScanResult(
+            tracks = deduplicateTracks(collected),
+            importedScanned = importedOk,
+            safScanned = safOk,
+            mediaStoreScanned = mediaStoreOk,
+        )
     }
 
     private fun scanDirectoryFiles(
         root: File,
         dir: File,
-        out: MutableMap<String, TrackEntity>,
+        out: MutableList<TrackEntity>,
     ) {
         val children = dir.listFiles() ?: return
         for (child in children) {
@@ -53,9 +91,9 @@ class LocalScanner(private val context: Context) {
                 val ext = child.extension.lowercase()
                 if (ext !in supportedExtensions) continue
                 val rel = child.relativeTo(root).path.replace('\\', '/')
-                val id = stableLocalId("file:$rel")
+                val id = stableLocalId(PREFIX_IMPORTED, "file:$rel")
                 val meta = readMetadataFromPath(child.absolutePath, child.nameWithoutExtension, ext, id)
-                out[id] = meta.copy(
+                out += meta.copy(
                     localUri = Uri.fromFile(child).toString(),
                     offlinePath = child.absolutePath,
                     relPath = "Imported/$rel",
@@ -69,7 +107,7 @@ class LocalScanner(private val context: Context) {
     private fun scanDocumentTree(
         dir: DocumentFile,
         prefix: String,
-        out: MutableMap<String, TrackEntity>,
+        out: MutableList<TrackEntity>,
     ) {
         for (child in dir.listFiles()) {
             val name = child.name ?: continue
@@ -80,10 +118,10 @@ class LocalScanner(private val context: Context) {
             } else if (child.isFile) {
                 val ext = name.substringAfterLast('.', "").lowercase()
                 if (ext !in supportedExtensions) continue
-                val id = stableLocalId("saf:${child.uri}")
+                val id = stableLocalId(PREFIX_SAF, "saf:${child.uri}")
                 val stem = name.substringBeforeLast('.', name)
                 val meta = readMetadataFromUri(child.uri, stem, ext, id)
-                out[id] = meta.copy(
+                out += meta.copy(
                     localUri = child.uri.toString(),
                     relPath = rel,
                     createdAt = child.lastModified() / 1000L,
@@ -93,7 +131,7 @@ class LocalScanner(private val context: Context) {
         }
     }
 
-    private fun scanMediaStore(out: MutableMap<String, TrackEntity>) {
+    private fun scanMediaStore(out: MutableList<TrackEntity>) {
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
@@ -143,7 +181,7 @@ class LocalScanner(private val context: Context) {
                 val ext = displayName.substringAfterLast('.', "").lowercase()
                 if (ext !in supportedExtensions) continue
                 val contentUri = ContentUris.withAppendedId(collection, mediaId)
-                val id = stableLocalId("ms:$mediaId")
+                val id = stableLocalId(PREFIX_MEDIASTORE, "ms:$mediaId")
                 val relPrefix = if (relCol >= 0) cursor.getString(relCol).orEmpty().trim('/') else "Device"
                 val relPath = if (relPrefix.isBlank()) displayName else "$relPrefix/$displayName"
 
@@ -160,7 +198,7 @@ class LocalScanner(private val context: Context) {
 
                 val coverFile = extractCoverFromUri(contentUri, id)
 
-                out[id] = TrackEntity(
+                out += TrackEntity(
                     id = id,
                     source = "local",
                     localUri = contentUri.toString(),
@@ -288,8 +326,35 @@ class LocalScanner(private val context: Context) {
         }
     }
 
-    private fun stableLocalId(seed: String): String {
+    private fun stableLocalId(prefix: String, seed: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
-        return "local_" + digest.take(12).joinToString("") { "%02x".format(it) }
+        return prefix + digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        const val PREFIX_IMPORTED = "local_imp_"
+        const val PREFIX_SAF = "local_saf_"
+        const val PREFIX_MEDIASTORE = "local_ms_"
+
+        /**
+         * Deduplicates overlapping files discovered across Imported, SAF, and MediaStore
+         * by preserving the first (highest-priority) entry matching filename + rounded duration.
+         */
+        fun deduplicateTracks(tracks: List<TrackEntity>): List<TrackEntity> {
+            val seenIds = HashSet<String>()
+            val seenFingerprints = HashSet<String>()
+            val result = ArrayList<TrackEntity>(tracks.size)
+            for (t in tracks) {
+                if (!seenIds.add(t.id)) continue
+                val fileName = t.relPath.replace('\\', '/').substringAfterLast('/').lowercase()
+                val durationSec = (t.durationMs / 1000L).coerceAtLeast(0L)
+                val fingerprint = "$fileName|$durationSec|${t.format.lowercase()}"
+                if (fileName.isNotEmpty() && !seenFingerprints.add(fingerprint)) {
+                    continue
+                }
+                result += t
+            }
+            return result
+        }
     }
 }

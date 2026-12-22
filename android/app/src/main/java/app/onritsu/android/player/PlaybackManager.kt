@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import app.onritsu.android.data.AudioMath
 import app.onritsu.android.data.MusicRepository
+import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.api.LyricsResponseDto
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.rpc.DiscordPresence
@@ -38,7 +39,6 @@ data class PlaybackUiState(
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val speed: Float = 1.0f,
     val evenVolume: Boolean = true,
-    val crossfadeSecs: Int = 0,
     val eqEnabled: Boolean = false,
     val eqBands: List<EqBandInfo> = emptyList(),
     val sleepRemainingSec: Int = 0,
@@ -62,7 +62,6 @@ class PlaybackManager(
         PlaybackUiState(
             speed = repository.prefs.playbackSpeed,
             evenVolume = repository.prefs.evenVolume,
-            crossfadeSecs = repository.prefs.crossfadeSecs,
             eqEnabled = repository.prefs.eqEnabled,
         ),
     )
@@ -77,6 +76,20 @@ class PlaybackManager(
     private var listenedMs: Long = 0L
     private var lastTickMs: Long = 0L
 
+    private fun publishPresenceAndNowPlaying() {
+        val cur = _state.value
+        val track = cur.currentTrack
+        if (cur.isPlaying && track != null && repository.prefs.discordRpcEnabled) {
+            DiscordPresence.show(context, repository.prefs.discordAppId, track, cur.positionMs, cur.speed)
+        } else {
+            DiscordPresence.clear(context)
+        }
+        scope.launch {
+            repository.reportNowPlaying(track, cur.positionMs, cur.speed, cur.isPlaying)
+            OnritsuWidgetUpdater.refresh(context)
+        }
+    }
+
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
@@ -86,17 +99,7 @@ class PlaybackManager(
             } else {
                 lastTickMs = 0L
             }
-            val cur = _state.value
-            val track = cur.currentTrack
-            if (isPlaying && track != null && repository.prefs.discordRpcEnabled) {
-                DiscordPresence.show(context, repository.prefs.discordAppId, track, cur.positionMs, cur.speed)
-            } else {
-                DiscordPresence.clear(context)
-            }
-            scope.launch {
-                repository.reportNowPlaying(track, cur.positionMs, cur.speed, isPlaying)
-                OnritsuWidgetUpdater.refresh(context)
-            }
+            publishPresenceAndNowPlaying()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -124,6 +127,7 @@ class PlaybackManager(
             playStartedAtSec = System.currentTimeMillis() / 1000L
             listenedMs = 0L
             onTrackChanged(_state.value.currentTrack)
+            publishPresenceAndNowPlaying()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -134,6 +138,7 @@ class PlaybackManager(
                 _state.update { it.copy(durationMs = dur) }
             } else if (playbackState == Player.STATE_ENDED) {
                 _state.value.currentTrack?.let { flushPlayEvent(it, completed = true, skipped = false) }
+                publishPresenceAndNowPlaying()
             }
         }
     }
@@ -176,6 +181,20 @@ class PlaybackManager(
         }
     }
 
+    private fun buildMediaItem(track: TrackEntity): MediaItem? {
+        val uri = repository.resolveAudioSourceUri(track) ?: return null
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+        repository.resolveArtworkUri(track)?.let { metaBuilder.setArtworkUri(it) }
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(uri)
+            .setMediaMetadata(metaBuilder.build())
+            .build()
+    }
+
     fun playList(tracks: List<TrackEntity>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
@@ -197,24 +216,14 @@ class PlaybackManager(
         autoplay: Boolean,
     ) {
         val validPairs = tracks.mapNotNull { track ->
-            val uri = repository.resolveAudioSourceUri(track) ?: return@mapNotNull null
-            val meta = MediaMetadata.Builder()
-                .setTitle(track.title)
-                .setArtist(track.artist)
-                .setAlbumTitle(track.album)
-                .build()
-            val item = MediaItem.Builder()
-                .setMediaId(track.id)
-                .setUri(uri)
-                .setMediaMetadata(meta)
-                .build()
+            val item = buildMediaItem(track) ?: return@mapNotNull null
             track to item
         }
         if (validPairs.isEmpty()) return
 
         val filteredTracks = validPairs.map { it.first }
         val items = validPairs.map { it.second }
-        val targetIdx = startIndex.coerceIn(0, filteredTracks.lastIndex)
+        val targetIdx = TrackGrouping.mapStartIndexAfterFilter(tracks, filteredTracks, startIndex)
 
         _state.update {
             it.copy(
@@ -232,26 +241,27 @@ class PlaybackManager(
         player.prepare()
         if (autoplay) player.play()
         onTrackChanged(filteredTracks[targetIdx])
+        publishPresenceAndNowPlaying()
     }
 
     fun enqueue(track: TrackEntity) {
         val player = exoPlayer
-        if (player == null || _state.value.queue.isEmpty()) {
+        if (player == null) {
+            val pending = pendingQueue
+            if (pending != null) {
+                val updated = pending.first + track
+                pendingQueue = updated to pending.second
+                _state.update { it.copy(queue = updated) }
+            } else {
+                playList(listOf(track), 0)
+            }
+            return
+        }
+        if (_state.value.queue.isEmpty()) {
             playList(listOf(track), 0)
             return
         }
-        val uri = repository.resolveAudioSourceUri(track) ?: return
-        val item = MediaItem.Builder()
-            .setMediaId(track.id)
-            .setUri(uri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .setAlbumTitle(track.album)
-                    .build(),
-            )
-            .build()
+        val item = buildMediaItem(track) ?: return
         player.addMediaItem(item)
         _state.update { it.copy(queue = it.queue + track) }
     }
@@ -274,7 +284,14 @@ class PlaybackManager(
     }
 
     fun togglePlayPause() {
-        val player = exoPlayer ?: return
+        val player = exoPlayer
+        if (player == null) {
+            val q = _state.value.queue
+            if (q.isNotEmpty()) {
+                playList(q, _state.value.currentIndex.coerceAtLeast(0))
+            }
+            return
+        }
         if (player.isPlaying) player.pause() else player.play()
     }
 
@@ -287,6 +304,8 @@ class PlaybackManager(
         val player = exoPlayer ?: return
         if (player.currentPosition > 3_000L) {
             player.seekTo(0L)
+            _state.update { it.copy(positionMs = 0L) }
+            publishPresenceAndNowPlaying()
         } else if (player.hasPreviousMediaItem()) {
             player.seekToPreviousMediaItem()
         }
@@ -298,6 +317,7 @@ class PlaybackManager(
         val clamped = if (duration > 0L) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
         player.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
+        publishPresenceAndNowPlaying()
     }
 
     fun toggleShuffle() {
@@ -325,6 +345,7 @@ class PlaybackManager(
         repository.prefs.playbackSpeed = snapped
         exoPlayer?.playbackParameters = PlaybackParameters(snapped)
         _state.update { it.copy(speed = snapped) }
+        publishPresenceAndNowPlaying()
     }
 
     fun setEvenVolume(enabled: Boolean) {
@@ -332,12 +353,6 @@ class PlaybackManager(
         _state.update { it.copy(evenVolume = enabled) }
         val scale = effects.applyEvenVolume(enabled, _state.value.currentTrack?.replayGainDb)
         exoPlayer?.volume = scale
-    }
-
-    fun setCrossfade(secs: Int) {
-        val clamped = secs.coerceIn(0, 12)
-        repository.prefs.crossfadeSecs = clamped
-        _state.update { it.copy(crossfadeSecs = clamped) }
     }
 
     fun setEqEnabled(enabled: Boolean) {
@@ -382,6 +397,31 @@ class PlaybackManager(
             exoPlayer?.pause()
             _state.update { it.copy(sleepRemainingSec = 0) }
         }
+    }
+
+    fun onDiscordRpcSettingsChanged() {
+        publishPresenceAndNowPlaying()
+    }
+
+    fun clearRemotePlayback() {
+        val cur = _state.value
+        val hasRemote = cur.queue.any { it.source == "remote" }
+        if (!hasRemote) return
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        DiscordPresence.clear(context)
+        _state.update {
+            it.copy(
+                queue = emptyList(),
+                currentIndex = -1,
+                isPlaying = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                waveformPeaks = null,
+                lyrics = null,
+            )
+        }
+        scope.launch { OnritsuWidgetUpdater.refresh(context) }
     }
 
     fun reloadLyrics() {

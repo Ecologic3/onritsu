@@ -2,6 +2,14 @@ package app.onritsu.android.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class Prefs(context: Context) {
     private val sp: SharedPreferences =
@@ -12,8 +20,43 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putString("server_url", value.trim().trimEnd('/')).apply()
 
     var bearerToken: String?
-        get() = sp.getString("bearer_token", null)
-        set(value) = sp.edit().putString("bearer_token", value).apply()
+        get() {
+            val enc = sp.getString("bearer_token_enc", null)
+            if (!enc.isNullOrBlank()) {
+                return decryptToken(enc)
+            }
+            // Migrate any legacy plaintext token into Android Keystore encryption.
+            val legacy = sp.getString("bearer_token", null)
+            if (!legacy.isNullOrBlank()) {
+                val encrypted = encryptToken(legacy)
+                if (encrypted != null) {
+                    sp.edit()
+                        .putString("bearer_token_enc", encrypted)
+                        .remove("bearer_token")
+                        .apply()
+                }
+                return legacy
+            }
+            return null
+        }
+        set(value) {
+            if (value.isNullOrBlank()) {
+                sp.edit().remove("bearer_token_enc").remove("bearer_token").apply()
+                return
+            }
+            val encrypted = encryptToken(value)
+            if (encrypted != null) {
+                sp.edit()
+                    .putString("bearer_token_enc", encrypted)
+                    .remove("bearer_token")
+                    .apply()
+            } else {
+                sp.edit()
+                    .putString("bearer_token", value)
+                    .remove("bearer_token_enc")
+                    .apply()
+            }
+        }
 
     var username: String?
         get() = sp.getString("username", null)
@@ -32,12 +75,8 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("even_volume", value).apply()
 
     var playbackSpeed: Float
-        get() = sp.getFloat("playback_speed", 1.0f)
-        set(value) = sp.edit().putFloat("playback_speed", value).apply()
-
-    var crossfadeSecs: Int
-        get() = sp.getInt("crossfade_secs", 0)
-        set(value) = sp.edit().putInt("crossfade_secs", value.coerceIn(0, 12)).apply()
+        get() = sp.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
+        set(value) = sp.edit().putFloat("playback_speed", value.coerceIn(0.5f, 2.0f)).apply()
 
     var eqEnabled: Boolean
         get() = sp.getBoolean("eq_enabled", false)
@@ -68,8 +107,55 @@ class Prefs(context: Context) {
     fun clearServerSession() {
         sp.edit()
             .remove("bearer_token")
+            .remove("bearer_token_enc")
             .remove("username")
             .remove("user_role")
             .apply()
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun encryptToken(plain: String): String? = runCatching {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val packed = ByteArray(1 + iv.size + ct.size)
+        packed[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, packed, 1, iv.size)
+        System.arraycopy(ct, 0, packed, 1 + iv.size, ct.size)
+        Base64.encodeToString(packed, Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun decryptToken(encoded: String): String? = runCatching {
+        val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        if (packed.size < 2) return null
+        val ivLen = packed[0].toInt() and 0xFF
+        if (packed.size <= 1 + ivLen) return null
+        val iv = packed.copyOfRange(1, 1 + ivLen)
+        val ct = packed.copyOfRange(1 + ivLen, packed.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(ct), Charsets.UTF_8)
+    }.getOrNull()
+
+    companion object {
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEY_ALIAS = "onritsu_bearer_token_key"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 }

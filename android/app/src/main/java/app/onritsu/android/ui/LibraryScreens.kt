@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,7 +43,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import app.onritsu.android.data.AlbumKey
 import app.onritsu.android.data.MusicRepository
+import app.onritsu.android.data.TrackGrouping
+import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
@@ -163,7 +167,7 @@ fun LibraryBrowseScreen(
     var mode by remember { mutableStateOf(BrowseMode.SONGS) }
     var query by remember { mutableStateOf("") }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
-    var selectedAlbum by remember { mutableStateOf<String?>(null) }
+    var selectedAlbum by remember { mutableStateOf<AlbumKey?>(null) }
     var folderPath by remember { mutableStateOf("") }
 
     val baseList = if (mode == BrowseMode.OFFLINE) offlineTracks else allTracks
@@ -286,8 +290,15 @@ fun LibraryBrowseScreen(
 
             BrowseMode.ALBUMS -> {
                 if (selectedAlbum != null) {
-                    val albumTracks = filtered.filter { (it.album ?: "Singles") == selectedAlbum }
+                    val chosen = selectedAlbum!!
+                    val albumTracks = filtered.filter { TrackGrouping.albumKeyFor(it) == chosen }
                     TextButton(onClick = { selectedAlbum = null }) { Text("← All Albums") }
+                    Text(
+                        "${chosen.name} · ${chosen.artist}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         itemsIndexed(albumTracks, key = { _, t -> t.id }) { idx, track ->
                             TrackRow(
@@ -304,23 +315,23 @@ fun LibraryBrowseScreen(
                         item { Spacer(Modifier.height(84.dp)) }
                     }
                 } else {
-                    val grouped = filtered.groupBy { it.album?.ifBlank { null } ?: "Singles" }.entries.sortedBy { it.key.lowercase() }
+                    val grouped = remember(filtered) { TrackGrouping.groupAlbums(filtered) }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(grouped, key = { it.key }) { (album, list) ->
+                        items(grouped, key = { "${it.key.artist}|${it.key.name}|${it.key.isSingles}" }) { group ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surface)
-                                    .clickable { selectedAlbum = album }
+                                    .clickable { selectedAlbum = group.key }
                                     .padding(14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(album, fontWeight = FontWeight.Medium)
-                                    Text(list.first().artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(group.key.name, fontWeight = FontWeight.Medium)
+                                    Text(group.key.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text("${list.size} tracks", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                Text("${group.tracks.size} tracks", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         item { Spacer(Modifier.height(84.dp)) }
@@ -399,11 +410,22 @@ fun PlaylistsScreen(
     playback: PlaybackManager,
     onSelectPlaylistPicker: (TrackEntity) -> Unit,
     onEditTags: (TrackEntity) -> Unit,
+    onStatus: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var newName by remember { mutableStateOf("") }
     var activeSmart by remember { mutableStateOf<String?>(null) }
-    var activeCustom by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var activeCustomId by remember { mutableStateOf<String?>(null) }
+    var renamingPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deletingPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var showM3u8Import by remember { mutableStateOf(false) }
+    var m3u8Name by remember { mutableStateOf("") }
+    var m3u8Content by remember { mutableStateOf("") }
+
+    val activeCustom = remember(playlists, activeCustomId) {
+        playlists.firstOrNull { it.id == activeCustomId }
+    }
 
     val customTracks by (activeCustom?.let { repository.observePlaylistTracks(it.id) }
         ?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) })
@@ -427,15 +449,24 @@ fun PlaylistsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { activeSmart = null; activeCustom = null }) { Text("← Playlists") }
-                if (list.isNotEmpty()) {
-                    Button(onClick = { playback.playList(list, 0) }) { Text("Play All") }
+                TextButton(onClick = { activeSmart = null; activeCustomId = null }) { Text("← Playlists") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (activeCustom != null) {
+                        OutlinedButton(onClick = {
+                            renameDraft = activeCustom.name
+                            renamingPlaylist = activeCustom
+                        }) { Text("Rename") }
+                    }
+                    if (list.isNotEmpty()) {
+                        Button(onClick = { playback.playList(list, 0) }) { Text("Play All") }
+                    }
                 }
             }
             Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(list, key = { _, t -> t.id }) { idx, track ->
+                    val pl = activeCustom
                     TrackRow(
                         track = track,
                         coverModel = repository.resolveCoverModel(track),
@@ -444,6 +475,32 @@ fun PlaylistsScreen(
                         onToggleFavorite = { scope.launch { repository.toggleFavorite(track) } },
                         onAddToQueue = { playback.enqueue(track) },
                         onAddToPlaylist = { onSelectPlaylistPicker(track) },
+                        onMoveUp = if (pl != null && idx > 0) {
+                            {
+                                val reordered = list.toMutableList().apply {
+                                    val item = removeAt(idx)
+                                    add(idx - 1, item)
+                                }
+                                scope.launch { repository.reorderPlaylistTracks(pl, reordered) }
+                            }
+                        } else null,
+                        onMoveDown = if (pl != null && idx < list.lastIndex) {
+                            {
+                                val reordered = list.toMutableList().apply {
+                                    val item = removeAt(idx)
+                                    add(idx + 1, item)
+                                }
+                                scope.launch { repository.reorderPlaylistTracks(pl, reordered) }
+                            }
+                        } else null,
+                        onRemoveFromPlaylist = if (pl != null) {
+                            {
+                                scope.launch {
+                                    repository.removeTrackFromPlaylist(pl, track)
+                                    onStatus("Removed from ${pl.name}")
+                                }
+                            }
+                        } else null,
                         onEditTags = { onEditTags(track) },
                     )
                 }
@@ -451,7 +508,14 @@ fun PlaylistsScreen(
             }
         } else {
             Spacer(Modifier.height(8.dp))
-            Text("Smart Playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Smart Playlists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = { showM3u8Import = true }) { Text("Import .m3u8") }
+            }
             Spacer(Modifier.height(8.dp))
             val smart = listOf(
                 Triple("favorites", "Favorites", favorites.size),
@@ -503,13 +567,17 @@ fun PlaylistsScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.surface)
-                            .clickable { activeCustom = pl }
+                            .clickable { activeCustomId = pl.id }
                             .padding(14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(pl.name, fontWeight = FontWeight.Medium)
-                        TextButton(onClick = { scope.launch { repository.deletePlaylist(pl) } }) {
+                        Text(pl.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            renameDraft = pl.name
+                            renamingPlaylist = pl
+                        }) { Text("Rename") }
+                        TextButton(onClick = { deletingPlaylist = pl }) {
                             Text("Delete", color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -517,6 +585,110 @@ fun PlaylistsScreen(
                 item { Spacer(Modifier.height(84.dp)) }
             }
         }
+    }
+
+    renamingPlaylist?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { renamingPlaylist = null },
+            title = { Text("Rename Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val draft = renameDraft.trim()
+                        if (draft.isNotEmpty()) {
+                            renamingPlaylist = null
+                            scope.launch {
+                                repository.renamePlaylist(pl, draft)
+                                    .onSuccess { onStatus("Renamed playlist to $draft") }
+                                    .onFailure { onStatus("Rename failed: ${it.message}") }
+                            }
+                        }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingPlaylist = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    deletingPlaylist?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { deletingPlaylist = null },
+            title = { Text("Delete Playlist") },
+            text = { Text("Delete \"${pl.name}\"? Audio files are not affected.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingPlaylist = null
+                        if (activeCustomId == pl.id) activeCustomId = null
+                        scope.launch {
+                            repository.deletePlaylist(pl)
+                            onStatus("Deleted ${pl.name}")
+                        }
+                    },
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingPlaylist = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showM3u8Import) {
+        AlertDialog(
+            onDismissRequest = { showM3u8Import = false },
+            title = { Text("Import .m3u8 Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = m3u8Name,
+                        onValueChange = { m3u8Name = it },
+                        label = { Text("Playlist name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = m3u8Content,
+                        onValueChange = { m3u8Content = it },
+                        label = { Text("Paste .m3u8 content") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val n = m3u8Name.trim()
+                        val c = m3u8Content
+                        if (n.isNotEmpty() && c.isNotBlank()) {
+                            showM3u8Import = false
+                            m3u8Name = ""
+                            m3u8Content = ""
+                            scope.launch {
+                                repository.importM3u8(n, c)
+                                    .onSuccess { onStatus("Imported \"${it.name}\": ${it.matched} matched, ${it.unmatched} unmatched") }
+                                    .onFailure { onStatus("Import failed: ${it.message}") }
+                            }
+                        }
+                    },
+                ) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showM3u8Import = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -600,7 +772,8 @@ fun StatsScreen(repository: MusicRepository) {
 @Composable
 fun SettingsScreen(
     repository: MusicRepository,
-    onRequestAudioPermission: () -> Unit,
+    playback: PlaybackManager,
+    onRequestAudioPermissionAndScan: () -> Unit,
     onPickLocalFolder: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
@@ -608,10 +781,26 @@ fun SettingsScreen(
     var serverUrl by remember { mutableStateOf(repository.prefs.serverUrl) }
     var username by remember { mutableStateOf(repository.prefs.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
+    var inviteCode by remember { mutableStateOf("") }
+    var registerMode by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(repository.isServerConnected()) }
+    var serverLibraries by remember { mutableStateOf<List<LibraryRecordDto>>(emptyList()) }
     var quality by remember { mutableStateOf(repository.prefs.streamQuality) }
     var discordEnabled by remember { mutableStateOf(repository.prefs.discordRpcEnabled) }
     var discordAppId by remember { mutableStateOf(repository.prefs.discordAppId) }
+
+    val isAdmin = repository.prefs.userRole in setOf("owner", "admin")
+    val isCleartextNonLocal = serverUrl.trim().lowercase().let { u ->
+        u.startsWith("http://") && !u.startsWith("http://127.0.0.1") && !u.startsWith("http://localhost")
+    }
+
+    LaunchedEffect(connected) {
+        if (connected) {
+            repository.fetchServerLibraries().onSuccess { serverLibraries = it }
+        } else {
+            serverLibraries = emptyList()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -631,13 +820,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        onRequestAudioPermission()
-                        scope.launch {
-                            val n = repository.scanLocalLibrary()
-                            onStatus("Scanned $n local tracks")
-                        }
-                    }) { Text("Scan Device") }
+                    Button(onClick = onRequestAudioPermissionAndScan) { Text("Scan Device") }
                     OutlinedButton(onClick = onPickLocalFolder) { Text("Add Folder") }
                 }
             }
@@ -648,7 +831,7 @@ fun SettingsScreen(
                 Text("Onritsu Server Sync (Optional)", fontWeight = FontWeight.SemiBold)
                 if (connected) {
                     Text(
-                        "Connected to ${repository.prefs.serverUrl} as ${repository.prefs.username}",
+                        "Connected to ${repository.prefs.serverUrl} as ${repository.prefs.username} (${repository.prefs.userRole ?: "member"})",
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -656,19 +839,64 @@ fun SettingsScreen(
                         Button(onClick = {
                             scope.launch {
                                 repository.syncFromServer()
-                                    .onSuccess { onStatus("Synced $it remote tracks") }
+                                    .onSuccess {
+                                        repository.fetchServerLibraries().onSuccess { libs -> serverLibraries = libs }
+                                        onStatus("Synced $it remote tracks")
+                                    }
                                     .onFailure { onStatus("Sync failed: ${it.message}") }
                             }
                         }) { Text("Sync Now") }
                         OutlinedButton(onClick = {
                             scope.launch {
+                                playback.clearRemotePlayback()
                                 repository.disconnectServer()
                                 connected = false
+                                serverLibraries = emptyList()
                                 onStatus("Disconnected from server")
                             }
                         }) { Text("Disconnect") }
                     }
+                    if (serverLibraries.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Server Libraries", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        serverLibraries.forEach { lib ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(lib.name, fontWeight = FontWeight.Medium)
+                                    Text("${lib.trackCount} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (isAdmin) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            repository.scanServerLibrary(lib.id)
+                                                .onSuccess { rep ->
+                                                    repository.fetchServerLibraries().onSuccess { serverLibraries = it }
+                                                    onStatus("Scanned ${lib.name}: +${rep.added} ~${rep.updated} -${rep.removed}")
+                                                }
+                                                .onFailure { onStatus("Scan failed: ${it.message}") }
+                                        }
+                                    }) { Text("Rescan") }
+                                }
+                            }
+                        }
+                    }
                 } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !registerMode,
+                            onClick = { registerMode = false },
+                            label = { Text("Sign In") },
+                        )
+                        FilterChip(
+                            selected = registerMode,
+                            onClick = { registerMode = true },
+                            label = { Text("Invite Register") },
+                        )
+                    }
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
@@ -676,6 +904,22 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (isCleartextNonLocal) {
+                        Text(
+                            "Using plain HTTP. Prefer HTTPS or Tailscale for remote servers.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (registerMode) {
+                        OutlinedTextField(
+                            value = inviteCode,
+                            onValueChange = { inviteCode = it },
+                            label = { Text("Invite Code") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
@@ -693,15 +937,21 @@ fun SettingsScreen(
                     )
                     Button(onClick = {
                         scope.launch {
-                            repository.loginServer(serverUrl, username, password)
+                            val result = if (registerMode) {
+                                repository.registerServer(serverUrl, inviteCode, username, password)
+                            } else {
+                                repository.loginServer(serverUrl, username, password)
+                            }
+                            result
                                 .onSuccess {
                                     password = ""
+                                    inviteCode = ""
                                     connected = true
                                     onStatus("Signed in as $it")
                                 }
-                                .onFailure { onStatus("Sign in failed: ${it.message}") }
+                                .onFailure { onStatus("Auth failed: ${it.message}") }
                         }
-                    }) { Text("Connect & Sync") }
+                    }) { Text(if (registerMode) "Register & Sync" else "Connect & Sync") }
                 }
             }
         }
@@ -733,6 +983,7 @@ fun SettingsScreen(
                         onCheckedChange = {
                             discordEnabled = it
                             repository.prefs.discordRpcEnabled = it
+                            playback.onDiscordRpcSettingsChanged()
                         },
                     )
                 }
@@ -741,6 +992,7 @@ fun SettingsScreen(
                     onValueChange = {
                         discordAppId = it.filter(Char::isDigit)
                         repository.prefs.discordAppId = discordAppId
+                        playback.onDiscordRpcSettingsChanged()
                     },
                     label = { Text("Discord Application ID") },
                     singleLine = true,

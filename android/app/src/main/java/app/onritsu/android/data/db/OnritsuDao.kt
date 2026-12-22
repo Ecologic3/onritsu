@@ -44,8 +44,14 @@ interface OnritsuDao {
     @Query("DELETE FROM tracks WHERE source = 'remote'")
     suspend fun deleteAllRemoteTracks()
 
-    @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :trackId")
-    suspend fun setFavorite(trackId: String, favorite: Boolean)
+    @Query("UPDATE tracks SET isFavorite = :favorite, pendingFavoriteSync = :pendingSync WHERE id = :trackId")
+    suspend fun setFavorite(trackId: String, favorite: Boolean, pendingSync: Boolean = false)
+
+    @Query("SELECT * FROM tracks WHERE pendingFavoriteSync = 1 AND remoteId IS NOT NULL")
+    suspend fun getPendingFavoriteTracks(): List<TrackEntity>
+
+    @Query("UPDATE tracks SET pendingFavoriteSync = 0 WHERE id = :trackId")
+    suspend fun clearPendingFavoriteSync(trackId: String)
 
     @Query("UPDATE tracks SET offlinePath = :path WHERE id = :trackId")
     suspend fun setOfflinePath(trackId: String, path: String?)
@@ -65,6 +71,12 @@ interface OnritsuDao {
 
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: String)
+
+    @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun renamePlaylist(id: String, name: String, updatedAt: Long)
+
+    @Query("UPDATE playlists SET sortOrder = :sortOrder WHERE id = :id")
+    suspend fun updatePlaylistSortOrder(id: String, sortOrder: Int)
 
     @Query("DELETE FROM playlists WHERE source = 'remote'")
     suspend fun deleteAllRemotePlaylists()

@@ -6,36 +6,43 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.add
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+class ApiHttpException(val statusCode: Int, message: String) : IOException(message)
 
 class OnritsuApiClient(
     private val serverUrlProvider: () -> String,
     private val tokenProvider: () -> String?,
+    private val onUnauthorized: (() -> Unit)? = null,
 ) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        encodeDefaults = true
-    }
-
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val orig = chain.request()
+            val noAuth = orig.header(NO_AUTH_HEADER) != null
+            val builder = orig.newBuilder().removeHeader(NO_AUTH_HEADER)
+            val configuredBase = baseUrl().toHttpUrlOrNull()
+            val sameOrigin = configuredBase != null &&
+                orig.url.scheme == configuredBase.scheme &&
+                orig.url.host.equals(configuredBase.host, ignoreCase = true) &&
+                orig.url.port == configuredBase.port
+
             val token = tokenProvider()?.takeIf { it.isNotBlank() }
-            val req = if (token != null && orig.header("Authorization") == null) {
-                orig.newBuilder().header("Authorization", "Bearer $token").build()
-            } else {
-                orig
+            if (!noAuth && sameOrigin && token != null && orig.header("Authorization") == null) {
+                builder.header("Authorization", "Bearer $token")
             }
-            chain.proceed(req)
+            chain.proceed(builder.build())
         }
         .build()
 
@@ -55,29 +62,41 @@ class OnritsuApiClient(
     fun coverUrl(remoteTrackId: String, size: Int = 512): String =
         "${baseUrl()}/api/v1/tracks/$remoteTrackId/cover?size=$size"
 
-    private suspend inline fun <reified T> executeJson(request: Request): T = withContext(Dispatchers.IO) {
-        httpClient.newCall(request).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) {
-                throw IOException("HTTP ${res.code}: ${body.take(240)}")
-            }
-            json.decodeFromString<T>(body)
-        }
-    }
-
-    private suspend fun executeUnit(request: Request) = withContext(Dispatchers.IO) {
-        httpClient.newCall(request).execute().use { res ->
-            if (!res.isSuccessful) {
+    private suspend inline fun <reified T> executeJson(request: Request, isAuthFlow: Boolean = false): T =
+        withContext(Dispatchers.IO) {
+            httpClient.newCall(request).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                throw IOException("HTTP ${res.code}: ${body.take(240)}")
+                if (!res.isSuccessful) {
+                    if (res.code == 401 && !isAuthFlow) {
+                        onUnauthorized?.invoke()
+                    }
+                    throw ApiHttpException(res.code, parseApiError(res.code, body))
+                }
+                json.decodeFromString<T>(body)
             }
         }
-    }
+
+    private suspend fun executeUnit(request: Request, isAuthFlow: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            httpClient.newCall(request).execute().use { res ->
+                if (!res.isSuccessful) {
+                    val body = res.body?.string().orEmpty()
+                    if (res.code == 401 && !isAuthFlow) {
+                        onUnauthorized?.invoke()
+                    }
+                    throw ApiHttpException(res.code, parseApiError(res.code, body))
+                }
+            }
+        }
 
     suspend fun health(serverUrl: String): HealthDto {
         val clean = serverUrl.trim().trimEnd('/')
-        val req = Request.Builder().url("$clean/api/v1/health").get().build()
-        return executeJson(req)
+        val req = Request.Builder()
+            .url("$clean/api/v1/health")
+            .header(NO_AUTH_HEADER, "1")
+            .get()
+            .build()
+        return executeJson(req, isAuthFlow = true)
     }
 
     suspend fun login(serverUrl: String, username: String, password: String): LoginResponseDto {
@@ -89,9 +108,39 @@ class OnritsuApiClient(
         }.toString()
         val req = Request.Builder()
             .url("$clean/api/v1/auth/login")
+            .header(NO_AUTH_HEADER, "1")
             .post(payload.toRequestBody(jsonMedia))
             .build()
-        return executeJson(req)
+        return executeJson(req, isAuthFlow = true)
+    }
+
+    suspend fun register(
+        serverUrl: String,
+        inviteCode: String,
+        username: String,
+        password: String,
+    ): LoginResponseDto {
+        val clean = serverUrl.trim().trimEnd('/')
+        val payload = buildJsonObject {
+            put("invite_code", inviteCode.trim())
+            put("username", username.trim())
+            put("password", password)
+            put("mode", "bearer")
+        }.toString()
+        val req = Request.Builder()
+            .url("$clean/api/v1/auth/register")
+            .header(NO_AUTH_HEADER, "1")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        return executeJson(req, isAuthFlow = true)
+    }
+
+    suspend fun logout() {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/auth/logout")
+            .post("".toRequestBody(null))
+            .build()
+        executeUnit(req, isAuthFlow = true)
     }
 
     suspend fun me(): MeResponseDto {
@@ -99,8 +148,24 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
-    suspend fun tracks(): TracksResponseDto {
-        val req = Request.Builder().url("${baseUrl()}/api/v1/tracks").get().build()
+    suspend fun libraries(): LibrariesResponseDto {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/libraries").get().build()
+        return executeJson(req)
+    }
+
+    suspend fun scanLibrary(libraryId: String): ScanReportDto {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/libraries/$libraryId/scan")
+            .post("".toRequestBody(null))
+            .build()
+        return executeJson(req)
+    }
+
+    suspend fun tracks(limit: Int = 1000, offset: Int = 0): TracksResponseDto {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/tracks?limit=$limit&offset=$offset")
+            .get()
+            .build()
         return executeJson(req)
     }
 
@@ -132,10 +197,58 @@ class OnritsuApiClient(
         return executeJson<CreatePlaylistResponseDto>(req).playlist
     }
 
+    suspend fun renamePlaylist(playlistId: String, name: String) {
+        val payload = buildJsonObject { put("name", name) }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/playlists/$playlistId")
+            .patch(payload.toRequestBody(jsonMedia))
+            .build()
+        executeUnit(req)
+    }
+
+    suspend fun reorderPlaylists(ids: List<String>) {
+        val payload = buildJsonObject {
+            putJsonArray("ids") { ids.forEach { add(it) } }
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/playlists/order")
+            .put(payload.toRequestBody(jsonMedia))
+            .build()
+        executeUnit(req)
+    }
+
+    suspend fun importM3u8(name: String, content: String): ImportM3u8ResponseDto {
+        val payload = buildJsonObject {
+            put("name", name)
+            put("content", content)
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/playlists/import-m3u8")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        return executeJson(req)
+    }
+
     suspend fun appendPlaylistTracks(playlistId: String, trackIds: List<String>) {
         val req = Request.Builder()
             .url("${baseUrl()}/api/v1/playlists/$playlistId/tracks")
             .post(json.encodeToString(PlaylistTrackIdsBodyDto(trackIds)).toRequestBody(jsonMedia))
+            .build()
+        executeUnit(req)
+    }
+
+    suspend fun replacePlaylistTracks(playlistId: String, trackIds: List<String>) {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/playlists/$playlistId/tracks")
+            .put(json.encodeToString(PlaylistTrackIdsBodyDto(trackIds)).toRequestBody(jsonMedia))
+            .build()
+        executeUnit(req)
+    }
+
+    suspend fun removePlaylistTracks(playlistId: String, trackIds: List<String>) {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/playlists/$playlistId/tracks")
+            .delete(json.encodeToString(PlaylistTrackIdsBodyDto(trackIds)).toRequestBody(jsonMedia))
             .build()
         executeUnit(req)
     }
@@ -193,16 +306,48 @@ class OnritsuApiClient(
 
     suspend fun downloadFile(url: String, destFile: File) = withContext(Dispatchers.IO) {
         destFile.parentFile?.mkdirs()
-        val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
-        val req = Request.Builder().url(url).get().build()
-        httpClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) throw IOException("Download HTTP ${res.code}")
-            val body = res.body ?: throw IOException("Empty download body")
-            tmp.outputStream().use { out -> body.byteStream().copyTo(out) }
-        }
-        if (!tmp.renameTo(destFile)) {
-            tmp.copyTo(destFile, overwrite = true)
+        val tmp = File(destFile.parentFile, "${destFile.name}.${UUID.randomUUID()}.tmp")
+        try {
+            val req = Request.Builder().url(url).get().build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    val body = res.body?.string().orEmpty()
+                    if (res.code == 401) onUnauthorized?.invoke()
+                    throw ApiHttpException(res.code, parseApiError(res.code, body))
+                }
+                val body = res.body ?: throw IOException("Empty download body")
+                tmp.outputStream().use { out -> body.byteStream().copyTo(out) }
+            }
+            if (!tmp.renameTo(destFile)) {
+                tmp.copyTo(destFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Throwable) {
             tmp.delete()
+            throw e
+        }
+    }
+
+    companion object {
+        private const val NO_AUTH_HEADER = "X-Onritsu-No-Auth"
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            encodeDefaults = true
+        }
+
+        fun parseApiError(code: Int, body: String): String {
+            val parsed = runCatching {
+                json.decodeFromString<ApiErrorBodyDto>(body).error?.trim()
+            }.getOrNull()
+            return if (!parsed.isNullOrBlank()) {
+                parsed
+            } else if (body.isNotBlank()) {
+                "HTTP $code: ${body.trim().take(160)}"
+            } else {
+                "HTTP $code"
+            }
         }
     }
 }
