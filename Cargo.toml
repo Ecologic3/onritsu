@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/core",
+    "crates/core-ffi",
     "crates/server",
 ]
 resolver = "2"
@@ -18,6 +19,7 @@ axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jni = "0.21"
 lofty = "0.22"
 mime_guess = "2"
 notify = "8"

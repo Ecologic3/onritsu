@@ -1,0 +1,16 @@
+[package]
+name = "onritsu-core-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni.workspace = true
+onritsu-core = { path = "../core" }
+
+[dev-dependencies]
+tempfile = "3"
