@@ -65,6 +65,7 @@ import androidx.lifecycle.lifecycleScope
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.ui.AccentExtractor
 import app.onritsu.android.ui.HomeScreen
+import app.onritsu.android.ui.ImportScreen
 import app.onritsu.android.ui.LibraryBrowseScreen
 import app.onritsu.android.ui.NowPlayingSheet
 import app.onritsu.android.ui.OnritsuDefaultAccent
@@ -147,6 +148,7 @@ class MainActivity : ComponentActivity() {
             var darkTheme by remember { mutableStateOf(app.repository.prefs.themeMode != "light") }
             var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
             var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+            var showImportScreen by rememberSaveable { mutableStateOf(false) }
             var playlistPickerTrack by remember { mutableStateOf<TrackEntity?>(null) }
             var editingTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
@@ -160,8 +162,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            BackHandler(enabled = showNowPlaying) {
-                showNowPlaying = false
+            BackHandler(enabled = showNowPlaying || showImportScreen) {
+                if (showNowPlaying) showNowPlaying = false
+                else if (showImportScreen) showImportScreen = false
             }
 
             LaunchedEffect(playbackState.currentTrack?.id) {
@@ -184,6 +187,12 @@ class MainActivity : ComponentActivity() {
                         repository = app.repository,
                         playback = app.playbackManager,
                         onClose = { showNowPlaying = false },
+                    )
+                } else if (showImportScreen) {
+                    ImportScreen(
+                        repository = app.repository,
+                        onClose = { showImportScreen = false },
+                        onStatus = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                     )
                 } else {
                     Scaffold(
@@ -291,6 +300,7 @@ class MainActivity : ComponentActivity() {
                                     playback = app.playbackManager,
                                     onSelectPlaylistPicker = { playlistPickerTrack = it },
                                     onEditTags = { editingTrack = it },
+                                    onOpenImport = { showImportScreen = true },
                                     onStatus = showMsg,
                                 )
                                 MainTab.LIBRARY -> LibraryBrowseScreen(
@@ -327,6 +337,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRequestAudioPermissionAndScan = { requestAudioPermissionAndScan(showMsg) },
                                     onPickLocalFolder = { folderPickerLauncher.launch(null) },
+                                    onOpenImport = { showImportScreen = true },
                                     onStatus = showMsg,
                                 )
                             }

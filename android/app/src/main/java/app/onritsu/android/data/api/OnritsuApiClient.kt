@@ -10,11 +10,14 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.add
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -319,6 +322,88 @@ class OnritsuApiClient(
 
     suspend fun stats(range: String): StatsResponseDto {
         val req = Request.Builder().url("${baseUrl()}/api/v1/stats?range=$range").get().build()
+        return executeJson(req)
+    }
+
+    suspend fun importers(): ImportersResponseDto {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/importers").get().build()
+        return executeJson(req)
+    }
+
+    suspend fun createImporter(name: String, importerBaseUrl: String, sharedSecret: String?): ImporterSummaryDto {
+        val payload = buildJsonObject {
+            put("name", name.trim())
+            put("base_url", importerBaseUrl.trim())
+            if (!sharedSecret.isNullOrBlank()) put("shared_secret", sharedSecret.trim())
+            put("enabled", true)
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/importers")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        return executeJson<CreateImporterResponseDto>(req).importer
+    }
+
+    suspend fun deleteImporter(id: String) {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/importers/$id")
+            .delete()
+            .build()
+        executeUnit(req)
+    }
+
+    suspend fun importerSearch(importerId: String, query: String): ImporterSearchResponseDto {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/importers/$importerId/search?q=$encoded")
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    suspend fun importerTrigger(
+        importerId: String,
+        libraryId: String,
+        itemId: String? = null,
+        url: String? = null,
+    ): ImporterTriggerResponseDto {
+        val payload = buildJsonObject {
+            if (!itemId.isNullOrBlank()) put("id", itemId)
+            if (!url.isNullOrBlank()) put("url", url)
+            put("library_id", libraryId)
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/importers/$importerId/import")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        return executeJson(req)
+    }
+
+    suspend fun importerJobs(importerId: String): ImporterJobsResponseDto {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/importers/$importerId/jobs")
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    suspend fun uploadFilesToLibrary(
+        libraryId: String,
+        files: List<Pair<String, File>>,
+        subfolder: String = "",
+    ): UploadResponseDto {
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+        if (subfolder.isNotBlank()) {
+            multipart.addFormDataPart("subfolder", subfolder.trim())
+        }
+        val octet = "application/octet-stream".toMediaType()
+        for ((name, file) in files) {
+            multipart.addFormDataPart("file", name, file.asRequestBody(octet))
+        }
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/libraries/$libraryId/upload")
+            .post(multipart.build())
+            .build()
         return executeJson(req)
     }
 

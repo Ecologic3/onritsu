@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
+import app.onritsu.android.data.api.ImporterJobDto
+import app.onritsu.android.data.api.ImporterSearchItemDto
+import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.LyricsResponseDto
 import app.onritsu.android.data.api.NowPlayingBodyDto
@@ -16,6 +19,7 @@ import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.api.TopArtistStatDto
 import app.onritsu.android.data.api.TopTrackStatDto
 import app.onritsu.android.data.api.TrackPatchDto
+import app.onritsu.android.data.api.UploadResponseDto
 import app.onritsu.android.data.db.OnritsuDatabase
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.PlaylistEntity
@@ -250,6 +254,63 @@ class MusicRepository(private val context: Context) {
 
     suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = runCatching {
         api.changePassword(currentPassword, newPassword)
+    }
+
+    suspend fun fetchImporters(): Result<List<ImporterSummaryDto>> = runCatching {
+        if (!api.isConfigured()) return@runCatching emptyList()
+        api.importers().importers
+    }
+
+    suspend fun createImporter(name: String, baseUrl: String, sharedSecret: String?): Result<ImporterSummaryDto> =
+        runCatching { api.createImporter(name, baseUrl, sharedSecret) }
+
+    suspend fun deleteImporter(id: String): Result<Unit> =
+        runCatching { api.deleteImporter(id) }
+
+    suspend fun searchImporter(importerId: String, query: String): Result<List<ImporterSearchItemDto>> =
+        runCatching { api.importerSearch(importerId, query).items }
+
+    suspend fun triggerImporter(
+        importerId: String,
+        libraryId: String,
+        itemId: String? = null,
+        url: String? = null,
+    ): Result<String?> = runCatching {
+        api.importerTrigger(importerId, libraryId, itemId, url).jobId
+    }
+
+    suspend fun fetchImporterJobs(importerId: String): Result<List<ImporterJobDto>> =
+        runCatching { api.importerJobs(importerId).jobs }
+
+    suspend fun uploadAudioUrisToServer(
+        libraryId: String,
+        uris: List<Uri>,
+        subfolder: String = "",
+    ): Result<UploadResponseDto> = runCatching {
+        val staged = withContext(Dispatchers.IO) {
+            val tmpDir = File(context.cacheDir, "upload_${UUID.randomUUID()}").apply { mkdirs() }
+            val pairs = mutableListOf<Pair<String, File>>()
+            for (uri in uris) {
+                val rawName = queryFileName(uri) ?: "upload_${System.currentTimeMillis()}.opus"
+                val safeName = rawName.replace(Regex("""[/\\:*?"<>|]"""), "_")
+                val tmpFile = File(tmpDir, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tmpFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (tmpFile.isFile && tmpFile.length() > 0L) {
+                    pairs += safeName to tmpFile
+                }
+            }
+            tmpDir to pairs
+        }
+        try {
+            require(staged.second.isNotEmpty()) { "No readable audio files selected" }
+            val res = api.uploadFilesToLibrary(libraryId, staged.second, subfolder)
+            syncFromServer()
+            res
+        } finally {
+            withContext(Dispatchers.IO) { runCatching { staged.first.deleteRecursively() } }
+        }
     }
 
     suspend fun scanServerLibrary(libraryId: String): Result<ScanReportDto> = runCatching {

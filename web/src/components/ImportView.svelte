@@ -25,6 +25,19 @@
   let impResults = $state<Array<{ id: string; title: string; artist?: string; duration_ms?: number }>>([]);
   let impJobs = $state<Array<{ id: string; status: string; title?: string; error?: string }>>([]);
   let refreshingJobs = $state(false);
+  let pollTimer: number | null = null;
+
+  function schedulePollIfActive() {
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    const active = impJobs.some((j) => j.status === 'queued' || j.status === 'running');
+    if (!active || !activeImporterId) return;
+    pollTimer = window.setTimeout(() => {
+      void refreshJobs(true);
+    }, 2500);
+  }
 
   // Admin add importer form
   let newImpName = $state('');
@@ -107,17 +120,25 @@
     }
   }
 
-  async function refreshJobs() {
+  async function refreshJobs(silent = false) {
     if (!activeImporterId) return;
-    refreshingJobs = true;
+    if (!silent) refreshingJobs = true;
     errorMsg = null;
     try {
+      const prevDone = impJobs.filter((j) => j.status === 'done').length;
       const j = await api.importerJobs(activeImporterId);
       impJobs = j.jobs ?? [];
+      const nowDone = impJobs.filter((x) => x.status === 'done').length;
+      if (nowDone > prevDone) {
+        onLibraryUpdated();
+      }
+      schedulePollIfActive();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed loading importer jobs';
+      if (!silent) {
+        errorMsg = err instanceof Error ? err.message : 'Failed loading importer jobs';
+      }
     } finally {
-      refreshingJobs = false;
+      if (!silent) refreshingJobs = false;
     }
   }
 
@@ -134,7 +155,12 @@
   }
 
   onMount(() => {
-    void loadImporters();
+    void loadImporters().then(() => {
+      if (activeImporterId) void refreshJobs(true);
+    });
+    return () => {
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
   });
 </script>
 
@@ -250,7 +276,10 @@
         <div class="list">
           {#each impJobs as job (job.id)}
             <div class="row">
-              <span>{job.title ?? job.id}</span>
+              <div>
+                <span>{job.title ?? job.id}</span>
+                {#if job.error}<div class="muted">{job.error}</div>{/if}
+              </div>
               <span class="pill">{job.status}</span>
             </div>
           {/each}

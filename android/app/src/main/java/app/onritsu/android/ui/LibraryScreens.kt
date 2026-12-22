@@ -64,6 +64,7 @@ fun HomeScreen(
     playback: PlaybackManager,
     onSelectPlaylistPicker: (TrackEntity) -> Unit,
     onEditTags: (TrackEntity) -> Unit,
+    onOpenImport: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -73,7 +74,14 @@ fun HomeScreen(
     ) {
         item {
             Spacer(Modifier.height(8.dp))
-            Text("Onritsu 音律", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Onritsu 音律", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = onOpenImport) { Text("Import / Plugins") }
+            }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatTile("Tracks", allTracks.size.toString(), Modifier.weight(1f))
@@ -812,6 +820,7 @@ fun SettingsScreen(
     onThemeChange: (Boolean) -> Unit,
     onRequestAudioPermissionAndScan: () -> Unit,
     onPickLocalFolder: () -> Unit,
+    onOpenImport: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -908,6 +917,7 @@ fun SettingsScreen(
                                     .onFailure { onStatus("Sync failed: ${it.message}") }
                             }
                         }) { Text("Sync Now") }
+                        OutlinedButton(onClick = onOpenImport) { Text("Upload & Plugins") }
                         OutlinedButton(onClick = { showChangePw = true }) { Text("Password") }
                         OutlinedButton(onClick = {
                             scope.launch {

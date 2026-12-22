@@ -228,3 +228,63 @@ data class ServerStatusDto(
     @SerialName("transcode_cache_bytes") val transcodeCacheBytes: Long = 0,
     @SerialName("transcode_cache_max_bytes") val transcodeCacheMaxBytes: Long = 0,
 )
+
+@Serializable
+data class ImporterSummaryDto(
+    val id: String,
+    val name: String,
+    @SerialName("base_url") val baseUrl: String,
+    val enabled: Boolean = true,
+    @SerialName("has_secret") val hasSecret: Boolean = false,
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class ImportersResponseDto(
+    val importers: List<ImporterSummaryDto> = emptyList(),
+)
+
+@Serializable
+data class CreateImporterResponseDto(
+    val importer: ImporterSummaryDto,
+)
+
+@Serializable
+data class ImporterSearchItemDto(
+    val id: String,
+    val title: String,
+    val artist: String? = null,
+    val album: String? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+)
+
+@Serializable
+data class ImporterSearchResponseDto(
+    val items: List<ImporterSearchItemDto> = emptyList(),
+)
+
+@Serializable
+data class ImporterJobDto(
+    val id: String,
+    val status: String,
+    val title: String? = null,
+    val artist: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class ImporterJobsResponseDto(
+    val jobs: List<ImporterJobDto> = emptyList(),
+)
+
+@Serializable
+data class ImporterTriggerResponseDto(
+    @SerialName("job_id") val jobId: String? = null,
+    val status: String? = null,
+)
+
+@Serializable
+data class UploadResponseDto(
+    val uploaded: List<String> = emptyList(),
+    val failed: List<String> = emptyList(),
+)
