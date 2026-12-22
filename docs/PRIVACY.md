@@ -2,34 +2,42 @@
 
 **Last updated:** 2026-12-22
 
-Onritsu is an open-source, local-first music player and optional self-hosted music server client.
+Onritsu is an open-source, local-first music player for Android with an optional self-hosted music server and web app. The same policy is published at `site/privacy.html`.
 
 ## Data We Collect
 
-**None.** Onritsu contains no analytics, no telemetry, no crash-reporting SDKs, no advertising SDKs, and no third-party tracking. The Onritsu project does not operate a central server and never receives your personal data, listening history, or library metadata.
+**None.** Onritsu has no analytics, no telemetry, no crash reporting, no ads and no third-party tracking. The project runs no central server and never receives your personal data, listening history or library.
 
-## Local-Only (Standalone) Mode
+## Android Without a Server
 
-When used without connecting a server:
-- All audio files, metadata, playlists, favorites, and listening statistics are stored strictly on your device.
-- Onritsu makes zero network requests unless you explicitly enable optional online lyrics lookup.
+- Audio files, playlists, favorites and listening stats stay on your device. They are not part of Android's cloud backup.
+- The app makes no network requests unless you turn on online lyrics.
 
-## Self-Hosted Server Mode (Optional)
+## With a Self-Hosted Server (Optional)
 
-If you choose to connect the Android app or Web client to a self-hosted Onritsu server:
-- Your credentials, session token (encrypted on Android using Android Keystore AES-GCM), playlists, favorites, and playback history are sent exclusively to the server URL you enter.
-- That server is operated by you (or the administrator who invited you) and is governed by their policies, not ours.
+- Your sign-in, playlists, favorites, play history, the track you are playing and files you upload go to the server address you enter, and nowhere else.
+- The sign-in is stored on Android encrypted with the Android Keystore, and in browsers as a cookie that scripts cannot read.
+- The server is run by you or by the person who invited you. Their rules apply, and an administrator of the server can access the data on it.
+- If an administrator adds an external importer, the searches and links you enter there are sent to that importer.
 
-## Optional Online Lyrics (LRCLIB)
+## Online Lyrics (Optional)
 
-Online lyrics lookup via [LRCLIB](https://lrclib.net) is **off by default**. If you explicitly enable it in the Lyrics tab, track metadata (title, artist, album, duration) is sent to `lrclib.net` only when no local `.lrc` or `.txt` lyrics file exists.
+Lookup through [LRCLIB](https://lrclib.net) is **off by default**. When it is on and a track has no local `.lrc` or `.txt` file, the title, artist, album and duration are sent to `lrclib.net`. With a server, the request comes from the server. Without one, it comes from your phone.
 
-## Permissions (Android)
+## Discord Status (Optional)
 
-- **Audio files (`READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE`)**: Used strictly to scan and play audio files stored on your device.
-- **Foreground service (`FOREGROUND_SERVICE_MEDIA_PLAYBACK`) & notifications (`POST_NOTIFICATIONS`)**: Used strictly for background playback and lock-screen media controls.
-- **Network (`INTERNET`)**: Used only when connecting to a self-hosted server you configure or when you opt into LRCLIB lyrics lookup.
+**Off by default.** When you turn it on, the title, artist, album and position of the current track are handed to the Discord app on the same device, and Discord shows them on your profile. Discord's own privacy policy applies to that. The desktop script `scripts/onritsu-presence.py` does the same with the Discord desktop app.
+
+## Android Permissions
+
+- `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE`: find and play audio files on your device.
+- `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and `POST_NOTIFICATIONS`: background playback and lock-screen controls.
+- `INTERNET`: your self-hosted server and online lyrics.
+
+## Website
+
+The site sets no cookies and loads nothing from other domains. The demo player keeps its theme, track and position in the browser's local storage. The site is hosted on GitHub Pages, and [GitHub logs visitors' IP addresses](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security purposes.
 
 ## Contact
 
-Questions or privacy requests can be opened on the [Onritsu repository](https://github.com/Ecologic3/onritsu/issues).
+Questions or privacy requests: open an issue on the [Onritsu repository](https://github.com/Ecologic3/onritsu/issues).
