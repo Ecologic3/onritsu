@@ -1,0 +1,231 @@
+package app.onritsu.android.rpc
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
+import android.os.Process
+import app.onritsu.android.data.db.TrackEntity
+import org.json.JSONObject
+
+/**
+ * Sends Discord "Listening to Music" Rich Presence directly through the Discord Android app's
+ * local RPC binder service (`com.discord.socialsdk.rpc.IDiscordRpcService`), with zero
+ * proprietary SDK dependency and zero third-party media URLs.
+ *
+ * Quiet no-op if Discord is not installed or RPC is disabled in Settings.
+ */
+object DiscordPresence {
+    private const val DISCORD_PKG = "com.discord"
+    private const val SVC = "com.discord.socialsdk.rpc.IDiscordRpcService"
+    private const val CONN = "com.discord.socialsdk.rpc.IDiscordRpcConnection"
+    private const val CB = "com.discord.socialsdk.rpc.IDiscordRpcCallback"
+    private const val FALLBACK_ART = "music"
+
+    private val lock = Object()
+    private val clearSentinel = Any()
+    private var pending: Any? = null
+    private var working = false
+    private var bound = false
+    private var service: IBinder? = null
+    private var conn: IBinder? = null
+    private var nonce = 0
+
+    private data class Wish(
+        val appId: Long,
+        val title: String,
+        val artist: String,
+        val album: String?,
+        val durationMs: Long,
+        val positionMs: Long,
+        val speed: Float,
+        val atMs: Long = System.currentTimeMillis(),
+    )
+
+    private val callback = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == INTERFACE_TRANSACTION) {
+                reply?.writeString(CB)
+                return true
+            }
+            if (code == 1 || code == 2) {
+                data.enforceInterface(CB)
+                if (code == 2) {
+                    synchronized(lock) { conn = null }
+                }
+                reply?.writeNoException()
+                return true
+            }
+            return false
+        }
+    }.apply { attachInterface(null, CB) }
+
+    private val connectionCallbacks = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            synchronized(lock) {
+                service = binder
+                lock.notifyAll()
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            synchronized(lock) {
+                service = null
+                conn = null
+            }
+        }
+    }
+
+    fun show(
+        context: Context,
+        appIdRaw: String,
+        track: TrackEntity,
+        positionMs: Long,
+        speed: Float,
+    ) {
+        val appId = appIdRaw.trim().toLongOrNull() ?: return
+        submit(
+            context,
+            Wish(
+                appId = appId,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                positionMs = positionMs,
+                speed = speed.takeIf { it > 0f } ?: 1f,
+            ),
+        )
+    }
+
+    fun clear(context: Context) {
+        submit(context, clearSentinel)
+    }
+
+    private fun submit(context: Context, wish: Any) {
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            pending = wish
+            if (working) return
+            working = true
+        }
+        Thread {
+            while (true) {
+                val next: Any? = synchronized(lock) {
+                    val w = pending
+                    pending = null
+                    if (w == null) working = false
+                    w
+                }
+                if (next == null) return@Thread
+                try {
+                    deliver(appCtx, next)
+                } catch (_: Exception) {
+                    synchronized(lock) { conn = null }
+                }
+            }
+        }.start()
+    }
+
+    private fun deliver(appCtx: Context, wish: Any) {
+        if (wish === clearSentinel) {
+            val c = synchronized(lock) { conn }
+            if (c != null) sendFrame(c, buildFrame(null))
+            return
+        }
+        val w = wish as Wish
+        val c = ensureConnection(appCtx, w.appId) ?: return
+        sendFrame(c, buildFrame(buildActivity(w)))
+    }
+
+    private fun ensureConnection(appCtx: Context, appId: Long): IBinder? {
+        val svc: IBinder? = synchronized(lock) {
+            val existing = conn
+            if (existing != null && existing.isBinderAlive) return existing
+            conn = null
+            if (!bound) {
+                val intent = Intent(SVC).setPackage(DISCORD_PKG)
+                if (appCtx.packageManager.resolveService(intent, 0) == null) return null
+                bound = appCtx.bindService(intent, connectionCallbacks, Context.BIND_AUTO_CREATE)
+                if (!bound) return null
+            }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (service == null && System.currentTimeMillis() < deadline) {
+                lock.wait(500L)
+            }
+            service
+        }
+        if (svc == null) return null
+
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(SVC)
+            data.writeLong(appId)
+            data.writeString("1")
+            data.writeStrongBinder(callback)
+            svc.transact(1, data, reply, 0)
+            reply.readException()
+            val c = reply.readStrongBinder()
+            synchronized(lock) { conn = c }
+            c
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun sendFrame(connBinder: IBinder, frame: JSONObject) {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(CONN)
+            data.writeString(frame.toString())
+            connBinder.transact(1, data, reply, 0)
+            reply.readException()
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun buildFrame(activity: JSONObject?): JSONObject {
+        val args = JSONObject().put("pid", Process.myPid())
+        if (activity != null) args.put("activity", activity)
+        return JSONObject()
+            .put("cmd", "SET_ACTIVITY")
+            .put("args", args)
+            .put("nonce", (++nonce).toString())
+    }
+
+    private fun buildActivity(w: Wish): JSONObject {
+        val start = w.atMs - (w.positionMs / w.speed).toLong()
+        val activity = JSONObject()
+            .put("name", "Music")
+            .put("type", 2) // Listening
+            .put("status_display_type", 2)
+            .put("details", clampDiscordText(w.title, "Unknown track"))
+            .put("state", clampDiscordText(w.artist, "Unknown artist"))
+
+        if (w.durationMs > 0L) {
+            val end = start + (w.durationMs / w.speed).toLong()
+            activity.put("timestamps", JSONObject().put("start", start).put("end", end))
+        }
+
+        val assets = JSONObject()
+            .put("large_image", FALLBACK_ART)
+            .put("large_text", clampDiscordText(w.album?.takeIf { it.isNotBlank() } ?: w.title, "Onritsu"))
+        activity.put("assets", assets)
+        return activity
+    }
+
+    private fun clampDiscordText(raw: String?, fallback: String): String {
+        var text = raw?.trim().orEmpty()
+        if (text.isEmpty()) text = fallback
+        if (text.length < 2) text += "\u2800"
+        return if (text.length > 128) text.substring(0, 128) else text
+    }
+}
