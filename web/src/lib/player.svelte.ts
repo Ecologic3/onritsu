@@ -497,9 +497,11 @@ class PlayerStore {
       const resumeAt = el.currentTime || this.currentTime;
       const wasPlaying = this.playing || !el.paused;
       el.src = api.streamUrl(track.id, q);
+      el.defaultPlaybackRate = this.speed;
       el.playbackRate = this.speed;
       const onReady = () => {
         el.removeEventListener('loadedmetadata', onReady);
+        el.playbackRate = this.speed;
         if (resumeAt > 0 && Number.isFinite(el.duration)) {
           el.currentTime = Math.min(resumeAt, Math.max(0, el.duration - 0.5));
         }
@@ -574,6 +576,7 @@ class PlayerStore {
         sb.src = api.streamUrl(nextTrack.id, this.streamQuality);
       }
       sb.currentTime = 0;
+      sb.defaultPlaybackRate = this.speed;
       sb.playbackRate = this.speed;
       this.deckGains[oldDeck].gain.cancelScheduledValues(now);
       this.deckGains[oldDeck].gain.setValueAtTime(1, now);
@@ -705,6 +708,7 @@ class PlayerStore {
     this.preloadedNextIndex = null;
 
     el.src = api.streamUrl(track.id, this.streamQuality);
+    el.defaultPlaybackRate = this.speed;
     el.playbackRate = this.speed;
     this.applyEvenVolumeForTrack(track);
     this.refreshReplayGainIfMissing(track);
@@ -788,6 +792,8 @@ class PlayerStore {
       // ignore
     }
     if (this.decks) {
+      this.decks[0].defaultPlaybackRate = snapped;
+      this.decks[1].defaultPlaybackRate = snapped;
       this.decks[0].playbackRate = snapped;
       this.decks[1].playbackRate = snapped;
     }
@@ -962,6 +968,7 @@ class PlayerStore {
       this.preloadedNextId = null;
       this.preloadedNextIndex = null;
       const el = this.activeAudio;
+      el.defaultPlaybackRate = this.speed;
       el.playbackRate = this.speed;
       this.updateMediaMetadata(nextTrack);
       this.updateMediaSessionState();

@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Onritsu (音律) - Your music, without the monthly bill.</title>
+    <meta
+      name="description"
+      content="Free, open-source music player for Android and self-hosted servers. Play your own files offline or stream from home with zero ads and zero tracking."
+    />
+    <meta property="og:title" content="Onritsu (音律) - Your music, without the monthly bill." />
+    <meta
+      property="og:description"
+      content="Listen offline on Android or host your library at home and stream anywhere. Same app on desktop and phone, free and open source."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#0c0e13" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a class="brand" href="#">
+          <img src="icon.svg" alt="Onritsu" />
+          <span>Onritsu</span>
+          <span class="brand-jp">音律</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#compare">Compare</a>
+          <a href="#stack">Tech</a>
+          <a href="#quickstart">Install</a>
+          <a href="privacy.html">Privacy</a>
+        </nav>
+        <div class="nav-actions">
+          <button type="button" class="btn theme-toggle" id="theme-toggle">Light</button>
+          <a class="btn github-nav" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
+          <a class="btn btn-primary btn-spotlight" href="#quickstart">Get Onritsu</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="hero-head">
+            <div class="hero-kicker">Free &amp; Open Source · Android &amp; Web</div>
+            <h1>
+              Your music, without<br />
+              the monthly bill.
+            </h1>
+            <p class="hero-lead">
+              Play your own files offline on Android, or run a server at home to stream your library anywhere. Same clean app on desktop and phone, with no ads and no tracking.
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary btn-lg" href="#quickstart">Get Started</a>
+              <a class="btn btn-lg" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Android App</a>
+              <a class="btn btn-lg" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
+            </div>
+            <div class="hero-facts">
+              <span><strong>Free</strong> forever</span>
+              <span><strong>Works offline</strong> on Android</span>
+              <span><strong>Self-hosted</strong> sync optional</span>
+              <span><strong>Zero</strong> tracking</span>
+            </div>
+          </div>
+
+          <div class="stage">
+            <!-- Interactive Desktop Web App Showcase -->
+            <div class="device-web">
+              <div class="web-bar">
+                <div class="web-bar-title">
+                  <span class="web-bar-dot" aria-hidden="true"></span>
+                  <span>Onritsu · Web</span>
+                </div>
+                <button type="button" class="sound-btn" id="sound-btn" aria-label="Toggle sample audio">
+                  <svg id="sound-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <line x1="23" y1="9" x2="17" y2="15"></line>
+                    <line x1="17" y1="9" x2="23" y2="15"></line>
+                  </svg>
+                  <span id="sound-label">Sound off</span>
+                </button>
+              </div>
+              <div class="web-body">
+                <aside class="mock-sidebar">
+                  <div class="mock-nav active"><span>Songs</span><span class="mock-count">FLAC/OPUS</span></div>
+                  <div class="mock-nav"><span>Artists</span></div>
+                  <div class="mock-nav"><span>Albums</span></div>
+                  <div class="mock-nav"><span>Folders</span></div>
+                  <div class="mock-nav"><span>Playlists</span></div>
+                  <div class="mock-nav"><span>Stats</span></div>
+                  <div class="mock-nav"><span>Import</span></div>
+                </aside>
+                <div class="web-main">
+                  <div class="track-cards" id="demo-track-list"></div>
+                  <div class="eq-strip">
+                    <div class="eq-top">
+                      <div class="eq-label">
+                        <span>Even Volume</span>
+                        <span class="eq-gain" id="eq-gain-readout">-13.8 LUFS · -0.2 dB</span>
+                      </div>
+                      <div class="eq-presets">
+                        <button type="button" class="eq-chip" data-preset="Flat">Flat</button>
+                        <button type="button" class="eq-chip active" data-preset="Bass Boost">Bass Boost</button>
+                        <button type="button" class="eq-chip" data-preset="Vocal">Vocal</button>
+                        <button type="button" class="eq-chip" data-preset="Treble">Treble</button>
+                        <button type="button" class="eq-chip" data-preset="Acoustic">Acoustic</button>
+                      </div>
+                    </div>
+                    <div class="eq-bars" aria-hidden="true">
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">32</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">64</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">125</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">250</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">500</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">1k</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">2k</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">4k</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">8k</span></div>
+                      <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">16k</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="web-player">
+                <button type="button" class="play-circle" id="desktop-play" aria-label="Play or pause"></button>
+                <div class="wave-wrap">
+                  <span class="wave-time" id="wave-cur">0:59</span>
+                  <canvas class="wave-canvas" id="desktop-wave" aria-label="Interactive waveform scrubber"></canvas>
+                  <span class="wave-time" id="wave-dur">3:34</span>
+                </div>
+                <button type="button" class="speed-pill" id="speed-btn" title="Playback speed">1x</button>
+              </div>
+            </div>
+
+            <!-- Synced Native Android Phone Showcase -->
+            <div class="device-phone">
+              <div>
+                <div class="phone-notch"></div>
+                <div class="phone-top">
+                  <span>Onritsu · Android</span>
+                  <span class="phone-pill">Offline Ready</span>
+                </div>
+              </div>
+              <div class="phone-cover" id="phone-cover">
+                <div class="phone-cover-title" id="phone-title">Substation 04</div>
+                <div class="phone-cover-artist" id="phone-artist">K. Watanabe · OPUS</div>
+              </div>
+              <div class="phone-lyrics" id="phone-lyrics"></div>
+              <canvas class="phone-wave" id="phone-wave" aria-label="Mobile waveform scrubber"></canvas>
+              <div class="phone-controls">
+                <button type="button" class="phone-ctrl-btn" id="phone-prev" aria-label="Previous">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                </button>
+                <button type="button" class="play-circle" id="phone-play" aria-label="Play or pause"></button>
+                <button type="button" class="phone-ctrl-btn" id="phone-next" aria-label="Next">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features -->
+      <section class="block" id="features">
+        <div class="container">
+          <div class="section-head reveal">
+            <div class="section-tag">Features</div>
+            <h2>Built for listening first.</h2>
+            <p>Everything stays consistent between the browser app and Android, without locking your library into a closed service.</p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="feature-card reveal">
+              <div>
+                <h3>Consistent volume &amp; real audio controls</h3>
+                <p>Quiet acoustic albums and loud masters play at the same level automatically. Scrub through songs on a full waveform, tune a 10-band EQ, adjust playback speed, or set a sleep timer.</p>
+              </div>
+              <div class="feature-meta">Gapless · Even volume · 10-band EQ</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Works offline without a server</h3>
+                <p>Just want a clean music player on your phone? Point Onritsu at your local folders and press play. Connect a home server later if you want streaming and offline downloads across devices.</p>
+              </div>
+              <div class="feature-meta">Standalone Android · Offline cache · Home widget</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Edit tags and cover art directly</h3>
+                <p>Fix a track title, update an album year, or replace cover art from your phone or browser. Changes write straight back into the audio file itself instead of being trapped in an app database.</p>
+              </div>
+              <div class="feature-meta">FLAC · Opus · MP3 · M4A · Ogg · WAV</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Synced lyrics when you want them</h3>
+                <p>Reads local <code>.lrc</code> files sitting next to your tracks with auto-scrolling, tap-to-seek lines. Online lookup through LRCLIB stays off by default until you turn it on.</p>
+              </div>
+              <div class="feature-meta">Local .lrc first · Optional online lookup</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Colors that follow the album art</h3>
+                <p>The player picks up accent colors from whatever cover is playing across both dark and light themes on desktop and Android. Click any of the four tracks above to try it.</p>
+              </div>
+              <div class="feature-meta">Dark &amp; Light themes · Live cover accent</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Solo or shared with family</h3>
+                <p>Keep it strictly personal or send invite links so others get their own playlists, stats, and private libraries. No ads, no analytics, and built-in Discord status support.</p>
+              </div>
+              <div class="feature-meta">Private &amp; shared libraries · Discord presence</div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comparison Matrix -->
+      <section class="block" id="compare">
+        <div class="container">
+          <div class="section-head reveal">
+            <div class="section-tag">Compare</div>
+            <h2>How it stacks up.</h2>
+            <p>Most setups force a trade-off between monthly subscriptions, paying for separate mobile clients, or giving up desktop sync.</p>
+          </div>
+
+          <div class="compare-wrap reveal">
+            <table class="compare">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th class="col-onritsu">Onritsu</th>
+                  <th>Spotify / Apple Music</th>
+                  <th>Plex / Plexamp</th>
+                  <th>Navidrome + 3rd-Party</th>
+                  <th>Local Android Players</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Price</td>
+                  <td class="col-onritsu"><span class="c-ok">Free (AGPLv3)</span></td>
+                  <td class="c-dim">$120 - $200 / yr</td>
+                  <td class="c-dim">Plex Pass required</td>
+                  <td class="c-dim">Free server, paid apps</td>
+                  <td class="c-dim">Paid or ad-supported</td>
+                </tr>
+                <tr>
+                  <td>Offline Android mode (no server)</td>
+                  <td class="col-onritsu"><span class="c-ok">Yes</span></td>
+                  <td class="c-dim">DRM cache only</td>
+                  <td class="c-dim">No</td>
+                  <td class="c-dim">No</td>
+                  <td>Yes</td>
+                </tr>
+                <tr>
+                  <td>Home server + Web player included</td>
+                  <td class="col-onritsu"><span class="c-ok">Included</span></td>
+                  <td class="c-dim">Cloud-only</td>
+                  <td class="c-dim">Closed server</td>
+                  <td class="c-dim">Basic web UI</td>
+                  <td class="c-dim">No</td>
+                </tr>
+                <tr>
+                  <td>Matching Web &amp; Android apps</td>
+                  <td class="col-onritsu"><span class="c-ok">First-party</span></td>
+                  <td>Yes</td>
+                  <td class="c-dim">Mobile-focused</td>
+                  <td class="c-dim">Separate third-party apps</td>
+                  <td class="c-dim">Android only</td>
+                </tr>
+                <tr>
+                  <td>Saves tag &amp; cover edits to files</td>
+                  <td class="col-onritsu"><span class="c-ok">Yes</span></td>
+                  <td class="c-dim">No</td>
+                  <td class="c-dim">Database only</td>
+                  <td class="c-dim">Read-only</td>
+                  <td class="c-dim">Some</td>
+                </tr>
+                <tr>
+                  <td>Even volume + waveform seek bar</td>
+                  <td class="col-onritsu"><span class="c-ok">Built in</span></td>
+                  <td class="c-dim">Volume only</td>
+                  <td class="c-dim">Paid tier only</td>
+                  <td class="c-dim">Depends on app</td>
+                  <td class="c-dim">Rare</td>
+                </tr>
+                <tr>
+                  <td>Synced .lrc lyrics</td>
+                  <td class="col-onritsu"><span class="c-ok">Auto-scroll + tap to seek</span></td>
+                  <td class="c-dim">Region-limited</td>
+                  <td class="c-dim">Limited</td>
+                  <td class="c-dim">Depends on app</td>
+                  <td class="c-dim">Manual</td>
+                </tr>
+                <tr>
+                  <td>Ads, tracking, or forced accounts</td>
+                  <td class="col-onritsu"><span class="c-ok">None</span></td>
+                  <td class="c-dim">Yes</td>
+                  <td class="c-dim">Central Plex login</td>
+                  <td>None</td>
+                  <td class="c-dim">Varies</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Stack (for self-hosters & devs) -->
+      <section class="block" id="stack">
+        <div class="container">
+          <div class="section-head reveal">
+            <div class="section-tag">Under the hood</div>
+            <h2>Fast on modest hardware.</h2>
+            <p>For self-hosters and developers: one compiled server binary, SQLite WAL storage, and native clients that run fine on a Raspberry Pi or spare mini PC.</p>
+          </div>
+          <div class="stack-grid">
+            <div class="stack-item reveal">
+              <div class="mono">crates/core</div>
+              <h4>Rust Audio Core</h4>
+              <p>Tag and cover read/write via <code>lofty</code>, incremental folder scanning, and EBU R128 gain math shared with Android JNI.</p>
+            </div>
+            <div class="stack-item reveal">
+              <div class="mono">crates/server</div>
+              <h4>Axum + SQLite WAL</h4>
+              <p>Embeds the Web PWA directly in the binary, serves HTTP 206 Range streams, LRU Opus transcodes, live watching, and an open HTTP Sidecar Importer seam.</p>
+            </div>
+            <div class="stack-item reveal">
+              <div class="mono">web/</div>
+              <h4>Svelte 5 PWA</h4>
+              <p>Installable offline-capable web client with dual-deck Web Audio crossfade, 10-band biquad EQ, canvas waveforms, and keyboard shortcuts.</p>
+            </div>
+            <div class="stack-item reveal">
+              <div class="mono">android/</div>
+              <h4>Kotlin + Media3</h4>
+              <p>Jetpack Compose UI, ExoPlayer playback service, Room offline sync, Android Keystore AES-GCM tokens, 3x1 Glance widget, and Discord RPC.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quickstart -->
+      <section class="block" id="quickstart">
+        <div class="container">
+          <div class="section-head reveal">
+            <div class="section-tag">Install</div>
+            <h2>Pick how you want to run it.</h2>
+          </div>
+
+          <div class="term-card reveal">
+            <div class="term-head">
+              <div class="term-tabs">
+                <button type="button" class="term-tab active" data-tab="android">Android (No Server)</button>
+                <button type="button" class="term-tab" data-tab="docker">Home Server (Docker)</button>
+                <button type="button" class="term-tab" data-tab="binary">Build from Source</button>
+              </div>
+              <button type="button" class="copy-btn" id="copy-term">Copy</button>
+            </div>
+            <pre class="term-pre"><code id="term-code"></code></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Final CTA -->
+      <section class="container">
+        <div class="cta-banner reveal">
+          <h2>Free, open source, and yours to keep.</h2>
+          <p>
+            Download the Android app for local listening, or host the server at home whenever you're ready.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Releases</a>
+            <a class="btn btn-lg" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">View on GitHub</a>
+            <a class="btn btn-lg" href="privacy.html">Privacy Policy</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div><strong>Onritsu (音律)</strong> · AGPL-3.0-or-later · Zero telemetry.</div>
+        <div class="footer-links">
+          <a href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://github.com/Ecologic3/onritsu/blob/main/docs/SELF_HOSTING.md" target="_blank" rel="noreferrer">Self-Hosting Docs</a>
+          <a href="https://github.com/Ecologic3/onritsu/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noreferrer">Architecture</a>
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="https://github.com/Ecologic3/onritsu/blob/main/LICENSE" target="_blank" rel="noreferrer">License</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>
