@@ -40,6 +40,7 @@
   let authReady = $state(false);
   let setupRequired = $state(false);
   let defaultMusicDir = $state<string | null>(null);
+  let setupLibraryCount = $state(0);
   let currentUser = $state<UserInfo | null>(null);
 
   let tab = $state<Tab>('songs');
@@ -55,7 +56,20 @@
   let selectedArtist = $state<string | null>(null);
   let selectedAlbum = $state<string | null>(null);
   let statusBanner = $state<string | null>(null);
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchDebounce: ReturnType<typeof setTimeout> | null = null;
   let errorMsg = $state<string | null>(null);
+
+  function showStatus(msg: string, autoClearMs = 4200) {
+    statusBanner = msg;
+    if (statusTimer) clearTimeout(statusTimer);
+    if (autoClearMs > 0) {
+      statusTimer = setTimeout(() => {
+        statusBanner = null;
+        statusTimer = null;
+      }, autoClearMs);
+    }
+  }
   let loading = $state(false);
   let drawerOpen = $state(false);
   let theme = $state<'dark' | 'light'>('dark');
@@ -101,7 +115,7 @@
       shareUsername = '';
       const res = await api.listLibraryMembers(sharingLibrary.id);
       libraryMembers = res.members;
-      statusBanner = 'Updated library member permissions';
+      showStatus('Updated library member permissions');
     } catch (err) {
       handleError(err, 'Failed adding library member');
     }
@@ -162,6 +176,7 @@
       const setup = await api.setupStatus();
       setupRequired = setup.setup_required;
       defaultMusicDir = setup.default_music_dir;
+      setupLibraryCount = setup.library_count ?? 0;
 
       if (!setupRequired) {
         try {
@@ -246,6 +261,10 @@
   }
 
   async function runSearch() {
+    if (searchDebounce) {
+      clearTimeout(searchDebounce);
+      searchDebounce = null;
+    }
     tab = 'songs';
     selectedArtist = null;
     selectedAlbum = null;
@@ -255,6 +274,14 @@
     } catch (err) {
       handleError(err, 'Search failed');
     }
+  }
+
+  function onSearchInput() {
+    if (searchDebounce) clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      searchDebounce = null;
+      void runSearch();
+    }, 200);
   }
 
   async function openArtist(name: string) {
@@ -319,10 +346,8 @@
   async function addTrackToPlaylist(playlistId: string) {
     if (!playlistPickerTrack) return;
     try {
-      await api.appendPlaylistTracks(playlistPickerTrack.id ? playlistId : playlistId, [
-        playlistPickerTrack.id,
-      ]);
-      statusBanner = `Added "${playlistPickerTrack.title}" to playlist`;
+      await api.appendPlaylistTracks(playlistId, [playlistPickerTrack.id]);
+      showStatus(`Added "${playlistPickerTrack.title}" to playlist`);
       playlistPickerTrack = null;
     } catch (err) {
       handleError(err, 'Failed adding track to playlist');
@@ -333,13 +358,13 @@
     e.preventDefault();
     if (!newLibName.trim() || !newLibPath.trim()) return;
     errorMsg = null;
-    statusBanner = 'Scanning library...';
+    showStatus('Scanning library...', 0);
     try {
       const shared = isAdmin ? newLibShared : false;
       const res = await api.createLibrary(newLibName.trim(), newLibPath.trim(), shared);
       newLibName = '';
       newLibPath = '';
-      statusBanner = `Added "${res.library.name}": +${res.scan.added} tracks (${res.scan.errors} errors)`;
+      showStatus(`Added "${res.library.name}": +${res.scan.added} tracks (${res.scan.errors} errors)`);
       await refreshOverview();
     } catch (err) {
       statusBanner = null;
@@ -352,7 +377,7 @@
     errorMsg = null;
     try {
       const rep = await api.scanLibrary(id);
-      statusBanner = `Scan done: +${rep.added} added, ${rep.updated} updated, ${rep.removed} removed, ${rep.skipped} unchanged`;
+      showStatus(`Scan done: +${rep.added} added, ${rep.updated} updated, ${rep.removed} removed, ${rep.skipped} unchanged`);
       await refreshOverview();
     } catch (err) {
       handleError(err, 'Scan failed');
@@ -365,7 +390,7 @@
     errorMsg = null;
     try {
       await api.deleteLibrary(id);
-      statusBanner = 'Library removed from index (audio files on disk untouched)';
+      showStatus('Library removed from index (audio files on disk untouched)');
       await refreshOverview();
     } catch (err) {
       handleError(err, 'Failed to remove library');
@@ -433,6 +458,8 @@
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
     return () => {
+      if (statusTimer) clearTimeout(statusTimer);
+      if (searchDebounce) clearTimeout(searchDebounce);
       setUnauthorizedHandler(null);
       window.removeEventListener('keydown', handleKeydown);
     };
@@ -442,7 +469,7 @@
 {#if !authReady}
   <div class="boot">Connecting to Onritsu...</div>
 {:else if !currentUser}
-  <AuthView {setupRequired} {defaultMusicDir} {onAuthenticated} />
+  <AuthView {setupRequired} {defaultMusicDir} libraryCount={setupLibraryCount} {onAuthenticated} />
 {:else}
   <div class={['shell', { 'has-player': Boolean(player.currentTrack) }]}>
     <aside class="sidebar">
@@ -481,6 +508,7 @@
             type="search"
             placeholder="Search songs, artists, albums... (press /)"
             bind:value={searchQuery}
+            oninput={onSearchInput}
           />
           {#if searchQuery}
             <button
@@ -505,13 +533,22 @@
       </header>
 
       {#if errorMsg}
-        <div class="banner error">{errorMsg}</div>
+        <div class="banner error">
+          <span>{errorMsg}</span>
+          <button type="button" class="banner-close" onclick={() => { errorMsg = null; }} aria-label="Dismiss">✕</button>
+        </div>
       {/if}
       {#if statusBanner}
-        <div class="banner info">{statusBanner}</div>
+        <div class="banner info">
+          <span>{statusBanner}</span>
+          <button type="button" class="banner-close" onclick={() => { statusBanner = null; }} aria-label="Dismiss">✕</button>
+        </div>
       {/if}
       {#if player.error}
-        <div class="banner error">{player.error}</div>
+        <div class="banner error">
+          <span>{player.error}</span>
+          <button type="button" class="banner-close" onclick={() => { player.error = null; }} aria-label="Dismiss">✕</button>
+        </div>
       {/if}
 
       {#if tab === 'home'}
@@ -580,7 +617,10 @@
           <div class="section-head">
             <h1>Songs</h1>
             {#if tracks.length > 0}
-              <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play All</button>
+              <div class="head-actions">
+                <button class="ghost-btn" onclick={() => player.playShuffled(tracks)}>Shuffle</button>
+                <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play All</button>
+              </div>
             {/if}
           </div>
           {#if tracks.length === 0 && !loading}
@@ -636,7 +676,10 @@
                 <h1>{selectedArtist}</h1>
               </div>
               {#if tracks.length > 0}
-                <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Artist</button>
+                <div class="head-actions">
+                  <button class="ghost-btn" onclick={() => player.playShuffled(tracks)}>Shuffle</button>
+                  <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Artist</button>
+                </div>
               {/if}
             </div>
             <div class="track-list">
@@ -657,9 +700,15 @@
                     <span class="dur">{formatDurationMs(track.duration_ms)}</span>
                   </button>
                   <div class="row-actions">
-                    <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)}>
+                    <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)} title="Favorite">
                       {track.is_favorite ? '♥' : '♡'}
                     </button>
+                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
+                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
+                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
+                    {#if canManageTrack(track)}
+                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                    {/if}
                   </div>
                 </div>
               {/each}
@@ -692,7 +741,10 @@
                 <h1>{selectedAlbum}</h1>
               </div>
               {#if tracks.length > 0}
-                <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Album</button>
+                <div class="head-actions">
+                  <button class="ghost-btn" onclick={() => player.playShuffled(tracks)}>Shuffle</button>
+                  <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Album</button>
+                </div>
               {/if}
             </div>
             <div class="track-list">
@@ -706,6 +758,17 @@
                     </div>
                     <span class="dur">{formatDurationMs(track.duration_ms)}</span>
                   </button>
+                  <div class="row-actions">
+                    <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)} title="Favorite">
+                      {track.is_favorite ? '♥' : '♡'}
+                    </button>
+                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
+                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
+                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
+                    {#if canManageTrack(track)}
+                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                    {/if}
+                  </div>
                 </div>
               {/each}
             </div>
@@ -732,7 +795,15 @@
         </section>
       {:else if tab === 'folders'}
         <section class="section">
-          <h1>Folders</h1>
+          <div class="section-head">
+            <h1>Folders</h1>
+            {#if folderListing.tracks.length > 0}
+              <div class="head-actions">
+                <button class="ghost-btn" onclick={() => player.playShuffled(folderListing.tracks)}>Shuffle</button>
+                <button class="primary-btn" onclick={() => player.playList(folderListing.tracks, 0)}>Play Folder</button>
+              </div>
+            {/if}
+          </div>
           <div class="breadcrumbs">
             {#each folderBreadcrumbs(folderListing.path) as crumb, idx (crumb.path)}
               {#if idx > 0}<span class="sep">/</span>{/if}
@@ -765,6 +836,17 @@
                   </div>
                   <span class="dur">{formatDurationMs(track.duration_ms)}</span>
                 </button>
+                <div class="row-actions">
+                  <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)} title="Favorite">
+                    {track.is_favorite ? '♥' : '♡'}
+                  </button>
+                  <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
+                  <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
+                  <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
+                  {#if canManageTrack(track)}
+                    <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                  {/if}
+                </div>
               </div>
             {/each}
           </div>
@@ -772,7 +854,12 @@
       {:else if tab === 'playlists'}
         <PlaylistsView onToggleFavorite={toggleFavorite} />
       {:else if tab === 'stats'}
-        <StatsView />
+        <StatsView
+          onOpenArtist={(artist) => {
+            tab = 'artists';
+            void openArtist(artist);
+          }}
+        />
       {:else if tab === 'import'}
         <ImportView
           libraries={manageableLibraries}
@@ -909,7 +996,7 @@
             tracks: folderListing.tracks.map((t) => (t.id === updated.id ? updated : t)),
           };
           player.updateTrack(updated);
-          statusBanner = `Saved tags directly into "${updated.title}"`;
+          showStatus(`Saved tags directly into "${updated.title}"`);
           editingTrack = null;
         }}
         onDeleted={(trackId) => {
@@ -919,14 +1006,14 @@
             tracks: folderListing.tracks.filter((t) => t.id !== trackId),
           };
           player.removeTrackById(trackId);
-          statusBanner = 'Deleted track from disk and library';
+          showStatus('Deleted track from disk and library');
           editingTrack = null;
         }}
         onClose={() => { editingTrack = null; }}
       />
     {/if}
 
-    <AudioDrawer open={drawerOpen} onClose={() => { drawerOpen = false; }} />
+    <AudioDrawer open={drawerOpen} onClose={() => { drawerOpen = false; }} onStatus={(msg) => showStatus(msg)} />
 
     {#if player.currentTrack}
       <footer class="player-bar">
@@ -1130,15 +1217,37 @@
   }
 
   .banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
     padding: 10px 14px;
     border-radius: 9px;
     margin-bottom: 16px;
     font-size: 0.88rem;
   }
+  .banner-close {
+    all: unset;
+    cursor: pointer;
+    opacity: 0.7;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-size: 0.85rem;
+    flex-shrink: 0;
+  }
+  .banner-close:hover {
+    opacity: 1;
+    background: var(--bg-hover);
+  }
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .banner.error {
-    background: rgba(248, 113, 113, 0.12);
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    color: #fca5a5;
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger);
   }
   .banner.info {
     background: var(--accent-soft);
@@ -1428,8 +1537,8 @@
     background: var(--bg-hover);
   }
   .ghost-btn.danger {
-    color: #fca5a5;
-    border-color: rgba(248, 113, 113, 0.35);
+    color: var(--danger);
+    border-color: var(--danger-border);
   }
 
   .empty {

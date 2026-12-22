@@ -43,6 +43,7 @@ data class PlaybackUiState(
     val eqBands: List<EqBandInfo> = emptyList(),
     val sleepRemainingSec: Int = 0,
     val sleepEndOfTrack: Boolean = false,
+    val sleepPresetMins: Int? = null,
     val waveformPeaks: List<Float>? = null,
     val lyrics: LyricsResponseDto? = null,
     val lyricsLoading: Boolean = false,
@@ -207,6 +208,38 @@ class PlaybackManager(
             return
         }
         loadIntoExoPlayer(player, tracks, safeIdx, autoplay = true)
+    }
+
+    fun playShuffled(tracks: List<TrackEntity>) {
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        exoPlayer?.shuffleModeEnabled = true
+        _state.update { it.copy(shuffle = true) }
+        playList(shuffled, 0)
+    }
+
+    fun clearQueue() {
+        _state.value.currentTrack?.let { flushPlayEvent(it, completed = false, skipped = false) }
+        pendingQueue = null
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        DiscordPresence.clear(context)
+        _state.update {
+            it.copy(
+                queue = emptyList(),
+                currentIndex = -1,
+                isPlaying = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                waveformPeaks = null,
+                lyrics = null,
+                lyricsLoading = false,
+            )
+        }
+        scope.launch {
+            repository.reportNowPlaying(null, 0L, _state.value.speed, false)
+            OnritsuWidgetUpdater.refresh(context)
+        }
     }
 
     private fun loadIntoExoPlayer(
@@ -407,15 +440,15 @@ class PlaybackManager(
     fun setSleepTimer(minutes: Int?, endOfTrack: Boolean = false) {
         sleepJob?.cancel()
         if (endOfTrack) {
-            _state.update { it.copy(sleepRemainingSec = 0, sleepEndOfTrack = true) }
+            _state.update { it.copy(sleepRemainingSec = 0, sleepEndOfTrack = true, sleepPresetMins = null) }
             return
         }
         if (minutes == null || minutes <= 0) {
-            _state.update { it.copy(sleepRemainingSec = 0, sleepEndOfTrack = false) }
+            _state.update { it.copy(sleepRemainingSec = 0, sleepEndOfTrack = false, sleepPresetMins = null) }
             return
         }
         val totalSecs = minutes * 60
-        _state.update { it.copy(sleepRemainingSec = totalSecs, sleepEndOfTrack = false) }
+        _state.update { it.copy(sleepRemainingSec = totalSecs, sleepEndOfTrack = false, sleepPresetMins = minutes) }
         sleepJob = scope.launch {
             var rem = totalSecs
             while (rem > 0) {
@@ -424,7 +457,7 @@ class PlaybackManager(
                 _state.update { it.copy(sleepRemainingSec = rem) }
             }
             exoPlayer?.pause()
-            _state.update { it.copy(sleepRemainingSec = 0) }
+            _state.update { it.copy(sleepRemainingSec = 0, sleepPresetMins = null) }
         }
     }
 

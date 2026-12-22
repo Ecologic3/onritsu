@@ -187,6 +187,7 @@ class MainActivity : ComponentActivity() {
                         repository = app.repository,
                         playback = app.playbackManager,
                         onClose = { showNowPlaying = false },
+                        onStatus = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                     )
                 } else if (showImportScreen) {
                     ImportScreen(
@@ -326,7 +327,11 @@ class MainActivity : ComponentActivity() {
                                     onEditTags = { editingTrack = it },
                                     onStatus = showMsg,
                                 )
-                                MainTab.STATS -> StatsScreen(app.repository)
+                                MainTab.STATS -> StatsScreen(
+                                    repository = app.repository,
+                                    playback = app.playbackManager,
+                                    onStatus = showMsg,
+                                )
                                 MainTab.SETTINGS -> SettingsScreen(
                                     repository = app.repository,
                                     playback = app.playbackManager,

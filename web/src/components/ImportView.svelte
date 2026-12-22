@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type ImporterSummary, type LibraryRecord } from '../lib/api';
+  import { formatDurationMs } from '../lib/format';
 
   interface Props {
     libraries: LibraryRecord[];
@@ -24,6 +25,7 @@
   let impUrl = $state('');
   let impResults = $state<Array<{ id: string; title: string; artist?: string; duration_ms?: number }>>([]);
   let impJobs = $state<Array<{ id: string; status: string; title?: string; error?: string }>>([]);
+  let searchingImp = $state(false);
   let refreshingJobs = $state(false);
   let pollTimer: number | null = null;
 
@@ -110,13 +112,16 @@
 
   async function handleImporterSearch(e: Event) {
     e.preventDefault();
-    if (!activeImporterId || !impQuery.trim()) return;
+    if (!activeImporterId || !impQuery.trim() || searchingImp) return;
+    searchingImp = true;
     errorMsg = null;
     try {
       const res = await api.importerSearch(activeImporterId, impQuery.trim());
       impResults = res.items ?? [];
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Importer search failed';
+    } finally {
+      searchingImp = false;
     }
   }
 
@@ -240,14 +245,20 @@
 
         <form class="inline" onsubmit={handleImporterSearch}>
           <input type="text" placeholder="Search via configured importer..." bind:value={impQuery} />
-          <button type="submit" class="primary-btn">Search</button>
+          <button type="submit" class="primary-btn" disabled={searchingImp}>
+            {searchingImp ? 'Searching...' : 'Search'}
+          </button>
         </form>
 
         <form
           class="inline"
           onsubmit={(e) => {
             e.preventDefault();
-            if (impUrl.trim()) void handleTriggerImport({ url: impUrl.trim() });
+            if (impUrl.trim()) {
+              const target = impUrl.trim();
+              impUrl = '';
+              void handleTriggerImport({ url: target });
+            }
           }}
         >
           <input type="url" placeholder="Or import by URL via importer..." bind:value={impUrl} />
@@ -261,7 +272,11 @@
             <div class="row">
               <div>
                 <strong>{item.title}</strong>
-                {#if item.artist}<div class="muted">{item.artist}</div>{/if}
+                {#if item.artist || item.duration_ms}
+                  <div class="muted">
+                    {item.artist ?? ''}{item.artist && item.duration_ms ? ' · ' : ''}{item.duration_ms ? formatDurationMs(item.duration_ms) : ''}
+                  </div>
+                {/if}
               </div>
               <button class="primary-btn" onclick={() => handleTriggerImport({ id: item.id })}>
                 Import
@@ -428,8 +443,8 @@
     border-radius: 8px;
   }
   .ghost-btn.danger {
-    color: #fca5a5;
-    border-color: rgba(248, 113, 113, 0.35);
+    color: var(--danger);
+    border-color: var(--danger-border);
   }
   .banner {
     padding: 10px 14px;
@@ -437,8 +452,8 @@
     font-size: 0.86rem;
   }
   .banner.err {
-    background: rgba(248, 113, 113, 0.14);
-    color: #fca5a5;
+    background: var(--danger-bg);
+    color: var(--danger);
   }
   .banner.info {
     background: var(--accent-soft);

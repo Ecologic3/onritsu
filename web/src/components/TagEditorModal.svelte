@@ -227,8 +227,8 @@
   .err {
     padding: 9px 12px;
     border-radius: 8px;
-    background: rgba(248, 113, 113, 0.14);
-    color: #fca5a5;
+    background: var(--danger-bg);
+    color: var(--danger);
     font-size: 0.84rem;
   }
   .form {
@@ -286,9 +286,9 @@
     margin-left: auto;
   }
   .danger-btn {
-    border: 1px solid rgba(248, 113, 113, 0.4);
+    border: 1px solid var(--danger-border);
     background: transparent;
-    color: #fca5a5;
+    color: var(--danger);
     cursor: pointer;
     padding: 9px 13px;
     border-radius: 9px;

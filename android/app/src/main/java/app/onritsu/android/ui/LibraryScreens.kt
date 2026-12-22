@@ -232,6 +232,15 @@ fun LibraryBrowseScreen(
 
         when (mode) {
             BrowseMode.SONGS, BrowseMode.OFFLINE -> {
+                if (filtered.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(onClick = { playback.playList(filtered, 0) }) { Text("Play All") }
+                        OutlinedButton(onClick = { playback.playShuffled(filtered) }) { Text("Shuffle") }
+                    }
+                }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(filtered, key = { _, t -> t.id }) { idx, track ->
                         TrackRow(
@@ -267,7 +276,19 @@ fun LibraryBrowseScreen(
             BrowseMode.ARTISTS -> {
                 if (selectedArtist != null) {
                     val artistTracks = filtered.filter { it.artist == selectedArtist }
-                    TextButton(onClick = { selectedArtist = null }) { Text("← All Artists") }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { selectedArtist = null }) { Text("← All Artists") }
+                        if (artistTracks.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { playback.playShuffled(artistTracks) }) { Text("Shuffle") }
+                                Button(onClick = { playback.playList(artistTracks, 0) }) { Text("Play") }
+                            }
+                        }
+                    }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         itemsIndexed(artistTracks, key = { _, t -> t.id }) { idx, track ->
                             TrackRow(
@@ -316,14 +337,19 @@ fun LibraryBrowseScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(onClick = { selectedAlbum = null }) { Text("← All Albums") }
-                        if (downloadable > 0) {
-                            OutlinedButton(onClick = {
-                                scope.launch {
-                                    onStatus("Downloading $downloadable track(s) offline...")
-                                    val (ok, fail) = repository.downloadTracksOffline(albumTracks)
-                                    onStatus("Saved $ok offline" + if (fail > 0) " ($fail failed)" else "")
-                                }
-                            }) { Text("Download ($downloadable)") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (albumTracks.isNotEmpty()) {
+                                OutlinedButton(onClick = { playback.playShuffled(albumTracks) }) { Text("Shuffle") }
+                            }
+                            if (downloadable > 0) {
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        onStatus("Downloading $downloadable track(s) offline...")
+                                        val (ok, fail) = repository.downloadTracksOffline(albumTracks)
+                                        onStatus("Saved $ok offline" + if (fail > 0) " ($fail failed)" else "")
+                                    }
+                                }) { Text("Offline ($downloadable)") }
+                            }
                         }
                     }
                     Text(
@@ -501,7 +527,8 @@ fun PlaylistsScreen(
                         }) { Text("Rename") }
                     }
                     if (list.isNotEmpty()) {
-                        Button(onClick = { playback.playList(list, 0) }) { Text("Play All") }
+                        OutlinedButton(onClick = { playback.playShuffled(list) }) { Text("Shuffle") }
+                        Button(onClick = { playback.playList(list, 0) }) { Text("Play") }
                     }
                 }
             }
@@ -736,7 +763,12 @@ fun PlaylistsScreen(
 }
 
 @Composable
-fun StatsScreen(repository: MusicRepository) {
+fun StatsScreen(
+    repository: MusicRepository,
+    playback: PlaybackManager,
+    onStatus: (String) -> Unit = {},
+) {
+    val scope = rememberCoroutineScope()
     var range by remember { mutableStateOf("month") }
     var stats by remember { mutableStateOf<StatsResponseDto?>(null) }
 
@@ -782,8 +814,24 @@ fun StatsScreen(repository: MusicRepository) {
                         Text("No plays recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     } else {
                         s.topTracks.forEachIndexed { idx, t ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${idx + 1}. ${t.title} — ${t.artist}", modifier = Modifier.weight(1f), maxLines = 1)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        scope.launch {
+                                            val track = repository.findTrack(t.trackId)
+                                            if (track != null) {
+                                                playback.playList(listOf(track), 0)
+                                            } else {
+                                                onStatus("Track not found in library")
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("${idx + 1}. ${t.title} - ${t.artist}", modifier = Modifier.weight(1f), maxLines = 1)
                                 Text("${t.plays}", color = MaterialTheme.colorScheme.primary)
                             }
                         }

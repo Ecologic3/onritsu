@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,18 +34,24 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +67,7 @@ import app.onritsu.android.player.PlaybackManager
 import app.onritsu.android.player.PlaybackUiState
 import app.onritsu.android.player.RepeatMode
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 
 private enum class PlayerTab { PLAYER, LYRICS, QUEUE, AUDIO }
 
@@ -70,11 +78,15 @@ fun NowPlayingSheet(
     repository: MusicRepository,
     playback: PlaybackManager,
     onClose: () -> Unit,
+    onStatus: (String) -> Unit = {},
 ) {
     val track = state.currentTrack ?: return
+    val scope = rememberCoroutineScope()
     var subTab by remember { mutableStateOf(PlayerTab.PLAYER) }
     var allowLrclib by remember { mutableStateOf(repository.prefs.allowLrclib) }
     var activeEqPreset by remember { mutableStateOf<String?>(null) }
+    var showSaveQueueDialog by remember { mutableStateOf(false) }
+    var saveQueueName by remember { mutableStateOf("Queued Mix") }
 
     val gradient = Brush.verticalGradient(
         colors = listOf(
@@ -268,7 +280,16 @@ fun NowPlayingSheet(
                         } else if (lyr != null && lyr.synced.isNotEmpty()) {
                             val curSec = state.positionMs / 1000.0
                             val activeIdx = lyr.synced.indexOfLast { it.t <= curSec + 0.15 }
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val lyricsListState = rememberLazyListState()
+                            LaunchedEffect(activeIdx) {
+                                if (activeIdx >= 0) {
+                                    lyricsListState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                                }
+                            }
+                            LazyColumn(
+                                state = lyricsListState,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 itemsIndexed(lyr.synced) { idx, line ->
                                     val active = idx == activeIdx
                                     Text(
@@ -299,49 +320,71 @@ fun NowPlayingSheet(
                 }
 
                 PlayerTab.QUEUE -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        itemsIndexed(state.queue) { idx, item ->
-                            val current = idx == state.currentIndex
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (state.queue.isNotEmpty()) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-                                    .clickable { playback.jumpToQueueIndex(idx) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        item.title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
-                                    )
-                                    Text(
-                                        item.artist,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                OutlinedButton(onClick = {
+                                    saveQueueName = "Queued Mix"
+                                    showSaveQueueDialog = true
+                                }) {
+                                    Text("Save as Playlist")
                                 }
-                                if (idx > 0) {
-                                    IconButton(onClick = { playback.moveQueueItem(idx, idx - 1) }) {
-                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                                TextButton(onClick = {
+                                    playback.clearQueue()
+                                    onClose()
+                                    onStatus("Queue cleared")
+                                }) {
+                                    Text("Clear Queue")
+                                }
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            itemsIndexed(state.queue) { idx, item ->
+                                val current = idx == state.currentIndex
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
+                                        .clickable { playback.jumpToQueueIndex(idx) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            item.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                        Text(
+                                            item.artist,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-                                }
-                                if (idx < state.queue.lastIndex) {
-                                    IconButton(onClick = { playback.moveQueueItem(idx, idx + 1) }) {
-                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                                    if (idx > 0) {
+                                        IconButton(onClick = { playback.moveQueueItem(idx, idx - 1) }) {
+                                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                                        }
                                     }
-                                }
-                                IconButton(onClick = { playback.removeFromQueue(idx) }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
+                                    if (idx < state.queue.lastIndex) {
+                                        IconButton(onClick = { playback.moveQueueItem(idx, idx + 1) }) {
+                                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    IconButton(onClick = { playback.removeFromQueue(idx) }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -399,7 +442,8 @@ fun NowPlayingSheet(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(null to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
                                     FilterChip(
-                                        selected = mins == null && !state.sleepEndOfTrack && state.sleepRemainingSec == 0,
+                                        selected = (mins == null && !state.sleepEndOfTrack && state.sleepRemainingSec == 0) ||
+                                            (mins != null && state.sleepPresetMins == mins && state.sleepRemainingSec > 0),
                                         onClick = { playback.setSleepTimer(mins) },
                                         label = { Text(label) },
                                     )
@@ -463,5 +507,40 @@ fun NowPlayingSheet(
                 }
             }
         }
+    }
+
+    if (showSaveQueueDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveQueueDialog = false },
+            title = { Text("Save Queue as Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = saveQueueName,
+                    onValueChange = { saveQueueName = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val name = saveQueueName.trim()
+                        val items = state.queue
+                        if (name.isNotEmpty() && items.isNotEmpty()) {
+                            showSaveQueueDialog = false
+                            scope.launch {
+                                repository.createPlaylistWithTracks(name, items)
+                                    .onSuccess { onStatus("Saved ${items.size} tracks to \"${it.name}\"") }
+                                    .onFailure { onStatus("Save failed: ${it.message}") }
+                            }
+                        }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveQueueDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }

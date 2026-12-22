@@ -144,8 +144,10 @@ class PlayerStore {
   evenVolume = $state<boolean>(readStoredBool('onritsu.even', true));
   eqEnabled = $state<boolean>(readStoredBool('onritsu.eq.enabled', false));
   eqBands = $state<number[]>(readStoredEq());
+  activeEqPreset = $state<string | null>(null);
   crossfadeSecs = $state<number>(Math.round(readStoredNumber('onritsu.crossfade', 0, 0, 12)));
   sleepEndAt = $state<number | null>(null);
+  sleepPresetMins = $state<number | null>(null);
   sleepEndOfTrack = $state<boolean>(false);
   sleepRemainingSec = $state<number>(0);
   waveformPeaks = $state<number[] | null>(null);
@@ -610,6 +612,21 @@ class PlayerStore {
     this.loadIndex(Math.max(0, Math.min(startIndex, tracks.length - 1)), true);
   }
 
+  playShuffled(tracks: Track[]) {
+    if (tracks.length === 0) return;
+    const shuffled = [...tracks];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    this.shuffle = true;
+    this.playList(shuffled, 0);
+  }
+
+  clearQueue() {
+    this.clearSession();
+  }
+
   enqueue(track: Track) {
     this.queue = [...this.queue, track];
     if (this.index === -1) {
@@ -815,6 +832,7 @@ class PlayerStore {
     const next = [...this.eqBands];
     next[idx] = clamped;
     this.eqBands = next;
+    this.activeEqPreset = null;
     try {
       localStorage.setItem('onritsu.eq.bands', JSON.stringify(next));
     } catch {
@@ -829,6 +847,7 @@ class PlayerStore {
     const preset = EQ_PRESETS[name];
     if (!preset) return;
     this.eqBands = [...preset];
+    this.activeEqPreset = name;
     this.setEqEnabled(name !== 'Flat');
     try {
       localStorage.setItem('onritsu.eq.bands', JSON.stringify(this.eqBands));
@@ -843,6 +862,7 @@ class PlayerStore {
       this.sleepInterval = null;
     }
     this.sleepEndAt = null;
+    this.sleepPresetMins = null;
     this.sleepEndOfTrack = false;
     this.sleepRemainingSec = 0;
 
@@ -851,6 +871,7 @@ class PlayerStore {
       return;
     }
     if (typeof minutes === 'number' && minutes > 0) {
+      this.sleepPresetMins = minutes;
       this.sleepEndAt = Date.now() + minutes * 60_000;
       this.sleepRemainingSec = minutes * 60;
       this.sleepInterval = window.setInterval(() => {

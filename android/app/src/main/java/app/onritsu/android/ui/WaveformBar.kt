@@ -71,7 +71,12 @@ fun WaveformBar(
 fun formatMs(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSec = ms / 1000L
-    val mins = totalSec / 60L
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
     val secs = totalSec % 60L
-    return "$mins:${secs.toString().padStart(2, '0')}"
+    return if (hours > 0L) {
+        "$hours:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+    } else {
+        "$mins:${secs.toString().padStart(2, '0')}"
+    }
 }

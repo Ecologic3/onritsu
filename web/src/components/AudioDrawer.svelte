@@ -1,15 +1,17 @@
 <script lang="ts">
-  import type { StreamQuality } from '../lib/api';
+  import { api, type StreamQuality } from '../lib/api';
   import { EQ_FREQS, EQ_PRESETS, player } from '../lib/player.svelte';
   import { formatSeconds } from '../lib/format';
 
   interface Props {
     open: boolean;
     onClose: () => void;
+    onStatus?: (msg: string) => void;
   }
 
-  let { open, onClose }: Props = $props();
+  let { open, onClose, onStatus }: Props = $props();
   let mode = $state<'queue' | 'lyrics' | 'audio'>('queue');
+  let lyricsContainer: HTMLDivElement | null = $state(null);
 
   function formatFreq(hz: number): string {
     return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
@@ -25,6 +27,29 @@
     }
     return idx;
   });
+
+  $effect(() => {
+    const idx = activeLyricIndex;
+    if (!open || mode !== 'lyrics' || idx < 0 || !lyricsContainer) return;
+    const activeEl = lyricsContainer.querySelector<HTMLElement>(`[data-lyric-idx="${idx}"]`);
+    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+
+  async function saveQueueAsPlaylist() {
+    if (player.queue.length === 0) return;
+    const name = window.prompt('Save current queue as playlist:', 'Queued Mix');
+    if (!name || !name.trim()) return;
+    try {
+      const created = await api.createPlaylist(name.trim());
+      await api.appendPlaylistTracks(
+        created.playlist.id,
+        player.queue.map((t) => t.id),
+      );
+      onStatus?.(`Saved ${player.queue.length} queued tracks to "${created.playlist.name}"`);
+    } catch (err) {
+      onStatus?.(err instanceof Error ? err.message : 'Failed saving queue');
+    }
+  }
 </script>
 
 {#if open}
@@ -46,6 +71,12 @@
 
     {#if mode === 'queue'}
       <div class="drawer-body">
+        {#if player.queue.length > 0}
+          <div class="q-toolbar">
+            <button class="chip" onclick={() => void saveQueueAsPlaylist()}>Save as Playlist</button>
+            <button class="chip" onclick={() => player.clearQueue()}>Clear Queue</button>
+          </div>
+        {/if}
         {#each player.queue as track, i (`${track.id}-${i}`)}
           <div class={['q-row', { current: i === player.index }]}>
             <button class="q-main" onclick={() => player.loadIndex(i, true)}>
@@ -83,9 +114,10 @@
         {:else if player.lyrics?.instrumental}
           <div class="muted">Instrumental track.</div>
         {:else if player.lyrics && player.lyrics.synced.length > 0}
-          <div class="lyrics-list">
+          <div class="lyrics-list" bind:this={lyricsContainer}>
             {#each player.lyrics.synced as line, i (`${line.t}-${i}`)}
               <button
+                data-lyric-idx={i}
                 class={['lyric-line', { active: i === activeLyricIndex }]}
                 onclick={() => player.seek(line.t)}
               >
@@ -182,11 +214,26 @@
             </span>
           </div>
           <div class="chip-row">
-            <button class="chip" onclick={() => player.setSleepTimer(null)}>Off</button>
-            <button class="chip" onclick={() => player.setSleepTimer(15)}>15m</button>
-            <button class="chip" onclick={() => player.setSleepTimer(30)}>30m</button>
-            <button class="chip" onclick={() => player.setSleepTimer(60)}>60m</button>
-            <button class="chip" onclick={() => player.setSleepTimer('end')}>Track end</button>
+            <button
+              class={['chip', { active: !player.sleepEndOfTrack && player.sleepRemainingSec === 0 }]}
+              onclick={() => player.setSleepTimer(null)}
+            >Off</button>
+            <button
+              class={['chip', { active: player.sleepPresetMins === 15 && player.sleepRemainingSec > 0 }]}
+              onclick={() => player.setSleepTimer(15)}
+            >15m</button>
+            <button
+              class={['chip', { active: player.sleepPresetMins === 30 && player.sleepRemainingSec > 0 }]}
+              onclick={() => player.setSleepTimer(30)}
+            >30m</button>
+            <button
+              class={['chip', { active: player.sleepPresetMins === 60 && player.sleepRemainingSec > 0 }]}
+              onclick={() => player.setSleepTimer(60)}
+            >60m</button>
+            <button
+              class={['chip', { active: player.sleepEndOfTrack }]}
+              onclick={() => player.setSleepTimer('end')}
+            >Track end</button>
           </div>
         </div>
 
@@ -201,7 +248,10 @@
           </label>
           <div class="chip-row">
             {#each Object.keys(EQ_PRESETS) as preset (preset)}
-              <button class="chip" onclick={() => player.applyEqPreset(preset)}>{preset}</button>
+              <button
+                class={['chip', { active: player.activeEqPreset === preset }]}
+                onclick={() => player.applyEqPreset(preset)}
+              >{preset}</button>
             {/each}
           </div>
           <div class="eq-grid">
@@ -278,6 +328,13 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .q-toolbar {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
   }
   .q-row {
     display: flex;

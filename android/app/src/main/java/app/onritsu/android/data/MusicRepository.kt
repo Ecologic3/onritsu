@@ -432,6 +432,20 @@ class MusicRepository(private val context: Context) {
         return ent
     }
 
+    suspend fun findTrack(trackId: String): TrackEntity? =
+        dao.getTrackById(trackId) ?: dao.getTrackById("remote_$trackId")
+
+    suspend fun createPlaylistWithTracks(name: String, tracks: List<TrackEntity>): Result<PlaylistEntity> =
+        runCatching {
+            val clean = name.trim()
+            require(clean.isNotEmpty()) { "Playlist name cannot be empty" }
+            val created = createPlaylist(clean)
+            if (tracks.isNotEmpty()) {
+                reorderPlaylistTracks(created, tracks)
+            }
+            created
+        }
+
     suspend fun renamePlaylist(playlist: PlaylistEntity, newName: String): Result<Unit> = runCatching {
         val clean = newName.trim()
         require(clean.isNotEmpty()) { "Playlist name cannot be empty" }

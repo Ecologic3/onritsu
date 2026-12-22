@@ -5,10 +5,11 @@
   interface Props {
     setupRequired: boolean;
     defaultMusicDir: string | null;
+    libraryCount?: number;
     onAuthenticated: (user: UserInfo) => void;
   }
 
-  let { setupRequired, defaultMusicDir, onAuthenticated }: Props = $props();
+  let { setupRequired, defaultMusicDir, libraryCount = 0, onAuthenticated }: Props = $props();
 
   let mode = $state<'login' | 'register'>('login');
   let username = $state('');
@@ -37,11 +38,12 @@
     error = null;
     try {
       if (setupRequired) {
+        const sendLib = libraryCount === 0 && Boolean(libraryPath.trim());
         const res = await api.setup({
           username,
           password,
-          library_name: libraryPath.trim() ? libraryName : undefined,
-          library_path: libraryPath.trim() || undefined,
+          library_name: sendLib ? libraryName : undefined,
+          library_path: sendLib ? libraryPath.trim() : undefined,
         });
         onAuthenticated(res.user);
       } else if (mode === 'register') {
@@ -107,15 +109,21 @@
       </label>
 
       {#if setupRequired}
-        <div class="divider">Optional initial shared music folder</div>
-        <label>
-          <span>Library Name</span>
-          <input type="text" bind:value={libraryName} placeholder="Music" />
-        </label>
-        <label>
-          <span>Folder Path (server filesystem)</span>
-          <input type="text" bind:value={libraryPath} placeholder="/srv/media/music" />
-        </label>
+        {#if libraryCount > 0}
+          <div class="ready-note">
+            {libraryCount} music {libraryCount === 1 ? 'library is' : 'libraries are'} already indexed and ready to play.
+          </div>
+        {:else}
+          <div class="divider">Optional initial shared music folder</div>
+          <label>
+            <span>Library Name</span>
+            <input type="text" bind:value={libraryName} placeholder="Music" />
+          </label>
+          <label>
+            <span>Folder Path (server filesystem)</span>
+            <input type="text" bind:value={libraryPath} placeholder="/srv/media/music" />
+          </label>
+        {/if}
       {/if}
 
       <button class="submit" type="submit" disabled={busy}>
@@ -189,9 +197,9 @@
   .err {
     padding: 10px 12px;
     border-radius: 9px;
-    background: rgba(248, 113, 113, 0.12);
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    color: #fca5a5;
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger);
     font-size: 0.85rem;
   }
   .form {
@@ -224,6 +232,14 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--text-muted);
+  }
+  .ready-note {
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    font-size: 0.84rem;
+    color: var(--text);
   }
   .submit {
     margin-top: 6px;

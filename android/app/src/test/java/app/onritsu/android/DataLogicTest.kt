@@ -7,6 +7,7 @@ import app.onritsu.android.data.api.OnritsuApiClient
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.LocalScanner
 import app.onritsu.android.data.local.LocalWaveformGenerator
+import app.onritsu.android.ui.formatMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -131,5 +132,13 @@ class DataLogicTest {
         assertEquals(LocalWaveformGenerator.BUCKETS, peaks.size)
         assertTrue(peaks.last() > peaks.first())
         assertTrue(peaks.all { it in 0.1f..1.0f })
+    }
+
+    @Test
+    fun formatsDurationsIncludingLongHourTracks() {
+        assertEquals("0:00", formatMs(0L))
+        assertEquals("0:09", formatMs(9_000L))
+        assertEquals("4:12", formatMs(252_000L))
+        assertEquals("1:05:03", formatMs(3_903_000L))
     }
 }

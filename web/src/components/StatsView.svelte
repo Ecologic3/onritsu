@@ -1,12 +1,28 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type StatsResponse } from '../lib/api';
+  import { player } from '../lib/player.svelte';
+
+  interface Props {
+    onOpenArtist?: (artist: string) => void;
+  }
+
+  let { onOpenArtist }: Props = $props();
 
   type Range = 'week' | 'month' | 'year' | 'all';
 
   let range = $state<Range>('month');
   let stats = $state<StatsResponse | null>(null);
   let error = $state<string | null>(null);
+
+  async function playTopTrack(trackId: string) {
+    try {
+      const tr = await api.track(trackId);
+      player.playList([tr], 0);
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Unable to play track';
+    }
+  }
 
   const maxDailyPlays = $derived(
     stats && stats.daily.length > 0 ? Math.max(1, ...stats.daily.map((d) => d.plays)) : 1,
@@ -85,14 +101,14 @@
       <div class="card">
         <h2>Top Tracks</h2>
         {#each stats.top_tracks as t, idx (t.track_id)}
-          <div class="rank-row">
+          <button type="button" class="rank-row interactive" onclick={() => void playTopTrack(t.track_id)}>
             <span class="rank">{idx + 1}</span>
             <div class="meta">
               <div class="title">{t.title}</div>
               <div class="sub">{t.artist}</div>
             </div>
             <span class="count">{t.plays} plays</span>
-          </div>
+          </button>
         {:else}
           <div class="muted">No plays recorded in this period yet.</div>
         {/each}
@@ -101,14 +117,18 @@
       <div class="card">
         <h2>Top Artists</h2>
         {#each stats.top_artists as a, idx (a.artist)}
-          <div class="rank-row">
+          <button
+            type="button"
+            class={['rank-row', { interactive: Boolean(onOpenArtist) }]}
+            onclick={() => onOpenArtist?.(a.artist)}
+          >
             <span class="rank">{idx + 1}</span>
             <div class="meta">
               <div class="title">{a.artist}</div>
               <div class="sub">{formatHoursMinutes(a.listened_ms)}</div>
             </div>
             <span class="count">{a.plays} plays</span>
-          </div>
+          </button>
         {:else}
           <div class="muted">No artist stats yet.</div>
         {/each}
@@ -217,11 +237,24 @@
     color: var(--text-muted);
   }
   .rank-row {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    color: inherit;
+    text-align: left;
+    font: inherit;
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 7px 0;
-    border-bottom: 1px solid var(--border);
+    padding: 7px 6px;
+    border-radius: 6px;
+  }
+  .rank-row.interactive {
+    cursor: pointer;
+  }
+  .rank-row.interactive:hover {
+    background: var(--bg-hover);
   }
   .rank-row:last-child {
     border-bottom: none;
@@ -258,6 +291,6 @@
     font-size: 0.86rem;
   }
   .err {
-    color: #fca5a5;
+    color: var(--danger);
   }
 </style>

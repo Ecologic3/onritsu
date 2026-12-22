@@ -7,6 +7,11 @@
   --border: rgba(255, 255, 255, 0.08);
   --text: #f2f4f8;
   --text-muted: #98a2b3;
+  --wave-inactive: rgba(255, 255, 255, 0.18);
+  --wave-hover: rgba(255, 255, 255, 0.45);
+  --danger: #fca5a5;
+  --danger-bg: rgba(248, 113, 113, 0.12);
+  --danger-border: rgba(248, 113, 113, 0.35);
   /* Dynamic album-art accent variables (updated at runtime per playing track) */
   --accent: #4cc9f0;
   --accent-soft: rgba(76, 201, 240, 0.14);
@@ -23,6 +28,11 @@
   --border: rgba(15, 23, 42, 0.11);
   --text: #101828;
   --text-muted: #475467;
+  --wave-inactive: rgba(15, 23, 42, 0.16);
+  --wave-hover: rgba(15, 23, 42, 0.38);
+  --danger: #dc2626;
+  --danger-bg: rgba(220, 38, 38, 0.09);
+  --danger-border: rgba(220, 38, 38, 0.32);
   --accent: #0284c7;
   --accent-soft: rgba(2, 132, 199, 0.13);
 }

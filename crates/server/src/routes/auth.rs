@@ -118,12 +118,11 @@ pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
                 .into_response();
         }
     };
-    let has_libraries: bool = state
+    let library_count: i64 = state
         .db
         .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get::<_, i64>(0)))
-        .unwrap_or(0)
-        > 0;
-    let default_music_dir = if has_libraries {
+        .unwrap_or(0);
+    let default_music_dir = if library_count > 0 {
         None
     } else {
         state
@@ -138,6 +137,7 @@ pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
         Json(serde_json::json!({
             "setup_required": users == 0,
             "default_music_dir": default_music_dir,
+            "library_count": library_count,
         })),
     )
         .into_response()

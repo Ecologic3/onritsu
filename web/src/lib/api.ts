@@ -35,6 +35,7 @@ export interface LibraryMember {
 export interface SetupStatus {
   setup_required: boolean;
   default_music_dir: string | null;
+  library_count?: number;
 }
 
 export interface UserInfo {

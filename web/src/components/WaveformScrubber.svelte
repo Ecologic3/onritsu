@@ -49,7 +49,10 @@
     ctx.clearRect(0, 0, width, height);
 
     const bars = peaks && peaks.length > 0 ? peaks : Array.from({ length: 80 }, () => 0.25);
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#4cc9f0';
+    const styles = getComputedStyle(document.documentElement);
+    const accent = styles.getPropertyValue('--accent').trim() || '#4cc9f0';
+    const inactive = styles.getPropertyValue('--wave-inactive').trim() || 'rgba(255, 255, 255, 0.18)';
+    const hoverColor = styles.getPropertyValue('--wave-hover').trim() || 'rgba(255, 255, 255, 0.45)';
     const gap = 1.5;
     const barW = Math.max(1.5, (width - gap * (bars.length - 1)) / bars.length);
 
@@ -63,9 +66,9 @@
       if (ratio <= progress) {
         ctx.fillStyle = accent;
       } else if (hoverRatio !== null && ratio <= hoverRatio) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.fillStyle = hoverColor;
       } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.fillStyle = inactive;
       }
       ctx.beginPath();
       ctx.roundRect(x, y, barW, h, 2);

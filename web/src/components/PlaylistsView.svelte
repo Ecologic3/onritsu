@@ -182,6 +182,7 @@
       </div>
       <div class="actions">
         {#if activeTracks.length > 0}
+          <button class="ghost-btn" onclick={() => player.playShuffled(activeTracks)}>Shuffle</button>
           <button class="primary-btn" onclick={() => player.playList(activeTracks, 0)}>Play All</button>
         {/if}
         {#if activeKind === 'custom' && !renaming}
@@ -225,6 +226,8 @@
               >
                 {track.is_favorite ? '♥' : '♡'}
               </button>
+              <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
+              <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
               {#if activeKind === 'custom'}
                 <button class="icon-btn" onclick={() => moveTrack(i, -1)} title="Move up">↑</button>
                 <button class="icon-btn" onclick={() => moveTrack(i, 1)} title="Move down">↓</button>
@@ -513,8 +516,8 @@
     font-size: 0.84rem;
   }
   .ghost-btn.danger {
-    color: #fca5a5;
-    border-color: rgba(248, 113, 113, 0.35);
+    color: var(--danger);
+    border-color: var(--danger-border);
   }
   .banner {
     padding: 10px 14px;
@@ -522,8 +525,8 @@
     font-size: 0.86rem;
   }
   .banner.err {
-    background: rgba(248, 113, 113, 0.12);
-    color: #fca5a5;
+    background: var(--danger-bg);
+    color: var(--danger);
   }
   .banner.info {
     background: var(--accent-soft);

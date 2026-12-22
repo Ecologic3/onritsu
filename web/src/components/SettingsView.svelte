@@ -478,8 +478,8 @@
     margin-left: 6px;
   }
   .pill.warn {
-    background: rgba(248, 113, 113, 0.16);
-    color: #f87171;
+    background: var(--danger-bg);
+    color: var(--danger);
   }
   .primary-btn {
     border: none;
@@ -505,15 +505,15 @@
     border-color: var(--accent);
   }
   .ghost-btn.danger {
-    color: #fca5a5;
-    border-color: rgba(248, 113, 113, 0.35);
+    color: var(--danger);
+    border-color: var(--danger-border);
   }
   .banner.err {
     padding: 10px 14px;
     border-radius: 9px;
-    background: rgba(248, 113, 113, 0.12);
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    color: #fca5a5;
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger);
   }
   .banner.info {
     padding: 10px 14px;
