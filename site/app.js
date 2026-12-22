@@ -198,7 +198,9 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   let speed = typeof saved?.speed === 'number' && saved.speed >= 0.5 && saved.speed <= 2.0
     ? saved.speed
     : 1.0;
-  let theme = saved?.theme === 'light' ? 'light' : 'dark';
+  let theme = saved?.theme === 'light' || saved?.theme === 'dark'
+    ? saved.theme
+    : (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
   let activePreset = typeof saved?.eqPreset === 'string' && (saved.eqPreset === '' || EQ_PRESETS[saved.eqPreset])
     ? saved.eqPreset
     : 'Bass Boost';
@@ -896,6 +898,26 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     renderAstraButtons(dt, phase);
     requestAnimationFrame(tick);
   }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      playing = !playing;
+      saveState();
+      syncUi();
+      syncAudioPlayback();
+    } else if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
+      e.preventDefault();
+      const delta = (e.code === 'ArrowRight' ? 5 : -5) / TRACKS[activeIdx].duration;
+      progress = Math.max(0, Math.min(0.995, progress + delta));
+      seqStep = Math.floor((progress * TRACKS[activeIdx].duration * TRACKS[activeIdx].bpm) / 15) % 16;
+      saveState();
+      updatePlaybackFrame(performance.now() / 1000);
+    }
+  });
 
   window.addEventListener('resize', () => updatePlaybackFrame(performance.now() / 1000));
   syncUi();
