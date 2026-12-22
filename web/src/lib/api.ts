@@ -105,6 +105,7 @@ export interface AlbumSummary {
   track_count: number;
   total_duration_ms: number;
   cover_track_id: string | null;
+  is_singles: boolean;
 }
 
 export interface FolderEntry {
@@ -319,6 +320,8 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiJson<{ tracks: Track[]; count: number }>(`/api/v1/tracks${suffix}`);
   },
+  track: (trackId: string) =>
+    apiJson<Track>(`/api/v1/tracks/${encodeURIComponent(trackId)}`),
   artists: () => apiJson<{ artists: ArtistSummary[] }>('/api/v1/artists'),
   albums: () => apiJson<{ albums: AlbumSummary[] }>('/api/v1/albums'),
   folders: (path = '') => {

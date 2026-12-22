@@ -14,6 +14,7 @@ export const EQ_PRESETS: Record<string, number[]> = {
 
 const DEFAULT_ACCENT = '#4cc9f0';
 const DEFAULT_ACCENT_SOFT = 'rgba(76, 201, 240, 0.14)';
+let accentRequestSeq = 0;
 
 function applyAccentColor(hex: string, rgb: [number, number, number]) {
   const root = document.documentElement;
@@ -21,10 +22,18 @@ function applyAccentColor(hex: string, rgb: [number, number, number]) {
   root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.16)`);
 }
 
+function resetAccentColor() {
+  accentRequestSeq += 1;
+  document.documentElement.style.setProperty('--accent', DEFAULT_ACCENT);
+  document.documentElement.style.setProperty('--accent-soft', DEFAULT_ACCENT_SOFT);
+}
+
 function extractAccentFromCover(url: string) {
+  const reqId = ++accentRequestSeq;
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
+    if (reqId !== accentRequestSeq) return;
     try {
       const canvas = document.createElement('canvas');
       canvas.width = 16;
@@ -63,10 +72,16 @@ function extractAccentFromCover(url: string) {
       const hex = `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
       applyAccentColor(hex, [r, g, b]);
     } catch {
+      if (reqId === accentRequestSeq) {
+        applyAccentColor(DEFAULT_ACCENT, [76, 201, 240]);
+      }
+    }
+  };
+  img.onerror = () => {
+    if (reqId === accentRequestSeq) {
       applyAccentColor(DEFAULT_ACCENT, [76, 201, 240]);
     }
   };
-  img.onerror = () => applyAccentColor(DEFAULT_ACCENT, [76, 201, 240]);
   img.src = url;
 }
 
@@ -79,14 +94,26 @@ function readStoredBool(key: string, fallback: boolean): boolean {
   }
 }
 
-function readStoredNumber(key: string, fallback: number): number {
+function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
   try {
     const v = localStorage.getItem(key);
     const n = v === null ? NaN : Number(v);
-    return Number.isFinite(n) ? n : fallback;
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
   } catch {
     return fallback;
   }
+}
+
+function readStoredQuality(): StreamQuality {
+  try {
+    const v = localStorage.getItem('onritsu.quality');
+    if (v === 'original' || v === 'high' || v === 'medium' || v === 'low') {
+      return v;
+    }
+  } catch {
+    // ignore
+  }
+  return 'original';
 }
 
 function readStoredEq(): number[] {
@@ -109,28 +136,20 @@ class PlayerStore {
   playing = $state<boolean>(false);
   currentTime = $state<number>(0);
   duration = $state<number>(0);
-  volume = $state<number>(readStoredNumber('onritsu.volume', 0.85));
+  volume = $state<number>(readStoredNumber('onritsu.volume', 0.85, 0, 1));
   muted = $state<boolean>(false);
   shuffle = $state<boolean>(false);
   repeat = $state<RepeatMode>('off');
-  speed = $state<number>(readStoredNumber('onritsu.speed', 1.0));
+  speed = $state<number>(readStoredNumber('onritsu.speed', 1.0, 0.5, 2.0));
   evenVolume = $state<boolean>(readStoredBool('onritsu.even', true));
   eqEnabled = $state<boolean>(readStoredBool('onritsu.eq.enabled', false));
   eqBands = $state<number[]>(readStoredEq());
-  crossfadeSecs = $state<number>(readStoredNumber('onritsu.crossfade', 0));
+  crossfadeSecs = $state<number>(Math.round(readStoredNumber('onritsu.crossfade', 0, 0, 12)));
   sleepEndAt = $state<number | null>(null);
   sleepEndOfTrack = $state<boolean>(false);
   sleepRemainingSec = $state<number>(0);
   waveformPeaks = $state<number[] | null>(null);
-  streamQuality = $state<StreamQuality>(
-    ((() => {
-      try {
-        return localStorage.getItem('onritsu.quality');
-      } catch {
-        return null;
-      }
-    })() as StreamQuality) || 'original',
-  );
+  streamQuality = $state<StreamQuality>(readStoredQuality());
   allowLrclib = $state<boolean>(readStoredBool('onritsu.lrclib', false));
   lyrics = $state<LyricsResponse | null>(null);
   lyricsLoading = $state<boolean>(false);
@@ -229,8 +248,39 @@ class PlayerStore {
     this.decks = [a, b];
     this.initAudioGraph(a, b);
     this.setupMediaSession();
+    window.addEventListener('pagehide', this.handlePageHide);
     return this.decks;
   }
+
+  private handlePageHide = () => {
+    const track = this.currentTrack;
+    if (!track || this.listenedMs < 8000) return;
+    const body = JSON.stringify({
+      plays: [
+        {
+          track_id: track.id,
+          started_at: this.playSessionStartedAt || Math.floor(Date.now() / 1000),
+          listened_ms: Math.round(this.listenedMs),
+          duration_ms: track.duration_ms || Math.round(this.duration * 1000),
+          completed: false,
+          skipped: false,
+          source: 'web',
+        },
+      ],
+    });
+    this.listenedMs = 0;
+    try {
+      void fetch('/api/v1/plays', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true,
+      });
+    } catch {
+      // ignore unload errors
+    }
+  };
 
   private initAudioGraph(a: HTMLAudioElement, b: HTMLAudioElement) {
     try {
@@ -335,8 +385,7 @@ class PlayerStore {
     if (track.has_cover) {
       extractAccentFromCover(api.coverUrl(track.id, 128));
     } else {
-      document.documentElement.style.setProperty('--accent', DEFAULT_ACCENT);
-      document.documentElement.style.setProperty('--accent-soft', DEFAULT_ACCENT_SOFT);
+      resetAccentColor();
     }
 
     if (!('mediaSession' in navigator)) return;
@@ -348,6 +397,23 @@ class PlayerStore {
         ? [{ src: api.coverUrl(track.id, 512), sizes: '512x512', type: 'image/jpeg' }]
         : [],
     });
+  }
+
+  private refreshReplayGainIfMissing(track: Track) {
+    if (track.replay_gain_db != null) return;
+    const tid = track.id;
+    void api
+      .track(tid)
+      .then((fresh) => {
+        if (fresh.replay_gain_db == null) return;
+        this.queue = this.queue.map((t) =>
+          t.id === tid ? { ...t, replay_gain_db: fresh.replay_gain_db } : t,
+        );
+        if (this.currentTrack?.id === tid) {
+          this.applyEvenVolumeForTrack(fresh, this.activeDeck);
+        }
+      })
+      .catch(() => {});
   }
 
   private flushPlayEvent(completed: boolean, skipped: boolean) {
@@ -410,11 +476,37 @@ class PlayerStore {
   }
 
   setStreamQuality(q: StreamQuality) {
+    if (this.streamQuality === q) return;
     this.streamQuality = q;
     try {
       localStorage.setItem('onritsu.quality', q);
     } catch {
       // ignore
+    }
+    // Clear preloaded standby stream so next track uses the new quality.
+    this.preloadedNextId = null;
+    if (this.decks) {
+      this.standbyAudio.pause();
+      this.standbyAudio.removeAttribute('src');
+    }
+    const track = this.currentTrack;
+    if (track && this.decks) {
+      const el = this.activeAudio;
+      const resumeAt = el.currentTime || this.currentTime;
+      const wasPlaying = this.playing || !el.paused;
+      el.src = api.streamUrl(track.id, q);
+      el.playbackRate = this.speed;
+      const onReady = () => {
+        el.removeEventListener('loadedmetadata', onReady);
+        if (resumeAt > 0 && Number.isFinite(el.duration)) {
+          el.currentTime = Math.min(resumeAt, Math.max(0, el.duration - 0.5));
+        }
+        if (wasPlaying) {
+          void el.play().catch(() => {});
+        }
+      };
+      el.addEventListener('loadedmetadata', onReady);
+      el.load();
     }
   }
 
@@ -598,6 +690,7 @@ class PlayerStore {
     el.src = api.streamUrl(track.id, this.streamQuality);
     el.playbackRate = this.speed;
     this.applyEvenVolumeForTrack(track);
+    this.refreshReplayGainIfMissing(track);
     this.updateMediaMetadata(track);
     this.updateMediaSessionState();
     this.loadWaveform(track.id);
@@ -901,8 +994,14 @@ class PlayerStore {
         // ignore
       }
     }
-    document.documentElement.style.setProperty('--accent', DEFAULT_ACCENT);
-    document.documentElement.style.setProperty('--accent-soft', DEFAULT_ACCENT_SOFT);
+    resetAccentColor();
+  }
+
+  removeTrackById(trackId: string) {
+    const idx = this.queue.findIndex((t) => t.id === trackId);
+    if (idx !== -1) {
+      this.removeFromQueue(idx);
+    }
   }
 }
 

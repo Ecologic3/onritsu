@@ -23,6 +23,8 @@
   let activeTracks = $state<Track[]>([]);
 
   let newName = $state('');
+  let renaming = $state(false);
+  let renameDraft = $state('');
   let showImport = $state(false);
   let importName = $state('');
   let importContent = $state('');
@@ -44,6 +46,8 @@
     activeKind = 'custom';
     activeId = pl.id;
     activeTitle = pl.name;
+    renaming = false;
+    renameDraft = pl.name;
     const res = await api.getPlaylist(pl.id);
     activeTracks = res.tracks;
   }
@@ -52,8 +56,40 @@
     activeKind = 'smart';
     activeId = sp.kind;
     activeTitle = sp.name;
+    renaming = false;
     const res = await api.getSmartPlaylist(sp.kind);
     activeTracks = res.tracks;
+  }
+
+  async function handleRename(e: Event) {
+    e.preventDefault();
+    if (activeKind !== 'custom' || !activeId || !renameDraft.trim()) return;
+    errorMsg = null;
+    try {
+      const nextName = renameDraft.trim();
+      await api.renamePlaylist(activeId, nextName);
+      activeTitle = nextName;
+      renaming = false;
+      statusMsg = `Renamed playlist to "${nextName}"`;
+      await loadLists();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed renaming playlist';
+    }
+  }
+
+  async function movePlaylistCard(idx: number, delta: number) {
+    const target = idx + delta;
+    if (target < 0 || target >= playlists.length) return;
+    const next = [...playlists];
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    playlists = next;
+    try {
+      await api.reorderPlaylists(next.map((p) => p.id));
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed reordering playlists';
+      await loadLists();
+    }
   }
 
   async function handleCreate(e: Event) {
@@ -86,10 +122,12 @@
   }
 
   async function handleDeletePlaylist(id: string) {
+    if (!window.confirm(`Delete playlist "${activeTitle}"?`)) return;
     await api.deletePlaylist(id);
     if (activeId === id) {
       activeKind = null;
       activeId = null;
+      renaming = false;
     }
     await loadLists();
   }
@@ -131,14 +169,29 @@
   {#if activeKind && activeId}
     <div class="head">
       <div>
-        <button class="ghost-btn" onclick={() => { activeKind = null; activeId = null; }}>← All Playlists</button>
-        <h1>{activeTitle}</h1>
+        <button class="ghost-btn" onclick={() => { activeKind = null; activeId = null; renaming = false; }}>← All Playlists</button>
+        {#if renaming && activeKind === 'custom'}
+          <form class="rename-form" onsubmit={handleRename}>
+            <input type="text" bind:value={renameDraft} required />
+            <button type="submit" class="primary-btn">Save</button>
+            <button type="button" class="ghost-btn" onclick={() => { renaming = false; }}>Cancel</button>
+          </form>
+        {:else}
+          <h1>{activeTitle}</h1>
+        {/if}
       </div>
       <div class="actions">
         {#if activeTracks.length > 0}
           <button class="primary-btn" onclick={() => player.playList(activeTracks, 0)}>Play All</button>
         {/if}
-        {#if activeKind === 'custom'}
+        {#if activeKind === 'custom' && !renaming}
+          <button
+            class="ghost-btn"
+            onclick={() => {
+              renameDraft = activeTitle;
+              renaming = true;
+            }}
+          >Rename</button>
           <button class="ghost-btn danger" onclick={() => handleDeletePlaylist(activeId!)}>Delete</button>
         {/if}
       </div>
@@ -216,11 +269,29 @@
     {/if}
 
     <div class="card-grid">
-      {#each playlists as pl (pl.id)}
-        <button class="pl-card" onclick={() => openCustom(pl)}>
-          <div class="pl-name">{pl.name}</div>
-          <div class="pl-count">{pl.track_count} tracks</div>
-        </button>
+      {#each playlists as pl, i (pl.id)}
+        <div class="pl-card-wrap">
+          <button class="pl-card" onclick={() => openCustom(pl)}>
+            <div class="pl-name">{pl.name}</div>
+            <div class="pl-count">{pl.track_count} tracks</div>
+          </button>
+          {#if playlists.length > 1}
+            <div class="pl-order">
+              <button
+                class="icon-btn"
+                disabled={i === 0}
+                onclick={() => movePlaylistCard(i, -1)}
+                title="Move earlier"
+              >←</button>
+              <button
+                class="icon-btn"
+                disabled={i === playlists.length - 1}
+                onclick={() => movePlaylistCard(i, 1)}
+                title="Move later"
+              >→</button>
+            </div>
+          {/if}
+        </div>
       {:else}
         <div class="muted">No custom playlists yet. Create one above or import an .m3u8 file.</div>
       {/each}
@@ -259,6 +330,27 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
     gap: 12px;
+  }
+  .pl-card-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  .pl-card-wrap .pl-card {
+    flex: 1;
+  }
+  .pl-order {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 2px;
+  }
+  .rename-form {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 6px;
   }
   .pl-card {
     all: unset;

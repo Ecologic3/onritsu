@@ -213,14 +213,14 @@
     }
   }
 
-  async function openAlbum(name: string, artist: string) {
-    selectedAlbum = name;
+  async function openAlbum(album: AlbumSummary) {
+    selectedAlbum = album.name;
     selectedArtist = null;
     try {
       const res = await api.tracks({
-        album: name === 'Singles' ? undefined : name,
-        no_album: name === 'Singles',
-        album_artist: artist,
+        album: album.is_singles ? undefined : album.name,
+        no_album: album.is_singles,
+        album_artist: album.artist,
       });
       tracks = res.tracks;
     } catch (err) {
@@ -620,8 +620,8 @@
           {:else}
             <h1>Albums</h1>
             <div class="media-grid">
-              {#each albums as album (`${album.artist}-${album.name}`)}
-                <button class="media-card" onclick={() => openAlbum(album.name, album.artist)}>
+              {#each albums as album (`${album.artist}-${album.name}-${album.is_singles ? 's' : 'a'}`)}
+                <button class="media-card" onclick={() => openAlbum(album)}>
                   <div class="cover-box">
                     {#if album.cover_track_id}
                       <img src={api.coverUrl(album.cover_track_id, 256)} alt="" loading="lazy" />
@@ -762,8 +762,22 @@
         track={editingTrack}
         onSaved={(updated) => {
           tracks = tracks.map((t) => (t.id === updated.id ? updated : t));
+          folderListing = {
+            ...folderListing,
+            tracks: folderListing.tracks.map((t) => (t.id === updated.id ? updated : t)),
+          };
           player.updateTrack(updated);
           statusBanner = `Saved tags directly into "${updated.title}"`;
+          editingTrack = null;
+        }}
+        onDeleted={(trackId) => {
+          tracks = tracks.filter((t) => t.id !== trackId);
+          folderListing = {
+            ...folderListing,
+            tracks: folderListing.tracks.filter((t) => t.id !== trackId),
+          };
+          player.removeTrackById(trackId);
+          statusBanner = 'Deleted track from disk and library';
           editingTrack = null;
         }}
         onClose={() => { editingTrack = null; }}

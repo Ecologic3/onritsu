@@ -9,11 +9,31 @@
   let { peaks, currentTime, duration, onSeek }: Props = $props();
   let canvasEl: HTMLCanvasElement | null = $state(null);
   let hoverRatio = $state<number | null>(null);
+  let dragging = $state(false);
+  let dragRatio = $state<number | null>(null);
+  let sizeTick = $state(0);
 
-  const progress = $derived(duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0);
+  const progress = $derived(
+    dragging && dragRatio !== null
+      ? dragRatio
+      : duration > 0
+        ? Math.max(0, Math.min(1, currentTime / duration))
+        : 0,
+  );
 
   $effect(() => {
     const canvas = canvasEl;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      sizeTick += 1;
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  });
+
+  $effect(() => {
+    const canvas = canvasEl;
+    void sizeTick;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
     const width = canvas.clientWidth || 320;
@@ -56,12 +76,45 @@
   function ratioFromEvent(e: PointerEvent): number {
     if (!canvasEl) return 0;
     const rect = canvasEl.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
     return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   }
 
   function handlePointerDown(e: PointerEvent) {
     if (duration <= 0) return;
-    onSeek(ratioFromEvent(e) * duration);
+    const ratio = ratioFromEvent(e);
+    dragging = true;
+    dragRatio = ratio;
+    try {
+      canvasEl?.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unsupported
+    }
+    onSeek(ratio * duration);
+  }
+
+  function handlePointerMove(e: PointerEvent) {
+    const ratio = ratioFromEvent(e);
+    hoverRatio = ratio;
+    if (dragging && duration > 0) {
+      dragRatio = ratio;
+      onSeek(ratio * duration);
+    }
+  }
+
+  function finishDrag(e: PointerEvent) {
+    if (!dragging) return;
+    if (duration > 0) {
+      const ratio = ratioFromEvent(e);
+      onSeek(ratio * duration);
+    }
+    dragging = false;
+    dragRatio = null;
+    try {
+      canvasEl?.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   }
 </script>
 
@@ -69,8 +122,12 @@
   bind:this={canvasEl}
   class="wave"
   onpointerdown={handlePointerDown}
-  onpointermove={(e) => { hoverRatio = ratioFromEvent(e); }}
-  onpointerleave={() => { hoverRatio = null; }}
+  onpointermove={handlePointerMove}
+  onpointerup={finishDrag}
+  onpointercancel={finishDrag}
+  onpointerleave={() => {
+    if (!dragging) hoverRatio = null;
+  }}
   aria-label="Waveform seek bar"
 ></canvas>
 

@@ -24,6 +24,7 @@
   let impUrl = $state('');
   let impResults = $state<Array<{ id: string; title: string; artist?: string; duration_ms?: number }>>([]);
   let impJobs = $state<Array<{ id: string; status: string; title?: string; error?: string }>>([]);
+  let refreshingJobs = $state(false);
 
   // Admin add importer form
   let newImpName = $state('');
@@ -106,14 +107,27 @@
     }
   }
 
+  async function refreshJobs() {
+    if (!activeImporterId) return;
+    refreshingJobs = true;
+    errorMsg = null;
+    try {
+      const j = await api.importerJobs(activeImporterId);
+      impJobs = j.jobs ?? [];
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed loading importer jobs';
+    } finally {
+      refreshingJobs = false;
+    }
+  }
+
   async function handleTriggerImport(opts: { id?: string; url?: string }) {
     if (!activeImporterId || !targetLibraryId) return;
     errorMsg = null;
     try {
       await api.importerTrigger(activeImporterId, { ...opts, library_id: targetLibraryId });
       statusMsg = 'Import job submitted to sidecar importer.';
-      const j = await api.importerJobs(activeImporterId);
-      impJobs = j.jobs ?? [];
+      await refreshJobs();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed starting import job';
     }
@@ -175,11 +189,28 @@
 
     {#if importers.length > 0}
       <div class="imp-controls">
-        <select bind:value={activeImporterId}>
-          {#each importers as imp (imp.id)}
-            <option value={imp.id}>{imp.name}</option>
-          {/each}
-        </select>
+        <div class="inline">
+          <select
+            bind:value={activeImporterId}
+            onchange={() => {
+              impResults = [];
+              impJobs = [];
+              void refreshJobs();
+            }}
+          >
+            {#each importers as imp (imp.id)}
+              <option value={imp.id}>{imp.name}</option>
+            {/each}
+          </select>
+          <button
+            type="button"
+            class="ghost-btn"
+            disabled={refreshingJobs}
+            onclick={() => void refreshJobs()}
+          >
+            {refreshingJobs ? 'Refreshing...' : 'Refresh Jobs'}
+          </button>
+        </div>
 
         <form class="inline" onsubmit={handleImporterSearch}>
           <input type="text" placeholder="Search via configured importer..." bind:value={impQuery} />

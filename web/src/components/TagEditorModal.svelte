@@ -4,10 +4,11 @@
   interface Props {
     track: Track;
     onSaved: (updated: Track) => void;
+    onDeleted?: (trackId: string) => void;
     onClose: () => void;
   }
 
-  let { track, onSaved, onClose }: Props = $props();
+  let { track, onSaved, onDeleted, onClose }: Props = $props();
 
   let title = $state('');
   let artist = $state('');
@@ -21,6 +22,7 @@
   let coverMime = $state<string | undefined>(undefined);
   let clearCover = $state(false);
   let saving = $state(false);
+  let deleting = $state(false);
   let error = $state<string | null>(null);
 
   $effect(() => {
@@ -75,6 +77,23 @@
       error = err instanceof Error ? err.message : 'Failed saving tags';
     } finally {
       saving = false;
+    }
+  }
+
+  async function handleDelete() {
+    if (!onDeleted) return;
+    if (!window.confirm(`Permanently delete "${track.title}" from disk and library?`)) {
+      return;
+    }
+    deleting = true;
+    error = null;
+    try {
+      await api.deleteTrack(track.id);
+      onDeleted(track.id);
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed deleting track';
+    } finally {
+      deleting = false;
     }
   }
 </script>
@@ -143,10 +162,22 @@
       </div>
 
       <div class="actions">
-        <button type="button" class="ghost" onclick={onClose}>Cancel</button>
-        <button type="submit" class="primary" disabled={saving}>
-          {saving ? 'Writing file...' : 'Save Tags'}
-        </button>
+        {#if onDeleted}
+          <button
+            type="button"
+            class="danger-btn"
+            disabled={saving || deleting}
+            onclick={handleDelete}
+          >
+            {deleting ? 'Deleting...' : 'Delete File'}
+          </button>
+        {/if}
+        <div class="actions-right">
+          <button type="button" class="ghost" onclick={onClose}>Cancel</button>
+          <button type="submit" class="primary" disabled={saving || deleting}>
+            {saving ? 'Writing file...' : 'Save Tags'}
+          </button>
+        </div>
       </div>
     </form>
   </div>
@@ -244,9 +275,23 @@
   }
   .actions {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
     gap: 10px;
     margin-top: 8px;
+  }
+  .actions-right {
+    display: flex;
+    gap: 10px;
+    margin-left: auto;
+  }
+  .danger-btn {
+    border: 1px solid rgba(248, 113, 113, 0.4);
+    background: transparent;
+    color: #fca5a5;
+    cursor: pointer;
+    padding: 9px 13px;
+    border-radius: 9px;
   }
   .primary {
     border: none;

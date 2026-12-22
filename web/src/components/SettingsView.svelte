@@ -26,6 +26,7 @@
   let inviteMaxUses = $state(1);
   let inviteHours = $state(72);
   let createdInviteUrl = $state<string | null>(null);
+  let copyNotice = $state<string | null>(null);
   let error = $state<string | null>(null);
 
   const isAdmin = $derived(user.role === 'owner' || user.role === 'admin');
@@ -81,12 +82,17 @@
     await loadAll();
   }
 
-  async function copyText(val: string) {
+  async function copyText(val: string, label: string) {
     try {
+      if (!navigator.clipboard) throw new Error('Clipboard API unavailable');
       await navigator.clipboard.writeText(val);
+      copyNotice = `${label} copied to clipboard.`;
     } catch {
-      // clipboard unavailable over non-HTTPS
+      copyNotice = `Could not auto-copy ${label} (HTTPS required) - select and copy manually.`;
     }
+    window.setTimeout(() => {
+      copyNotice = null;
+    }, 3000);
   }
 
   onMount(() => {
@@ -106,6 +112,9 @@
   {#if error}
     <div class="banner err">{error}</div>
   {/if}
+  {#if copyNotice}
+    <div class="banner info">{copyNotice}</div>
+  {/if}
 
   <div class="card">
     <h2>Personal API Keys</h2>
@@ -120,7 +129,7 @@
         <div>Copy this key now (shown once):</div>
         <div class="secret-row">
           <code>{createdKeyToken}</code>
-          <button type="button" class="ghost-btn" onclick={() => copyText(createdKeyToken!)}>Copy</button>
+          <button type="button" class="ghost-btn" onclick={() => copyText(createdKeyToken!, 'API key')}>Copy</button>
         </div>
       </div>
     {/if}
@@ -159,7 +168,7 @@
           <div>Shareable invite link (shown once):</div>
           <div class="secret-row">
             <code>{createdInviteUrl}</code>
-            <button type="button" class="ghost-btn" onclick={() => copyText(createdInviteUrl!)}>Copy</button>
+            <button type="button" class="ghost-btn" onclick={() => copyText(createdInviteUrl!, 'Invite link')}>Copy</button>
           </div>
         </div>
       {/if}
@@ -319,5 +328,12 @@
     background: rgba(248, 113, 113, 0.12);
     border: 1px solid rgba(248, 113, 113, 0.35);
     color: #fca5a5;
+  }
+  .banner.info {
+    padding: 10px 14px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
   }
 </style>
