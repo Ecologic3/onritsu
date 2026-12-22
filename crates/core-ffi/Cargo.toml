@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni.workspace = true
+lofty.workspace = true
 onritsu-core = { path = "../core" }
 
 [dev-dependencies]
