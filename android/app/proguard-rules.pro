@@ -1,0 +1,2 @@
+-keepattributes *Annotation*
+-keep class app.onritsu.android.data.api.** { *; }
