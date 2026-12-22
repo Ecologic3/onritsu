@@ -1,11 +1,11 @@
 use crate::AppState;
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn};
 use crate::library::now_unix;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -88,6 +88,9 @@ pub async fn record_plays(
     let res = state.db.with_conn(|c| {
         let mut recorded = 0usize;
         for ev in &body.plays {
+            if !track_accessible_with_conn(c, &user.id, &ev.track_id)? {
+                continue;
+            }
             let id = ev
                 .id
                 .clone()
@@ -140,27 +143,61 @@ pub async fn get_stats(
         _ => 0,
     };
 
+    let allowed_libs = match accessible_library_ids(&state.db, &user) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if allowed_libs.is_empty() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "range": range,
+                "total_plays": 0,
+                "total_listened_ms": 0,
+                "completed_plays": 0,
+                "top_tracks": [],
+                "top_artists": [],
+                "daily": [],
+            })),
+        )
+            .into_response();
+    }
+    let libs_in = vec!["?"; allowed_libs.len()].join(", ");
+
     let res = state.db.with_conn(|c| {
+        let mut base_values: Vec<rusqlite::types::Value> =
+            vec![user.id.clone().into(), since.into()];
+        base_values.extend(allowed_libs.iter().cloned().map(Into::into));
+
         let (total_plays, total_listened_ms, completed_plays): (i64, i64, i64) = c.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(listened_ms), 0), COALESCE(SUM(completed), 0)
-             FROM play_events
-             WHERE user_id = ?1 AND started_at >= ?2",
-            params![user.id, since],
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(pe.listened_ms), 0), COALESCE(SUM(pe.completed), 0)
+                 FROM play_events pe
+                 JOIN tracks t ON t.id = pe.track_id
+                 WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})"
+            ),
+            params_from_iter(base_values.clone()),
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
 
-        let mut tt_stmt = c.prepare(
+        let mut tt_stmt = c.prepare(&format!(
             "SELECT t.id, t.title, t.artist, t.album, t.cover_hash IS NOT NULL,
                     COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
              FROM play_events pe
              JOIN tracks t ON t.id = pe.track_id
-             WHERE pe.user_id = ?1 AND pe.started_at >= ?2
+             WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})
              GROUP BY t.id
              ORDER BY plays DESC, listened_ms DESC
-             LIMIT 15",
-        )?;
+             LIMIT 15"
+        ))?;
         let top_tracks: Vec<TopTrackStat> = tt_stmt
-            .query_map(params![user.id, since], |r| {
+            .query_map(params_from_iter(base_values.clone()), |r| {
                 Ok(TopTrackStat {
                     track_id: r.get(0)?,
                     title: r.get(1)?,
@@ -173,17 +210,17 @@ pub async fn get_stats(
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let mut ta_stmt = c.prepare(
+        let mut ta_stmt = c.prepare(&format!(
             "SELECT t.artist, COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
              FROM play_events pe
              JOIN tracks t ON t.id = pe.track_id
-             WHERE pe.user_id = ?1 AND pe.started_at >= ?2
+             WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})
              GROUP BY t.artist
              ORDER BY listened_ms DESC, plays DESC
-             LIMIT 12",
-        )?;
+             LIMIT 12"
+        ))?;
         let top_artists: Vec<TopArtistStat> = ta_stmt
-            .query_map(params![user.id, since], |r| {
+            .query_map(params_from_iter(base_values.clone()), |r| {
                 Ok(TopArtistStat {
                     artist: r.get(0)?,
                     plays: r.get(1)?,
@@ -192,17 +229,20 @@ pub async fn get_stats(
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let mut daily_stmt = c.prepare(
-            "SELECT strftime('%Y-%m-%d', started_at, 'unixepoch') AS day,
-                    COUNT(*) AS plays, COALESCE(SUM(listened_ms), 0) AS listened_ms
-             FROM play_events
-             WHERE user_id = ?1 AND started_at >= ?2
-             GROUP BY day
-             ORDER BY day ASC
-             LIMIT 60",
-        )?;
+        let mut daily_stmt = c.prepare(&format!(
+            "SELECT day, plays, listened_ms FROM (
+                SELECT strftime('%Y-%m-%d', pe.started_at, 'unixepoch') AS day,
+                       COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
+                FROM play_events pe
+                JOIN tracks t ON t.id = pe.track_id
+                WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})
+                GROUP BY day
+                ORDER BY day DESC
+                LIMIT 60
+             ) ORDER BY day ASC"
+        ))?;
         let daily: Vec<DailyActivity> = daily_stmt
-            .query_map(params![user.id, since], |r| {
+            .query_map(params_from_iter(base_values.clone()), |r| {
                 Ok(DailyActivity {
                     day: r.get(0)?,
                     plays: r.get(1)?,
@@ -237,6 +277,26 @@ pub async fn get_track_stats(
     user: AuthUser,
     Path(track_id): Path<String>,
 ) -> impl IntoResponse {
+    match state
+        .db
+        .with_conn(|c| track_accessible_with_conn(c, &user.id, &track_id))
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "track_not_found" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
     let res = state.db.with_conn(|c| {
         c.query_row(
             "SELECT COUNT(*), COALESCE(SUM(listened_ms), 0), COALESCE(SUM(completed), 0), MAX(started_at)
@@ -269,6 +329,28 @@ pub async fn post_now_playing(
     user: AuthUser,
     Json(body): Json<NowPlayingInput>,
 ) -> impl IntoResponse {
+    if let Some(ref track_id) = body.track_id {
+        match state
+            .db
+            .with_conn(|c| track_accessible_with_conn(c, &user.id, track_id))
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "track_not_found" })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
     let now = now_unix();
     let speed = body.speed.clamp(0.5, 2.0);
     let res = state.db.with_conn(|c| {
@@ -347,6 +429,11 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
         let Some(r) = row else {
             return Ok(serde_json::json!({ "playing": false, "track_id": null }));
         };
+        if let Some(ref track_id) = r.track_id
+            && !track_accessible_with_conn(c, &user.id, track_id)?
+        {
+            return Ok(serde_json::json!({ "playing": false, "track_id": null }));
+        }
 
         let elapsed_ms = ((now - r.updated_at).max(0) as f64 * 1000.0 * r.speed) as i64;
         let carried = if r.playing {

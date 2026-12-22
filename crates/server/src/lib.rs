@@ -798,4 +798,356 @@ mod tests {
             .unwrap();
         assert_eq!(imp_del.status(), StatusCode::NO_CONTENT);
     }
+
+    async fn json_body(res: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn hardening_member_library_authz_playlists_stats_non_ascii_and_cover_validation() {
+        use base64::Engine;
+        use rusqlite::params;
+
+        let (_data_dir, state) = test_state();
+        let music_dir = tempdir().unwrap();
+        let private_dir = tempdir().unwrap();
+        let wav = minimal_wav_bytes();
+        std::fs::write(music_dir.path().join("shared.wav"), &wav).unwrap();
+        std::fs::write(music_dir.path().join("02 - Pieseň.wav"), &wav).unwrap();
+        std::fs::write(private_dir.path().join("secret.wav"), &wav).unwrap();
+
+        let expected_today: String = state
+            .db
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT strftime('%Y-%m-%d', ?1, 'unixepoch')",
+                    params![library::now_unix()],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        // Shared library at music_dir and owner private library at private_dir.
+        for (name, path, shared) in [
+            ("Music", music_dir.path(), true),
+            ("Private", private_dir.path(), false),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/libraries")
+                        .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::json!({
+                                "name": name,
+                                "root_path": path,
+                                "is_shared": shared
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::CREATED);
+        }
+        let inv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/admin/invites")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"role":"member","max_uses":1}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let code = json_body(inv).await["code"].as_str().unwrap().to_string();
+        let reg = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "invite_code": code,
+                            "username": "guest",
+                            "password": "guestpassword1",
+                            "mode": "bearer"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg.status(), StatusCode::CREATED);
+        let member = json_body(reg).await["token"].as_str().unwrap().to_string();
+
+        // Member cannot register a library at an arbitrary server path.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/libraries")
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Borrowed",
+                            "root_path": private_dir.path(),
+                            "is_shared": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Owner sees both tracks in the shared/test library and the private track.
+        let owner_tracks = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let owner_json = json_body(owner_tracks).await;
+        let tracks = owner_json["tracks"].as_array().unwrap();
+        let non_ascii_id = tracks
+            .iter()
+            .find(|t| t["rel_path"] == "02 - Pieseň.wav")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let private_id = tracks
+            .iter()
+            .find(|t| t["rel_path"] == "secret.wav")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let shared_id = tracks
+            .iter()
+            .find(|t| t["rel_path"] == "shared.wav")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Non-ASCII download works and uses RFC 5987 filename*.
+        let dl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/tracks/{non_ascii_id}/file"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl.status(), StatusCode::OK);
+        let cd = dl
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cd.contains("filename*=UTF-8''"), "unexpected header: {cd}");
+        assert!(cd.contains("Piese%C5%88"), "unexpected header: {cd}");
+
+        // Member cannot add/view/play record owner's private track.
+        let pl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/playlists")
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"Poison"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let pl_id = json_body(pl).await["playlist"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/playlists/{pl_id}/tracks"))
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "track_ids": [private_id] }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/plays")
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "plays": [{
+                                "id": "foreign-play",
+                                "track_id": private_id,
+                                "started_at": library::now_unix(),
+                                "listened_ms": 1000,
+                                "duration_ms": 1000,
+                                "completed": true
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["recorded"], 0);
+        let stats = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/stats?range=all")
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let stats_json = json_body(stats).await;
+        assert_eq!(stats_json["total_plays"], 0);
+        assert_eq!(stats_json["top_tracks"].as_array().unwrap().len(), 0);
+
+        // Stats daily keeps the latest 60 days, not the oldest.
+        let plays: Vec<serde_json::Value> = (0..65)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("day-{i}"),
+                    "track_id": shared_id,
+                    "started_at": library::now_unix() - (64 - i) * 86_400,
+                    "listened_ms": 1000,
+                    "duration_ms": 1000,
+                    "completed": true
+                })
+            })
+            .collect();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/plays")
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "plays": plays }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_body(res).await["recorded"], 65);
+        let stats = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/stats?range=all")
+                    .header(header::AUTHORIZATION, format!("Bearer {member}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let daily = json_body(stats).await["daily"].as_array().unwrap().clone();
+        assert_eq!(daily.len(), 60);
+        assert_eq!(daily.last().unwrap()["day"], expected_today);
+
+        // Invalid cover rejected, valid PNG accepted and thumbnail served.
+        let bad = base64::engine::general_purpose::STANDARD.encode(b"not an image");
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/tracks/{shared_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "cover_base64": bad, "cover_mime": "image/jpeg" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(8, 8)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let good = base64::engine::general_purpose::STANDARD.encode(&png);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/tracks/{shared_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "cover_base64": good }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/tracks/{shared_id}/cover?size=128"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
 }

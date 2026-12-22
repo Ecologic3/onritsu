@@ -30,6 +30,7 @@ object DiscordPresence {
     private var pending: Any? = null
     private var working = false
     private var bound = false
+    private var boundContext: Context? = null
     private var service: IBinder? = null
     private var conn: IBinder? = null
     private var nonce = 0
@@ -72,10 +73,15 @@ object DiscordPresence {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            synchronized(lock) {
+            val ctx = synchronized(lock) {
                 service = null
                 conn = null
+                bound = false
+                val previous = boundContext
+                boundContext = null
+                previous
             }
+            if (ctx != null) runCatching { ctx.unbindService(this) }
         }
     }
 
@@ -124,7 +130,15 @@ object DiscordPresence {
                 try {
                     deliver(appCtx, next)
                 } catch (_: Exception) {
-                    synchronized(lock) { conn = null }
+                    val ctx = synchronized(lock) {
+                        conn = null
+                        service = null
+                        bound = false
+                        val previous = boundContext
+                        boundContext = null
+                        previous
+                    }
+                    if (ctx != null) runCatching { ctx.unbindService(connectionCallbacks) }
                 }
             }
         }.start()
@@ -151,6 +165,7 @@ object DiscordPresence {
                 if (appCtx.packageManager.resolveService(intent, 0) == null) return null
                 bound = appCtx.bindService(intent, connectionCallbacks, Context.BIND_AUTO_CREATE)
                 if (!bound) return null
+                boundContext = appCtx
             }
             val deadline = System.currentTimeMillis() + 5_000L
             while (service == null && System.currentTimeMillis() < deadline) {

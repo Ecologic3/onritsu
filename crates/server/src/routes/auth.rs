@@ -1,7 +1,7 @@
 use crate::AppState;
 use crate::auth::{
     AdminUser, AuthUser, clear_session_cookie_header, create_session, generate_token,
-    hash_password, hash_token, session_cookie_header, verify_password,
+    hash_password, hash_token, is_secure_request, session_cookie_header_secure, verify_password,
 };
 use crate::library::{create_library, now_unix, scan_library};
 use axum::extract::{Path, State};
@@ -144,8 +144,28 @@ pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn post_setup(
     State(state): State<AppState>,
+    request_headers: HeaderMap,
     Json(body): Json<SetupRequest>,
 ) -> impl IntoResponse {
+    // Reject repeat setup before spending Argon2 work on it.
+    match state.db.user_count() {
+        Ok(count) if count > 0 => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": "setup_already_completed" })),
+            )
+                .into_response();
+        }
+        Ok(_) => {}
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
+
     let username = match validate_credentials(&body.username, &body.password) {
         Ok(u) => u,
         Err(msg) => {
@@ -245,15 +265,24 @@ pub async fn post_setup(
     });
     if kind == "bearer" {
         payload["token"] = serde_json::json!(raw_token);
-    } else if let Ok(val) = HeaderValue::from_str(&session_cookie_header(&raw_token)) {
+    } else if let Ok(val) = HeaderValue::from_str(&session_cookie_header_secure(
+        &raw_token,
+        is_secure_request(&request_headers),
+    )) {
         headers.insert(header::SET_COOKIE, val);
     }
 
     (StatusCode::CREATED, headers, Json(payload)).into_response()
 }
 
+fn dummy_password_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| hash_password("onritsu-dummy-password").unwrap_or_default())
+}
+
 pub async fn post_login(
     State(state): State<AppState>,
+    request_headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> impl IntoResponse {
     let username = body.username.trim().to_string();
@@ -295,6 +324,12 @@ pub async fn post_login(
     };
 
     let Some((user_id, actual_username, role, stored_hash, disabled_at)) = user_row else {
+        // Burn the same Argon2 work as a real account to avoid username timing enumeration.
+        let password = body.password;
+        let _ = tokio::task::spawn_blocking(move || {
+            verify_password(&password, dummy_password_hash())
+        })
+        .await;
         state.login_guard.record_failure(&username);
         return (
             StatusCode::UNAUTHORIZED,
@@ -302,14 +337,6 @@ pub async fn post_login(
         )
             .into_response();
     };
-
-    if disabled_at.is_some() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "account_disabled" })),
-        )
-            .into_response();
-    }
 
     let password = body.password;
     let valid = tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash))
@@ -335,6 +362,14 @@ pub async fn post_login(
             .into_response();
     }
 
+    if disabled_at.is_some() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "account_disabled" })),
+        )
+            .into_response();
+    }
+
     state.login_guard.record_success(&username);
 
     let mode = body.mode.as_deref().unwrap_or("cookie");
@@ -349,7 +384,10 @@ pub async fn post_login(
     });
     if kind == "bearer" {
         payload["token"] = serde_json::json!(raw_token);
-    } else if let Ok(val) = HeaderValue::from_str(&session_cookie_header(&raw_token)) {
+    } else if let Ok(val) = HeaderValue::from_str(&session_cookie_header_secure(
+        &raw_token,
+        is_secure_request(&request_headers),
+    )) {
         headers.insert(header::SET_COOKIE, val);
     }
 
@@ -376,6 +414,7 @@ pub async fn get_me(user: AuthUser) -> impl IntoResponse {
 
 pub async fn post_register(
     State(state): State<AppState>,
+    request_headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> impl IntoResponse {
     let username = match validate_credentials(&body.username, &body.password) {
@@ -488,7 +527,10 @@ pub async fn post_register(
     });
     if kind == "bearer" {
         payload["token"] = serde_json::json!(raw_token);
-    } else if let Ok(val) = HeaderValue::from_str(&session_cookie_header(&raw_token)) {
+    } else if let Ok(val) = HeaderValue::from_str(&session_cookie_header_secure(
+        &raw_token,
+        is_secure_request(&request_headers),
+    )) {
         headers.insert(header::SET_COOKIE, val);
     }
 

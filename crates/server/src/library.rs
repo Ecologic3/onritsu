@@ -274,7 +274,8 @@ pub fn scan_library(db: &Database, cache_dir: &Path, library_id: &str) -> anyhow
                         bitrate_kbps = ?5, sample_rate = ?6, channels = ?7,
                         title = ?8, artist = ?9, album_artist = ?10, album = ?11,
                         track_number = ?12, disc_number = ?13, year = ?14, genre = ?15,
-                        cover_hash = ?16, updated_at = ?17
+                        cover_hash = ?16, updated_at = ?17,
+                        lufs = NULL, true_peak_db = NULL, replay_gain_db = NULL, waveform_blob = NULL
                      WHERE id = ?18",
                     params![
                         file_size,
@@ -392,7 +393,13 @@ pub fn load_cover_bytes(
     }
 
     let raw = fs::read(&orig_path)?;
-    let img = image::load_from_memory(&raw)?;
+    let img = match image::load_from_memory(&raw) {
+        Ok(img) => img,
+        Err(_) => {
+            let mime = sniff_image_mime(&raw);
+            return Ok(Some((raw, mime)));
+        }
+    };
     let side = img.width().min(img.height());
     let x = (img.width() - side) / 2;
     let y = (img.height() - side) / 2;

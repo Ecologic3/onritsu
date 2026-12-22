@@ -200,6 +200,12 @@ export interface StatsResponse {
   }>;
 }
 
+let onUnauthorized: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -212,6 +218,14 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
       if (data.error) msg = data.error;
     } catch {
       // ignore parse errors
+    }
+    if (
+      res.status === 401 &&
+      !url.endsWith('/auth/login') &&
+      !url.endsWith('/auth/register') &&
+      !url.endsWith('/setup')
+    ) {
+      onUnauthorized?.();
     }
     throw new ApiError(res.status, msg);
   }
@@ -285,11 +299,21 @@ export const api = {
     apiJson<void>(`/api/v1/libraries/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  tracks: (params?: { q?: string; artist?: string; album?: string; folder?: string; favorites?: boolean }) => {
+  tracks: (params?: {
+    q?: string;
+    artist?: string;
+    album?: string;
+    album_artist?: string;
+    no_album?: boolean;
+    folder?: string;
+    favorites?: boolean;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     if (params?.artist) qs.set('artist', params.artist);
     if (params?.album) qs.set('album', params.album);
+    if (params?.album_artist) qs.set('album_artist', params.album_artist);
+    if (params?.no_album) qs.set('no_album', 'true');
     if (params?.folder) qs.set('folder', params.folder);
     if (params?.favorites) qs.set('favorites', 'true');
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
@@ -438,7 +462,7 @@ export const api = {
       }
       throw new ApiError(res.status, msg);
     }
-    return (await res.json()) as { uploaded: string[]; scan: ScanReport | null };
+    return (await res.json()) as { uploaded: string[]; failed?: string[]; scan: ScanReport | null };
   },
   importers: () => apiJson<{ importers: ImporterSummary[] }>('/api/v1/importers'),
   createImporter: (name: string, base_url: string, shared_secret?: string) =>

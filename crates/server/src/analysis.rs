@@ -167,7 +167,14 @@ pub fn spawn_analysis_worker(db: Database) {
 
                 let abs_path = PathBuf::from(root).join(rel);
                 if !abs_path.is_file() {
-                    std::thread::sleep(Duration::from_secs(2));
+                    // Mark fallbacks so one missing file does not block analysis of every other track.
+                    let fallback = vec![64u8; WAVEFORM_BUCKETS];
+                    let _ = db.with_conn(|c| {
+                        c.execute(
+                            "UPDATE tracks SET replay_gain_db = COALESCE(replay_gain_db, 0.0), waveform_blob = COALESCE(waveform_blob, ?1) WHERE id = ?2",
+                            params![fallback, track_id],
+                        )
+                    });
                     continue;
                 }
 

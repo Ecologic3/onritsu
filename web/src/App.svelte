@@ -11,6 +11,7 @@
   import {
     ApiError,
     api,
+    setUnauthorizedHandler,
     type AlbumSummary,
     type ArtistSummary,
     type FolderListing,
@@ -68,10 +69,34 @@
   let scanningId = $state<string | null>(null);
 
   const isAdmin = $derived(currentUser?.role === 'owner' || currentUser?.role === 'admin');
+  const manageableLibraries = $derived(
+    libraries.filter((lib) => isAdmin || lib.owner_user_id === currentUser?.id),
+  );
+
+  function canManageTrack(track: Track): boolean {
+    if (isAdmin) return true;
+    const lib = libraries.find((l) => l.id === track.library_id);
+    return Boolean(lib && lib.owner_user_id === currentUser?.id);
+  }
+
+  function resetClientState() {
+    player.clearSession();
+    currentUser = null;
+    tracks = [];
+    libraries = [];
+    artists = [];
+    albums = [];
+    userPlaylists = [];
+    folderListing = { path: '', folders: [], tracks: [] };
+    playlistPickerTrack = null;
+    editingTrack = null;
+    drawerOpen = false;
+    statusBanner = null;
+  }
 
   function handleError(err: unknown, fallback: string) {
     if (err instanceof ApiError && err.status === 401) {
-      currentUser = null;
+      resetClientState();
       return;
     }
     errorMsg = err instanceof Error ? err.message : fallback;
@@ -110,14 +135,12 @@
   }
 
   async function handleLogout() {
+    resetClientState();
     try {
       await api.logout();
     } catch {
       // ignore network error on logout
     }
-    currentUser = null;
-    tracks = [];
-    libraries = [];
   }
 
   async function refreshOverview() {
@@ -190,11 +213,15 @@
     }
   }
 
-  async function openAlbum(name: string) {
+  async function openAlbum(name: string, artist: string) {
     selectedAlbum = name;
     selectedArtist = null;
     try {
-      const res = await api.tracks({ album: name });
+      const res = await api.tracks({
+        album: name === 'Singles' ? undefined : name,
+        no_album: name === 'Singles',
+        album_artist: artist,
+      });
       tracks = res.tracks;
     } catch (err) {
       handleError(err, 'Failed loading album');
@@ -303,7 +330,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (!currentUser) return;
+    if (!currentUser || e.repeat) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.code === 'Space') {
@@ -319,9 +346,13 @@
   }
 
   onMount(() => {
+    setUnauthorizedHandler(() => resetClientState());
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
-    return () => window.removeEventListener('keydown', handleKeydown);
+    return () => {
+      setUnauthorizedHandler(null);
+      window.removeEventListener('keydown', handleKeydown);
+    };
   });
 </script>
 
@@ -389,6 +420,9 @@
       {#if statusBanner}
         <div class="banner info">{statusBanner}</div>
       {/if}
+      {#if player.error}
+        <div class="banner error">{player.error}</div>
+      {/if}
 
       {#if tab === 'home'}
         <section class="section">
@@ -441,7 +475,9 @@
                     >{track.is_favorite ? '♥' : '♡'}</button>
                     <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
                     <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                    <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                    {#if canManageTrack(track)}
+                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                    {/if}
                   </div>
                 </div>
               {/each}
@@ -490,7 +526,9 @@
                     >{track.is_favorite ? '♥' : '♡'}</button>
                     <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
                     <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                    <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                    {#if canManageTrack(track)}
+                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
+                    {/if}
                   </div>
                 </div>
               {/each}
@@ -583,7 +621,7 @@
             <h1>Albums</h1>
             <div class="media-grid">
               {#each albums as album (`${album.artist}-${album.name}`)}
-                <button class="media-card" onclick={() => openAlbum(album.name)}>
+                <button class="media-card" onclick={() => openAlbum(album.name, album.artist)}>
                   <div class="cover-box">
                     {#if album.cover_track_id}
                       <img src={api.coverUrl(album.cover_track_id, 256)} alt="" loading="lazy" />
@@ -645,27 +683,29 @@
         <StatsView />
       {:else if tab === 'import'}
         <ImportView
-          {libraries}
+          libraries={manageableLibraries}
           {isAdmin}
           onLibraryUpdated={() => void refreshOverview()}
         />
       {:else if tab === 'libraries'}
         <section class="section">
           <h1>Libraries</h1>
-          <form class="lib-form card" onsubmit={handleAddLibrary}>
-            <h3>Add Music Folder</h3>
-            <div class="lib-inputs">
-              <input type="text" placeholder="Library name (e.g. Main Music)" bind:value={newLibName} required />
-              <input type="text" placeholder="Absolute folder path (e.g. /srv/media/music)" bind:value={newLibPath} required />
-              <button type="submit" class="primary-btn">Add & Scan</button>
-            </div>
-            {#if isAdmin}
+          {#if isAdmin}
+            <form class="lib-form card" onsubmit={handleAddLibrary}>
+              <h3>Add Music Folder</h3>
+              <div class="lib-inputs">
+                <input type="text" placeholder="Library name (e.g. Main Music)" bind:value={newLibName} required />
+                <input type="text" placeholder="Absolute folder path (e.g. /srv/media/music)" bind:value={newLibPath} required />
+                <button type="submit" class="primary-btn">Add & Scan</button>
+              </div>
               <label class="share-toggle">
                 <input type="checkbox" bind:checked={newLibShared} />
                 <span>Shared library (visible to all users on this server)</span>
               </label>
-            {/if}
-          </form>
+            </form>
+          {:else}
+            <div class="banner info">Only an admin can add or manage server libraries.</div>
+          {/if}
 
           <div class="lib-list">
             {#each libraries as lib (lib.id)}
@@ -722,6 +762,7 @@
         track={editingTrack}
         onSaved={(updated) => {
           tracks = tracks.map((t) => (t.id === updated.id ? updated : t));
+          player.updateTrack(updated);
           statusBanner = `Saved tags directly into "${updated.title}"`;
           editingTrack = null;
         }}

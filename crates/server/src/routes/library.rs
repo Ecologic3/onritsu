@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::auth::{AuthUser, user_can_manage_library};
+use crate::auth::{AdminUser, AuthUser, user_can_manage_library};
 use crate::library::{
     create_library, delete_library, list_libraries_for_user, scan_library,
 };
@@ -33,21 +33,13 @@ pub async fn get_libraries(State(state): State<AppState>, user: AuthUser) -> imp
 
 pub async fn post_library(
     State(state): State<AppState>,
-    user: AuthUser,
+    AdminUser(user): AdminUser,
     Json(body): Json<CreateLibraryRequest>,
 ) -> impl IntoResponse {
     if body.name.trim().is_empty() || body.root_path.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "name and root_path are required" })),
-        )
-            .into_response();
-    }
-
-    if body.is_shared && !user.is_admin() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "only admins can create shared libraries" })),
         )
             .into_response();
     }
@@ -282,16 +274,33 @@ pub async fn upload_to_library(
             .into_response();
     }
 
+    let mut failed: Vec<String> = Vec::new();
     for (fname, bytes) in pending_files {
         let target = dest_dir.join(&fname);
-        if tokio::fs::write(&target, bytes).await.is_ok() {
-            let rel = if subfolder.as_os_str().is_empty() {
-                fname
-            } else {
-                format!("{}/{}", subfolder.to_string_lossy(), fname)
-            };
-            uploaded.push(rel);
+        match tokio::fs::write(&target, bytes).await {
+            Ok(()) => {
+                let rel = if subfolder.as_os_str().is_empty() {
+                    fname
+                } else {
+                    format!("{}/{}", subfolder.to_string_lossy(), fname)
+                };
+                uploaded.push(rel);
+            }
+            Err(err) => {
+                failed.push(format!("{fname}: {err}"));
+            }
         }
+    }
+
+    if uploaded.is_empty() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "upload_write_failed",
+                "failed": failed
+            })),
+        )
+            .into_response();
     }
 
     let db = state.db.clone();
@@ -304,7 +313,7 @@ pub async fn upload_to_library(
 
     (
         StatusCode::CREATED,
-        Json(serde_json::json!({ "uploaded": uploaded, "scan": scan })),
+        Json(serde_json::json!({ "uploaded": uploaded, "failed": failed, "scan": scan })),
     )
         .into_response()
 }

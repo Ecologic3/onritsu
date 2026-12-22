@@ -111,6 +111,35 @@ fn parse_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+fn content_disposition(filename: &str) -> String {
+    let fallback: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let fallback = if fallback.trim().is_empty() {
+        "download".to_string()
+    } else {
+        fallback
+    };
+    let encoded: String = filename
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
 async fn serve_file_with_range(
     path: &std::path::Path,
     content_type: &'static str,
@@ -172,11 +201,7 @@ async fn serve_file_with_range(
     }
 
     if let Some(name) = attachment_name {
-        let safe_name = name.replace(['"', '\\', '\r', '\n'], "_");
-        builder = builder.header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{safe_name}\""),
-        );
+        builder = builder.header(header::CONTENT_DISPOSITION, content_disposition(name));
     }
 
     builder
@@ -198,7 +223,10 @@ fn ensure_opus_transcode(
     if out.is_file() {
         return Ok(out);
     }
-    let tmp = dir.join(format!("{track_id}_{mtime}_{quality}.{}.tmp.ogg", std::process::id()));
+    let tmp = dir.join(format!(
+        "{track_id}_{mtime}_{quality}.{}.tmp.ogg",
+        uuid::Uuid::now_v7()
+    ));
     let status = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(src_path)
@@ -317,6 +345,7 @@ pub async fn get_track_cover(
     user: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<CoverQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let loc = match resolve_track_location(&state, &id) {
         Ok(Some(l)) if user_can_access_library(&state.db, &user, &l.library_id).unwrap_or(false) => l,
@@ -330,7 +359,18 @@ pub async fn get_track_cover(
 
     let cache_dir = state.config.cache_dir();
     let size = query.size;
-    let hash_for_etag = cover_hash.clone();
+    let etag = format!(
+        "\"{}-{}\"",
+        cover_hash,
+        size.map(|s| s.clamp(64, 1024)).unwrap_or(0)
+    );
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|candidate| candidate.trim() == etag))
+    {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
 
     let loaded = tokio::task::spawn_blocking(move || load_cover_bytes(&cache_dir, &cover_hash, size))
         .await;
@@ -340,11 +380,8 @@ pub async fn get_track_cover(
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, mime.to_string()),
-                (
-                    header::CACHE_CONTROL,
-                    "public, max-age=31536000, immutable".to_string(),
-                ),
-                (header::ETAG, format!("\"{hash_for_etag}\"")),
+                (header::CACHE_CONTROL, "private, no-cache".to_string()),
+                (header::ETAG, etag),
             ],
             bytes,
         )

@@ -140,11 +140,12 @@ class PlayerStore {
   private activeDeck = 0;
   private audioCtx: AudioContext | null = null;
   private deckGains: [GainNode, GainNode] | null = null;
-  private evenGainNode: GainNode | null = null;
+  private evenGainNodes: [GainNode, GainNode] | null = null;
   private masterGainNode: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private crossfading = false;
   private preloadedNextId: string | null = null;
+  private preloadedNextIndex: number | null = null;
 
   // Play tracking
   private playSessionStartedAt = 0;
@@ -181,11 +182,13 @@ class PlayerStore {
         this.lastTickMs = now;
         this.currentTime = el.currentTime || 0;
         this.maybePreloadOrCrossfade();
+        this.updateMediaSessionState();
       });
 
       el.addEventListener('loadedmetadata', () => {
         if (deckIdx !== this.activeDeck) return;
         this.duration = Number.isFinite(el.duration) ? el.duration : 0;
+        this.updateMediaSessionState();
       });
 
       el.addEventListener('play', () => {
@@ -194,6 +197,7 @@ class PlayerStore {
         this.error = null;
         this.lastTickMs = performance.now();
         this.reportNowPlaying(true);
+        this.updateMediaSessionState();
       });
 
       el.addEventListener('pause', () => {
@@ -201,6 +205,7 @@ class PlayerStore {
         this.playing = false;
         this.lastTickMs = 0;
         this.reportNowPlaying(false);
+        this.updateMediaSessionState();
       });
 
       el.addEventListener('ended', () => {
@@ -212,6 +217,8 @@ class PlayerStore {
         if (deckIdx !== this.activeDeck) return;
         this.playing = false;
         this.error = 'Playback failed for this track';
+        this.reportNowPlaying(false);
+        this.updateMediaSessionState();
       });
 
       return el;
@@ -235,7 +242,10 @@ class PlayerStore {
       gainA.gain.value = 1;
       gainB.gain.value = 0;
 
-      const evenGain = ctx.createGain();
+      // Separate even-volume nodes per deck so crossfades never apply the next
+      // track's loudness gain to the outgoing track.
+      const evenA = ctx.createGain();
+      const evenB = ctx.createGain();
       const masterGain = ctx.createGain();
       masterGain.gain.value = this.muted ? 0 : this.volume;
 
@@ -250,20 +260,21 @@ class PlayerStore {
 
       srcA.connect(gainA);
       srcB.connect(gainB);
-      gainA.connect(evenGain);
-      gainB.connect(evenGain);
+      gainA.connect(evenA);
+      gainB.connect(evenB);
 
-      let prev: AudioNode = evenGain;
-      for (const f of filters) {
-        prev.connect(f);
-        prev = f;
+      const head: AudioNode = filters[0] ?? masterGain;
+      evenA.connect(head);
+      evenB.connect(head);
+      for (let i = 0; i < filters.length; i += 1) {
+        const next: AudioNode = filters[i + 1] ?? masterGain;
+        filters[i].connect(next);
       }
-      prev.connect(masterGain);
       masterGain.connect(ctx.destination);
 
       this.audioCtx = ctx;
       this.deckGains = [gainA, gainB];
-      this.evenGainNode = evenGain;
+      this.evenGainNodes = [evenA, evenB];
       this.masterGainNode = masterGain;
       this.eqFilters = filters;
     } catch {
@@ -273,21 +284,50 @@ class PlayerStore {
     }
   }
 
-  private applyEvenVolumeForTrack(track: Track | null) {
-    if (!this.evenGainNode) return;
+  private applyEvenVolumeForTrack(track: Track | null, deckIdx = this.activeDeck) {
+    const node = this.evenGainNodes?.[deckIdx];
+    if (!node) return;
     const db = this.evenVolume && track?.replay_gain_db != null ? track.replay_gain_db : 0;
     const linear = Math.pow(10, db / 20);
-    this.evenGainNode.gain.setTargetAtTime(linear, this.audioCtx?.currentTime ?? 0, 0.04);
+    node.gain.setTargetAtTime(linear, this.audioCtx?.currentTime ?? 0, 0.04);
+  }
+
+  private updateMediaSessionState() {
+    if (!('mediaSession' in navigator)) return;
+    navigator.mediaSession.playbackState = this.playing ? 'playing' : this.currentTrack ? 'paused' : 'none';
+    try {
+      if (this.duration > 0 && Number.isFinite(this.duration)) {
+        navigator.mediaSession.setPositionState({
+          duration: this.duration,
+          playbackRate: this.speed,
+          position: Math.max(0, Math.min(this.currentTime, this.duration)),
+        });
+      }
+    } catch {
+      // setPositionState may throw on unsupported or invalid values
+    }
   }
 
   private setupMediaSession() {
     if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.setActionHandler('play', () => this.togglePlay());
-    navigator.mediaSession.setActionHandler('pause', () => this.togglePlay());
+    navigator.mediaSession.setActionHandler('play', () => {
+      if (!this.currentTrack) return;
+      if (this.activeAudio.paused) void this.activeAudio.play().catch(() => {});
+    });
+    navigator.mediaSession.setActionHandler('pause', () => {
+      if (!this.currentTrack) return;
+      this.activeAudio.pause();
+    });
     navigator.mediaSession.setActionHandler('previoustrack', () => this.prev());
     navigator.mediaSession.setActionHandler('nexttrack', () => this.next());
     navigator.mediaSession.setActionHandler('seekto', (details) => {
       if (typeof details.seekTime === 'number') this.seek(details.seekTime);
+    });
+    navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+      this.seekRelative(-(details.seekOffset ?? 10));
+    });
+    navigator.mediaSession.setActionHandler('seekforward', (details) => {
+      this.seekRelative(details.seekOffset ?? 10);
     });
   }
 
@@ -409,8 +449,12 @@ class PlayerStore {
     const remaining = (this.duration - this.currentTime) / Math.max(0.5, this.speed);
     if (!Number.isFinite(remaining) || remaining <= 0) return;
 
-    const nextIdx = this.computeNextIndex();
+    const nextIdx =
+      this.shuffle && this.preloadedNextIndex !== null && this.preloadedNextIndex !== this.index
+        ? this.preloadedNextIndex
+        : this.computeNextIndex();
     if (nextIdx === null) return;
+    if (this.shuffle) this.preloadedNextIndex = nextIdx;
     const nextTrack = this.queue[nextIdx];
 
     // Preload standby deck ~12s before end for gapless handoff.
@@ -445,6 +489,7 @@ class PlayerStore {
       this.deckGains[newDeck].gain.setValueAtTime(0, now);
       this.deckGains[newDeck].gain.linearRampToValueAtTime(1, now + fade);
 
+      this.applyEvenVolumeForTrack(nextTrack, newDeck);
       this.activeDeck = newDeck;
       this.index = nextIdx;
       this.currentTime = 0;
@@ -452,7 +497,7 @@ class PlayerStore {
       this.playSessionStartedAt = Math.floor(Date.now() / 1000);
       this.listenedMs = 0;
       this.preloadedNextId = null;
-      this.applyEvenVolumeForTrack(nextTrack);
+      this.preloadedNextIndex = null;
       this.updateMediaMetadata(nextTrack);
       this.loadWaveform(nextTrack.id);
       this.loadLyrics(nextTrack.id);
@@ -497,6 +542,7 @@ class PlayerStore {
     if (idx < this.index) {
       this.index -= 1;
     } else if (idx === this.index) {
+      this.flushPlayEvent(false, true);
       if (next.length === 0) {
         this.activeAudio.pause();
         this.index = -1;
@@ -547,17 +593,21 @@ class PlayerStore {
     this.playSessionStartedAt = Math.floor(Date.now() / 1000);
     this.listenedMs = 0;
     this.preloadedNextId = null;
+    this.preloadedNextIndex = null;
 
     el.src = api.streamUrl(track.id, this.streamQuality);
     el.playbackRate = this.speed;
     this.applyEvenVolumeForTrack(track);
     this.updateMediaMetadata(track);
+    this.updateMediaSessionState();
     this.loadWaveform(track.id);
     this.loadLyrics(track.id);
 
     if (autoplay) {
       void el.play().catch((err) => {
         this.error = err instanceof Error ? err.message : 'Autoplay blocked';
+        this.reportNowPlaying(false);
+        this.updateMediaSessionState();
       });
     }
   }
@@ -581,6 +631,7 @@ class PlayerStore {
     el.currentTime = target;
     this.currentTime = target;
     this.reportNowPlaying(this.playing);
+    this.updateMediaSessionState();
   }
 
   seekRelative(deltaSec: number) {
@@ -631,6 +682,7 @@ class PlayerStore {
       this.decks[1].playbackRate = snapped;
     }
     this.reportNowPlaying(this.playing);
+    this.updateMediaSessionState();
   }
 
   setEvenVolume(enabled: boolean) {
@@ -732,6 +784,7 @@ class PlayerStore {
     const nextIdx = this.computeNextIndex();
     if (nextIdx === null) return;
     this.flushPlayEvent(false, true);
+    this.preloadedNextIndex = null;
     this.loadIndex(nextIdx, true);
   }
 
@@ -742,6 +795,7 @@ class PlayerStore {
       return;
     }
     this.flushPlayEvent(false, true);
+    this.preloadedNextIndex = null;
     if (this.index > 0) {
       this.loadIndex(this.index - 1, true);
     } else if (this.repeat === 'all') {
@@ -754,15 +808,27 @@ class PlayerStore {
     if (this.sleepEndOfTrack) {
       this.sleepEndOfTrack = false;
       this.playing = false;
+      this.reportNowPlaying(false);
+      this.updateMediaSessionState();
       return;
     }
     if (this.repeat === 'one') {
+      this.playSessionStartedAt = Math.floor(Date.now() / 1000);
+      this.listenedMs = 0;
       this.seek(0);
       void this.activeAudio.play().catch(() => {});
       return;
     }
-    const nextIdx = this.computeNextIndex();
-    if (nextIdx === null) return;
+    const nextIdx =
+      this.shuffle && this.preloadedNextIndex !== null
+        ? this.preloadedNextIndex
+        : this.computeNextIndex();
+    if (nextIdx === null) {
+      this.playing = false;
+      this.reportNowPlaying(false);
+      this.updateMediaSessionState();
+      return;
+    }
 
     // Gapless instant swap if standby deck already preloaded next track.
     const nextTrack = this.queue[nextIdx];
@@ -772,6 +838,7 @@ class PlayerStore {
       const now = this.audioCtx.currentTime;
       this.deckGains[oldDeck].gain.setValueAtTime(0, now);
       this.deckGains[newDeck].gain.setValueAtTime(1, now);
+      this.applyEvenVolumeForTrack(nextTrack, newDeck);
       this.activeDeck = newDeck;
       this.index = nextIdx;
       this.currentTime = 0;
@@ -779,16 +846,63 @@ class PlayerStore {
       this.playSessionStartedAt = Math.floor(Date.now() / 1000);
       this.listenedMs = 0;
       this.preloadedNextId = null;
+      this.preloadedNextIndex = null;
       const el = this.activeAudio;
       el.playbackRate = this.speed;
-      this.applyEvenVolumeForTrack(nextTrack);
       this.updateMediaMetadata(nextTrack);
+      this.updateMediaSessionState();
       this.loadWaveform(nextTrack.id);
       this.loadLyrics(nextTrack.id);
       void el.play().catch(() => {});
     } else {
       this.loadIndex(nextIdx, true);
     }
+  }
+
+  updateTrack(updated: Track) {
+    this.queue = this.queue.map((t) => (t.id === updated.id ? updated : t));
+    if (this.currentTrack?.id === updated.id) {
+      this.updateMediaMetadata(updated);
+      this.applyEvenVolumeForTrack(updated, this.activeDeck);
+    }
+  }
+
+  clearSession() {
+    this.flushPlayEvent(false, true);
+    this.reportNowPlaying(false);
+    this.setSleepTimer(null);
+    if (this.decks) {
+      for (const el of this.decks) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+    }
+    this.queue = [];
+    this.index = -1;
+    this.playing = false;
+    this.currentTime = 0;
+    this.duration = 0;
+    this.crossfading = false;
+    this.preloadedNextId = null;
+    this.preloadedNextIndex = null;
+    this.waveformPeaks = null;
+    this.lyrics = null;
+    this.lyricsLoading = false;
+    this.error = null;
+    this.playSessionStartedAt = 0;
+    this.listenedMs = 0;
+    this.lastTickMs = 0;
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = null;
+      try {
+        navigator.mediaSession.playbackState = 'none';
+      } catch {
+        // ignore
+      }
+    }
+    document.documentElement.style.setProperty('--accent', DEFAULT_ACCENT);
+    document.documentElement.style.setProperty('--accent-soft', DEFAULT_ACCENT_SOFT);
   }
 }
 

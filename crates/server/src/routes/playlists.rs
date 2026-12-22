@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library};
+use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn, user_can_access_library};
 use crate::library::now_unix;
 use crate::routes::tracks::{TrackDto, row_to_track_with_user};
 use axum::extract::{Path, State};
@@ -59,10 +59,18 @@ pub async fn list_playlists(State(state): State<AppState>, user: AuthUser) -> im
     let res = state.db.with_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT p.id, p.name, p.sort_order, p.created_at, p.updated_at,
-                    (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
+                    (SELECT COUNT(*) FROM playlist_tracks pt
+                     JOIN tracks t ON t.id = pt.track_id
+                     JOIN libraries l ON l.id = t.library_id
+                     WHERE pt.playlist_id = p.id
+                       AND (l.is_shared = 1 OR l.owner_user_id = ?1
+                            OR EXISTS (SELECT 1 FROM library_members lm WHERE lm.library_id = l.id AND lm.user_id = ?1))) AS track_count,
                     (SELECT t.id FROM playlist_tracks pt
                      JOIN tracks t ON t.id = pt.track_id
+                     JOIN libraries l ON l.id = t.library_id
                      WHERE pt.playlist_id = p.id AND t.cover_hash IS NOT NULL
+                       AND (l.is_shared = 1 OR l.owner_user_id = ?1
+                            OR EXISTS (SELECT 1 FROM library_members lm WHERE lm.library_id = l.id AND lm.user_id = ?1))
                      ORDER BY pt.position ASC LIMIT 1) AS cover_track_id
              FROM playlists p
              WHERE p.user_id = ?1
@@ -192,7 +200,10 @@ pub async fn get_playlist(
                     (SELECT COUNT(*) FROM play_events pe WHERE pe.user_id = ?1 AND pe.track_id = t.id) AS play_count
              FROM playlist_tracks pt
              JOIN tracks t ON t.id = pt.track_id
+             JOIN libraries l ON l.id = t.library_id
              WHERE pt.playlist_id = ?2
+               AND (l.is_shared = 1 OR l.owner_user_id = ?1
+                    OR EXISTS (SELECT 1 FROM library_members lm WHERE lm.library_id = l.id AND lm.user_id = ?1))
              ORDER BY pt.position ASC",
         )?;
         let rows = stmt.query_map(params![user.id, pl_id], row_to_track_with_user)?;
@@ -300,7 +311,12 @@ pub async fn replace_playlist_tracks(
             )
             .optional()?;
         if owns.is_none() {
-            return Ok(false);
+            return Ok(Ok(false));
+        }
+        for tid in &body.track_ids {
+            if !track_accessible_with_conn(c, &user.id, tid)? {
+                return Ok(Err("invalid_track"));
+            }
         }
         c.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", params![id])?;
         for (pos, tid) in body.track_ids.iter().enumerate() {
@@ -311,12 +327,17 @@ pub async fn replace_playlist_tracks(
             );
         }
         c.execute("UPDATE playlists SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
-        Ok(true)
+        Ok(Ok(true))
     });
 
     match res {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(msg)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -341,7 +362,12 @@ pub async fn append_playlist_tracks(
             )
             .optional()?;
         if owns.is_none() {
-            return Ok(None);
+            return Ok(Ok(None));
+        }
+        for tid in &body.track_ids {
+            if !track_accessible_with_conn(c, &user.id, tid)? {
+                return Ok(Err("invalid_track"));
+            }
         }
         let mut pos: i64 = c.query_row(
             "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
@@ -361,12 +387,17 @@ pub async fn append_playlist_tracks(
             }
         }
         c.execute("UPDATE playlists SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
-        Ok(Some(added))
+        Ok(Ok(Some(added)))
     });
 
     match res {
-        Ok(Some(added)) => (StatusCode::OK, Json(serde_json::json!({ "added": added }))).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Ok(Some(added))) => (StatusCode::OK, Json(serde_json::json!({ "added": added }))).into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(msg)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),

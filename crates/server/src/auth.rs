@@ -261,13 +261,50 @@ pub fn create_session(
 }
 
 pub fn session_cookie_header(raw_token: &str) -> String {
+    session_cookie_header_secure(raw_token, false)
+}
+
+pub fn session_cookie_header_secure(raw_token: &str, secure: bool) -> String {
+    let secure_flag = if secure { "; Secure" } else { "" };
     format!(
-        "{SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}"
+        "{SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}{secure_flag}"
     )
 }
 
 pub fn clear_session_cookie_header() -> String {
     format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+}
+
+pub fn is_secure_request(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|proto| proto.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+}
+
+/// Checks whether `track_id` exists in a library readable by `user_id`.
+/// Must be called on an existing connection lock.
+pub fn track_accessible_with_conn(
+    c: &rusqlite::Connection,
+    user_id: &str,
+    track_id: &str,
+) -> rusqlite::Result<bool> {
+    let found: Option<i64> = c
+        .query_row(
+            "SELECT 1 FROM tracks t
+             JOIN libraries l ON l.id = t.library_id
+             WHERE t.id = ?1
+               AND (l.is_shared = 1
+                    OR l.owner_user_id = ?2
+                    OR EXISTS (
+                        SELECT 1 FROM library_members lm
+                        WHERE lm.library_id = l.id AND lm.user_id = ?2
+                    ))",
+            params![track_id, user_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// Returns all library IDs readable by `user`: shared libraries, libraries owned by `user`,
@@ -338,6 +375,7 @@ struct LockState {
     consecutive_failures: u32,
     lockout_strikes: u32,
     locked_until: i64,
+    last_failure_at: i64,
 }
 
 impl LoginGuard {
@@ -355,7 +393,13 @@ impl LoginGuard {
     pub fn record_failure(&self, key: &str) -> Option<i64> {
         let now = now_unix();
         let mut guard = self.state.lock().expect("login guard poisoned");
+        if guard.len() > 4096 {
+            guard.retain(|_, state| {
+                state.locked_until > now || state.last_failure_at >= now - 3600
+            });
+        }
         let entry = guard.entry(key.to_ascii_lowercase()).or_default();
+        entry.last_failure_at = now;
         entry.consecutive_failures += 1;
         if entry.consecutive_failures >= 5 {
             entry.consecutive_failures = 0;

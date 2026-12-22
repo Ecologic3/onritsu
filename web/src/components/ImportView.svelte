@@ -56,7 +56,12 @@
     statusMsg = null;
     try {
       const res = await api.uploadToLibrary(targetLibraryId, selectedFiles, subfolder);
-      statusMsg = `Uploaded ${res.uploaded.length} audio file(s) and indexed into library.`;
+      if (res.uploaded.length === 0) {
+        errorMsg = 'Upload failed: no files were written to the library folder.';
+        return;
+      }
+      statusMsg = `Uploaded ${res.uploaded.length} audio file(s) and indexed into library.` +
+        (res.failed && res.failed.length > 0 ? ` ${res.failed.length} file(s) failed.` : '');
       selectedFiles = null;
       subfolder = '';
       onLibraryUpdated();

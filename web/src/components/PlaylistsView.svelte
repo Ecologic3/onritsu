@@ -167,10 +167,7 @@
             <div class="row-actions">
               <button
                 class={['icon-btn', { fav: track.is_favorite }]}
-                onclick={() => {
-                  onToggleFavorite(track);
-                  track.is_favorite = !track.is_favorite;
-                }}
+                onclick={() => onToggleFavorite(track)}
                 title="Favorite"
               >
                 {track.is_favorite ? '♥' : '♡'}

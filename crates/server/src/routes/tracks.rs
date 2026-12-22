@@ -45,6 +45,8 @@ pub struct TrackQuery {
     pub library_id: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub no_album: Option<bool>,
     pub folder: Option<String>,
     pub q: Option<String>,
     pub favorites: Option<bool>,
@@ -172,7 +174,13 @@ pub async fn list_tracks(
             clauses.push("t.artist = ?".to_string());
             values.push(artist.into());
         }
-        if let Some(album) = query.album.filter(|s| !s.is_empty()) {
+        if let Some(album_artist) = query.album_artist.filter(|s| !s.is_empty()) {
+            clauses.push("COALESCE(NULLIF(t.album_artist, ''), t.artist) = ?".to_string());
+            values.push(album_artist.into());
+        }
+        if query.no_album == Some(true) {
+            clauses.push("(t.album IS NULL OR TRIM(t.album) = '')".to_string());
+        } else if let Some(album) = query.album.filter(|s| !s.is_empty()) {
             clauses.push("t.album = ?".to_string());
             values.push(album.into());
         }
@@ -328,11 +336,8 @@ pub async fn patch_track(
 
     let decoded_cover = if let Some(b64) = body.cover_base64.filter(|s| !s.trim().is_empty()) {
         let stripped = b64.split_once(',').map(|(_, d)| d).unwrap_or(&b64);
-        match base64::engine::general_purpose::STANDARD.decode(stripped.trim()) {
-            Ok(bytes) => Some((
-                bytes,
-                body.cover_mime.unwrap_or_else(|| "image/jpeg".to_string()),
-            )),
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(stripped.trim()) {
+            Ok(bytes) => bytes,
             Err(_) => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -340,7 +345,37 @@ pub async fn patch_track(
                 )
                     .into_response();
             }
+        };
+        let format = match image::guess_format(&bytes) {
+            Ok(format) => format,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid_cover_image" })),
+                )
+                    .into_response();
+            }
+        };
+        let mime = match format {
+            image::ImageFormat::Png => "image/png",
+            image::ImageFormat::Jpeg => "image/jpeg",
+            image::ImageFormat::WebP => "image/webp",
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "unsupported_cover_format" })),
+                )
+                    .into_response();
+            }
+        };
+        if image::load_from_memory(&bytes).is_err() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "invalid_cover_image" })),
+            )
+                .into_response();
         }
+        Some((bytes, mime.to_string()))
     } else {
         None
     };

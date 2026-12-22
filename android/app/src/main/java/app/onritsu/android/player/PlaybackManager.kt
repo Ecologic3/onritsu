@@ -294,7 +294,8 @@ class PlaybackManager(
 
     fun seekTo(ms: Long) {
         val player = exoPlayer ?: return
-        val clamped = ms.coerceIn(0L, _state.value.durationMs.coerceAtLeast(ms))
+        val duration = _state.value.durationMs
+        val clamped = if (duration > 0L) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
         player.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
     }
