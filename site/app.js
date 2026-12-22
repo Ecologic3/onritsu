@@ -712,6 +712,96 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   );
   document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
 
+  // --- Living acoustic ribbon + edge-mote animation inside .btn-astra CTAs ---
+  const astraFields = Array.from(document.querySelectorAll('.btn-astra')).map((btn) => {
+    const canvas = btn.querySelector('.astra-canvas');
+    const motes = Array.from({ length: 12 }, (_, idx) => ({
+      x: Math.random(),
+      // Bias motes gently along upper/lower edges so center text stays crystal-clear
+      y: idx % 2 === 0 ? 0.12 + Math.random() * 0.22 : 0.68 + Math.random() * 0.22,
+      r: 0.75 + Math.random() * 1.15,
+      vx: 0.04 + Math.random() * 0.06,
+      phase: Math.random() * Math.PI * 2,
+    }));
+    const field = { btn, canvas, motes, hovered: false, hoverMix: 0, pointerX: 0.5 };
+    btn.addEventListener('pointerenter', () => { field.hovered = true; });
+    btn.addEventListener('pointerleave', () => { field.hovered = false; });
+    btn.addEventListener('pointermove', (e) => {
+      const r = btn.getBoundingClientRect();
+      if (r.width > 0) field.pointerX = (e.clientX - r.left) / r.width;
+    });
+    return field;
+  });
+
+  function renderAstraButtons(dt, phase) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const beatHz = (TRACKS[activeIdx].bpm * speed) / 60;
+    const beatPulse = playing ? 0.5 + 0.5 * Math.sin(phase * beatHz * Math.PI * 2) : 0.25;
+
+    for (const f of astraFields) {
+      const c = f.canvas;
+      if (!c) continue;
+      const rect = c.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const w = Math.round(rect.width * dpr);
+      const h = Math.round(rect.height * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+
+      f.hoverMix += ((f.hovered ? 1 : 0) - f.hoverMix) * Math.min(1, dt * 8);
+
+      // Interactive soft spotlight following cursor on hover
+      if (f.hoverMix > 0.02) {
+        const gx = f.pointerX * w;
+        const spot = ctx.createRadialGradient(gx, h * 0.5, 0, gx, h * 0.5, w * 0.55);
+        spot.addColorStop(0, `rgba(255, 255, 255, ${0.24 * f.hoverMix})`);
+        spot.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = spot;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // Two silky flowing acoustic sine ribbons synced to track tempo
+      const ampScale = (0.14 + 0.08 * beatPulse + 0.1 * f.hoverMix) * h;
+      for (let layer = 0; layer < 2; layer++) {
+        ctx.beginPath();
+        const freq = (layer === 0 ? 2.4 : 3.9) * Math.PI * 2 / w;
+        const spd = (layer === 0 ? 1.8 : -2.5) * (1 + f.hoverMix * 0.8) * speed;
+        for (let x = 0; x <= w; x += 2 * dpr) {
+          const env = Math.sin((x / w) * Math.PI);
+          const y = h * (layer === 0 ? 0.54 : 0.46)
+            + Math.sin(x * freq + phase * spd + layer * 1.4) * ampScale * env;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = layer === 0
+          ? `rgba(255, 255, 255, ${0.34 + 0.18 * f.hoverMix})`
+          : `rgba(255, 255, 255, ${0.18 + 0.14 * f.hoverMix})`;
+        ctx.lineWidth = (layer === 0 ? 1.6 : 1.1) * dpr;
+        ctx.stroke();
+      }
+
+      // Subtle luminous motes drifting along the upper/lower glass edges
+      const driftMult = 1 + f.hoverMix * 1.4;
+      for (const m of f.motes) {
+        if (!reducedMotion) {
+          m.x += m.vx * dt * driftMult;
+          if (m.x > 1.05) m.x = -0.05;
+        }
+        const mx = m.x * w;
+        const my = (m.y + Math.sin(phase * 1.6 + m.phase) * 0.05) * h;
+        const alpha = (0.28 + 0.45 * (0.5 + 0.5 * Math.sin(phase * 2.4 + m.phase))) * (0.85 + 0.35 * f.hoverMix);
+        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, alpha)})`;
+        ctx.beginPath();
+        ctx.arc(mx, my, m.r * dpr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let lastTs = performance.now();
 
@@ -733,6 +823,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       }
     }
 
+    renderAstraButtons(dt, phase);
     requestAnimationFrame(tick);
   }
 
