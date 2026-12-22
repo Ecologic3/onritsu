@@ -25,6 +25,10 @@ Cargo.lock.bak
 *.keystore
 *.jks
 
+# Python
+__pycache__/
+*.pyc
+
 # OS / editors
 .DS_Store
 Thumbs.db
