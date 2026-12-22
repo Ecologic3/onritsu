@@ -1443,4 +1443,249 @@ mod tests {
             .unwrap();
         assert_eq!(bad_revoke.status(), StatusCode::BAD_REQUEST);
     }
+
+    #[tokio::test]
+    async fn account_management_library_member_sharing_and_status_endpoint() {
+        let (_data_dir, state) = test_state();
+        assert_eq!(state.db.schema_version().unwrap(), 2);
+
+        let priv_dir = tempdir().unwrap();
+        std::fs::write(priv_dir.path().join("private_song.wav"), minimal_wav_bytes()).unwrap();
+
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        // Owner creates a private library.
+        let lib_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/libraries")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Adam Vault",
+                            "root_path": priv_dir.path(),
+                            "is_shared": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lib_res.status(), StatusCode::CREATED);
+        let lib_id = json_body(lib_res).await["library"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Create invite & register member "alice".
+        let inv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/admin/invites")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"role":"member","max_uses":1}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let code = json_body(inv).await["code"].as_str().unwrap().to_string();
+        let reg = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "invite_code": code,
+                            "username": "alice",
+                            "password": "alicepassword1",
+                            "mode": "bearer"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg.status(), StatusCode::CREATED);
+        let reg_json = json_body(reg).await;
+        let alice_tok = reg_json["token"].as_str().unwrap().to_string();
+        let alice_id = reg_json["user"]["id"].as_str().unwrap().to_string();
+
+        // Before sharing, alice sees 0 tracks.
+        let t0 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {alice_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_body(t0).await["count"], 0);
+
+        // Owner shares private library with alice (read).
+        let share = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/libraries/{lib_id}/members"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"alice","permission":"read"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(share.status(), StatusCode::OK);
+
+        // Now alice sees the 1 track in Adam Vault!
+        let t1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {alice_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_body(t1).await["count"], 1);
+
+        // Revoke alice's membership -> 0 tracks again.
+        let unshare = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/libraries/{lib_id}/members/{alice_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unshare.status(), StatusCode::NO_CONTENT);
+        let t2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {alice_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_body(t2).await["count"], 0);
+
+        // Alice changes her password; old password fails, new succeeds.
+        let chpw = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/change-password")
+                    .header(header::AUTHORIZATION, format!("Bearer {alice_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"current_password":"alicepassword1","new_password":"alicenewpass99"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chpw.status(), StatusCode::NO_CONTENT);
+        let login_new = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"alice","password":"alicenewpass99","mode":"bearer"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_new.status(), StatusCode::OK);
+        let alice_tok2 = json_body(login_new).await["token"].as_str().unwrap().to_string();
+
+        // Admin disables alice -> her token is immediately revoked (401).
+        let disable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/admin/users/{alice_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"disabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disable.status(), StatusCode::OK);
+        let after_disable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {alice_tok2}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_disable.status(), StatusCode::UNAUTHORIZED);
+
+        // Status endpoint returns live counts and schema version.
+        let status_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/status")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_res.status(), StatusCode::OK);
+        let st = json_body(status_res).await;
+        assert_eq!(st["schema_version"], 2);
+        assert_eq!(st["total_tracks"], 1);
+        assert_eq!(st["user_count"], 2);
+
+        // Admin deletes alice cleanly.
+        let del_u = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/admin/users/{alice_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_u.status(), StatusCode::NO_CONTENT);
+    }
 }

@@ -11,8 +11,28 @@ use onritsu_core::AudioFormat;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
+
+fn transcode_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(4))
+}
+
+pub fn transcode_cache_size_bytes(cache_dir: &std::path::Path) -> u64 {
+    let dir = cache_dir.join("transcodes");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
 
 #[derive(Deserialize)]
 pub struct CoverQuery {
@@ -355,6 +375,7 @@ pub async fn stream_track(
             && loc.bitrate_kbps.is_some_and(|b| b > 0 && b <= i64::from(kbps) + 16);
 
         if !already_efficient {
+            let _permit = transcode_semaphore().acquire().await.ok();
             let cache_dir = state.config.cache_dir();
             let max_cache_bytes = state.config.transcode_cache_max_bytes();
             let src = loc.abs_path.clone();

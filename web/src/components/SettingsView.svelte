@@ -4,23 +4,32 @@
     api,
     type ApiKeyInfo,
     type InviteInfo,
+    type ServerStatus,
     type UserInfo,
     type UserSummary,
   } from '../lib/api';
 
   interface Props {
     user: UserInfo;
+    theme: 'dark' | 'light';
+    onThemeChange: (next: 'dark' | 'light') => void;
     onLogout: () => void;
   }
 
-  let { user, onLogout }: Props = $props();
+  let { user, theme, onThemeChange, onLogout }: Props = $props();
 
   let apiKeys = $state<ApiKeyInfo[]>([]);
   let invites = $state<InviteInfo[]>([]);
   let users = $state<UserSummary[]>([]);
+  let serverStatus = $state<ServerStatus | null>(null);
 
   let newKeyLabel = $state('');
   let createdKeyToken = $state<string | null>(null);
+
+  let currentPassword = $state('');
+  let newPassword = $state('');
+  let confirmPassword = $state('');
+  let changingPw = $state(false);
 
   let inviteRole = $state<'member' | 'admin'>('member');
   let inviteMaxUses = $state(1);
@@ -31,11 +40,16 @@
 
   const isAdmin = $derived(user.role === 'owner' || user.role === 'admin');
 
+  function formatMb(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+
   async function loadAll() {
     error = null;
     try {
-      const k = await api.listApiKeys();
+      const [k, st] = await Promise.all([api.listApiKeys(), api.status()]);
       apiKeys = k.api_keys;
+      serverStatus = st;
       if (isAdmin) {
         const [inv, u] = await Promise.all([api.listInvites(), api.listUsers()]);
         invites = inv.invites;
@@ -43,6 +57,65 @@
       }
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed loading account settings';
+    }
+  }
+
+  async function handleChangePassword(e: Event) {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      error = 'New password must be at least 8 characters.';
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      error = 'New passwords do not match.';
+      return;
+    }
+    changingPw = true;
+    error = null;
+    try {
+      await api.changePassword(currentPassword, newPassword, true);
+      currentPassword = '';
+      newPassword = '';
+      confirmPassword = '';
+      copyNotice = 'Password updated and other sessions signed out.';
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed changing password';
+    } finally {
+      changingPw = false;
+    }
+  }
+
+  async function handleToggleUserRole(u: UserSummary) {
+    error = null;
+    const nextRole = u.role === 'admin' ? 'member' : 'admin';
+    try {
+      await api.patchAdminUser(u.id, { role: nextRole });
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed updating user role';
+    }
+  }
+
+  async function handleToggleUserDisabled(u: UserSummary) {
+    error = null;
+    try {
+      await api.patchAdminUser(u.id, { disabled: !u.disabled });
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed updating user status';
+    }
+  }
+
+  async function handleDeleteUser(u: UserSummary) {
+    if (!window.confirm(`Permanently delete user "${u.username}" and their playlists/history?`)) {
+      return;
+    }
+    error = null;
+    try {
+      await api.deleteAdminUser(u.id);
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed deleting user';
     }
   }
 
@@ -115,6 +188,63 @@
   {#if copyNotice}
     <div class="banner info">{copyNotice}</div>
   {/if}
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Appearance</h2>
+      <div class="row-actions">
+        <button
+          class={['ghost-btn', { active: theme === 'dark' }]}
+          onclick={() => onThemeChange('dark')}
+        >Dark</button>
+        <button
+          class={['ghost-btn', { active: theme === 'light' }]}
+          onclick={() => onThemeChange('light')}
+        >Light</button>
+      </div>
+    </div>
+    <p class="muted">Dynamic album-art accent tinting adapts automatically to the current track.</p>
+  </div>
+
+  {#if serverStatus}
+    <div class="card">
+      <div class="card-head">
+        <h2>Server & Analysis Status</h2>
+        <button class="ghost-btn" onclick={() => void loadAll()}>Refresh</button>
+      </div>
+      <div class="status-grid">
+        <div class="status-cell">
+          <span class="muted">Loudness (EBU R128)</span>
+          <strong>{serverStatus.analyzed_loudness} / {serverStatus.total_tracks}</strong>
+        </div>
+        <div class="status-cell">
+          <span class="muted">Waveforms</span>
+          <strong>{serverStatus.analyzed_waveform} / {serverStatus.total_tracks}</strong>
+        </div>
+        <div class="status-cell">
+          <span class="muted">Transcode Cache</span>
+          <strong>{formatMb(serverStatus.transcode_cache_bytes)} / {formatMb(serverStatus.transcode_cache_max_bytes)}</strong>
+        </div>
+        <div class="status-cell">
+          <span class="muted">Server Version</span>
+          <strong>v{serverStatus.version} (DB v{serverStatus.schema_version})</strong>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <div class="card">
+    <h2>Change Password</h2>
+    <p class="muted">Updating your password signs out your other active sessions while keeping API keys intact.</p>
+    <form class="pw-form" onsubmit={handleChangePassword}>
+      <input type="password" placeholder="Current password" bind:value={currentPassword} required />
+      <input type="password" placeholder="New password (8+ chars)" bind:value={newPassword} minlength="8" required />
+      <input type="password" placeholder="Confirm new password" bind:value={confirmPassword} minlength="8" required />
+      <button type="submit" class="primary-btn" disabled={changingPw}>
+        {changingPw ? 'Saving...' : 'Update Password'}
+      </button>
+    </form>
+  </div>
 
   <div class="card">
     <h2>Personal API Keys</h2>
@@ -193,8 +323,22 @@
       <div class="list">
         {#each users as u (u.id)}
           <div class="row">
-            <strong>{u.username}</strong>
-            <span class="pill">{u.role}</span>
+            <div>
+              <strong>{u.username}</strong>
+              {#if u.disabled}<span class="pill warn">disabled</span>{/if}
+              <span class="pill">{u.role}</span>
+            </div>
+            {#if u.role !== 'owner' && u.id !== user.id}
+              <div class="row-actions">
+                <button class="ghost-btn" onclick={() => handleToggleUserRole(u)}>
+                  {u.role === 'admin' ? 'Make Member' : 'Make Admin'}
+                </button>
+                <button class="ghost-btn" onclick={() => handleToggleUserDisabled(u)}>
+                  {u.disabled ? 'Enable' : 'Disable'}
+                </button>
+                <button class="ghost-btn danger" onclick={() => handleDeleteUser(u)}>Delete</button>
+              </div>
+            {/if}
           </div>
         {/each}
       </div>
@@ -209,7 +353,8 @@
     gap: 18px;
     max-width: 780px;
   }
-  .head-row {
+  .head-row,
+  .card-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -237,6 +382,30 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 18px;
+  }
+  .status-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-top: 8px;
+  }
+  .status-cell {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .status-cell .muted {
+    margin: 0;
+    font-size: 0.74rem;
+  }
+  .pw-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
   }
   .inline-form {
     display: grid;
@@ -287,10 +456,17 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
     padding: 10px 12px;
     border-radius: 9px;
     background: var(--bg);
     border: 1px solid var(--border);
+  }
+  .row-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .pill {
     font-family: var(--font-mono);
@@ -299,6 +475,11 @@
     border-radius: 999px;
     background: var(--accent-soft);
     color: var(--accent);
+    margin-left: 6px;
+  }
+  .pill.warn {
+    background: rgba(248, 113, 113, 0.16);
+    color: #f87171;
   }
   .primary-btn {
     border: none;
@@ -318,6 +499,11 @@
     border-radius: 8px;
     font-size: 0.84rem;
   }
+  .ghost-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
   .ghost-btn.danger {
     color: #fca5a5;
     border-color: rgba(248, 113, 113, 0.35);
@@ -335,5 +521,10 @@
     background: var(--accent-soft);
     border: 1px solid var(--border);
     font-size: 0.85rem;
+  }
+  @media (max-width: 640px) {
+    .invite-form {
+      grid-template-columns: 1fr 1fr;
+    }
   }
 </style>

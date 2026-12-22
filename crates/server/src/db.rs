@@ -168,22 +168,38 @@ CREATE TABLE IF NOT EXISTS importers (
 );
 "#;
 
+const CURRENT_SCHEMA_VERSION: i64 = 2;
+
+const MIGRATION_V2: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tracks_cover_hash ON tracks(cover_hash);
+CREATE INDEX IF NOT EXISTS idx_library_members_user ON library_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+"#;
+
 impl Database {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.execute_batch(SCHEMA_V1)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '1')",
-            [],
-        )?;
+        run_migrations(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn schema_version(&self) -> rusqlite::Result<i64> {
+        self.with_conn(|c| {
+            let v: String = c.query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(v.parse::<i64>().unwrap_or(1))
         })
     }
 
@@ -199,6 +215,35 @@ impl Database {
     pub fn track_count(&self) -> rusqlite::Result<i64> {
         self.with_conn(|c| c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)))
     }
+}
+
+fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
+    conn.execute_batch(SCHEMA_V1)?;
+    let current: i64 = conn
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(1);
+
+    if current < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V2)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?1)",
+            [CURRENT_SCHEMA_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+    } else {
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', ?1)",
+            [CURRENT_SCHEMA_VERSION.to_string()],
+        )?;
+    }
+    Ok(())
 }
 
 /// Escapes SQL `LIKE` wildcard characters (`\`, `%`, `_`) for use with `ESCAPE '\'`.

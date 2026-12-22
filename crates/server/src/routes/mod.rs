@@ -8,12 +8,12 @@ pub mod stream;
 pub mod tracks;
 
 use crate::AppState;
-use crate::auth::sliding_cookie_middleware;
+use crate::auth::{AuthUser, sliding_cookie_middleware};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::Serialize;
@@ -47,6 +47,63 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, S
         version: env!("CARGO_PKG_VERSION"),
         setup_required: users == 0,
         track_count: tracks,
+    }))
+}
+
+#[derive(Serialize)]
+struct ServerStatusResponse {
+    version: &'static str,
+    schema_version: i64,
+    total_tracks: i64,
+    analyzed_loudness: i64,
+    analyzed_waveform: i64,
+    library_count: i64,
+    user_count: i64,
+    transcode_cache_bytes: u64,
+    transcode_cache_max_bytes: u64,
+}
+
+async fn server_status(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> Result<Json<ServerStatusResponse>, StatusCode> {
+    let schema_version = state.db.schema_version().unwrap_or(1);
+    let (total_tracks, analyzed_loudness, analyzed_waveform, library_count, user_count) = state
+        .db
+        .with_conn(|c| {
+            let total: i64 = c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?;
+            let loudness: i64 = c.query_row(
+                "SELECT COUNT(*) FROM tracks WHERE replay_gain_db IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            let wave: i64 = c.query_row(
+                "SELECT COUNT(*) FROM tracks WHERE waveform_blob IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            let libs: i64 = c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get(0))?;
+            let users: i64 = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+            Ok((total, loudness, wave, libs, users))
+        })
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let cache_dir = state.config.cache_dir();
+    let transcode_cache_bytes =
+        tokio::task::spawn_blocking(move || stream::transcode_cache_size_bytes(&cache_dir))
+            .await
+            .unwrap_or(0);
+
+    Ok(Json(ServerStatusResponse {
+        version: env!("CARGO_PKG_VERSION"),
+        schema_version,
+        total_tracks,
+        analyzed_loudness,
+        analyzed_waveform,
+        library_count,
+        user_count,
+        transcode_cache_bytes,
+        transcode_cache_max_bytes: state.config.transcode_cache_max_bytes(),
     }))
 }
 
@@ -110,20 +167,34 @@ async fn serve_spa(uri: Uri) -> Response {
 pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/status", get(server_status))
         .route("/setup/status", get(auth::setup_status))
         .route("/setup", post(auth::post_setup))
         .route("/auth/login", post(auth::post_login))
         .route("/auth/logout", post(auth::post_logout))
         .route("/auth/me", get(auth::get_me))
+        .route("/auth/change-password", post(auth::post_change_password))
         .route("/auth/register", post(auth::post_register))
         .route("/auth/api-keys", get(auth::list_api_keys).post(auth::create_api_key))
         .route("/auth/api-keys/{id}", delete(auth::revoke_api_key))
         .route("/admin/invites", get(auth::list_invites).post(auth::create_invite))
         .route("/admin/invites/{id}", delete(auth::delete_invite))
         .route("/admin/users", get(auth::list_users))
+        .route(
+            "/admin/users/{id}",
+            patch(auth::patch_admin_user).delete(auth::delete_admin_user),
+        )
         .route("/libraries", get(library::get_libraries).post(library::post_library))
         .route("/libraries/{id}", delete(library::remove_library))
         .route("/libraries/{id}/scan", post(library::post_scan_library))
+        .route(
+            "/libraries/{id}/members",
+            get(library::list_library_members).post(library::upsert_library_member),
+        )
+        .route(
+            "/libraries/{id}/members/{user_id}",
+            delete(library::remove_library_member),
+        )
         .route(
             "/libraries/{id}/upload",
             post(library::upload_to_library).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),

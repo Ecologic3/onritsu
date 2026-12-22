@@ -16,6 +16,7 @@
     type ArtistSummary,
     type FolderListing,
     type HealthResponse,
+    type LibraryMember,
     type LibraryRecord,
     type PlaylistSummary,
     type Track,
@@ -57,10 +58,64 @@
   let errorMsg = $state<string | null>(null);
   let loading = $state(false);
   let drawerOpen = $state(false);
+  let theme = $state<'dark' | 'light'>('dark');
+  let shortcutsOpen = $state(false);
+  let searchInputEl: HTMLInputElement | null = $state(null);
 
-  // Add-to-playlist quick modal & tag editor modal
+  // Add-to-playlist quick modal, tag editor, & private library member modal
   let playlistPickerTrack = $state<Track | null>(null);
   let editingTrack = $state<Track | null>(null);
+  let sharingLibrary = $state<LibraryRecord | null>(null);
+  let libraryMembers = $state<LibraryMember[]>([]);
+  let shareUsername = $state('');
+  let sharePerm = $state<'read' | 'write'>('read');
+
+  function applyTheme(next: 'dark' | 'light') {
+    theme = next;
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('onritsu.theme', next);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function openLibrarySharing(lib: LibraryRecord) {
+    sharingLibrary = lib;
+    shareUsername = '';
+    sharePerm = 'read';
+    try {
+      const res = await api.listLibraryMembers(lib.id);
+      libraryMembers = res.members;
+    } catch (err) {
+      handleError(err, 'Failed loading library members');
+    }
+  }
+
+  async function handleAddLibraryMember(e: Event) {
+    e.preventDefault();
+    if (!sharingLibrary || !shareUsername.trim()) return;
+    errorMsg = null;
+    try {
+      await api.upsertLibraryMember(sharingLibrary.id, shareUsername.trim(), sharePerm);
+      shareUsername = '';
+      const res = await api.listLibraryMembers(sharingLibrary.id);
+      libraryMembers = res.members;
+      statusBanner = 'Updated library member permissions';
+    } catch (err) {
+      handleError(err, 'Failed adding library member');
+    }
+  }
+
+  async function handleRemoveLibraryMember(userId: string) {
+    if (!sharingLibrary) return;
+    try {
+      await api.removeLibraryMember(sharingLibrary.id, userId);
+      libraryMembers = libraryMembers.filter((m) => m.user_id !== userId);
+    } catch (err) {
+      handleError(err, 'Failed removing library member');
+    }
+  }
 
   // Add library form state
   let newLibName = $state('');
@@ -332,6 +387,12 @@
   function handleKeydown(e: KeyboardEvent) {
     if (!currentUser || e.repeat) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
+    if (e.key === 'Escape') {
+      shortcutsOpen = false;
+      playlistPickerTrack = null;
+      sharingLibrary = null;
+      return;
+    }
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.code === 'Space') {
       e.preventDefault();
@@ -342,10 +403,32 @@
     } else if (e.code === 'ArrowLeft') {
       e.preventDefault();
       player.seekRelative(-5);
+    } else if (e.key === '/') {
+      e.preventDefault();
+      searchInputEl?.focus();
+    } else if (e.key === '?') {
+      e.preventDefault();
+      shortcutsOpen = !shortcutsOpen;
+    } else if (e.key === 'm' || e.key === 'M') {
+      player.toggleMute();
+    } else if (e.key === 'n' || e.key === 'N') {
+      player.next();
+    } else if (e.key === 'p' || e.key === 'P') {
+      player.prev();
+    } else if (e.key === 'l' || e.key === 'L') {
+      drawerOpen = !drawerOpen;
     }
   }
 
   onMount(() => {
+    try {
+      const saved = localStorage.getItem('onritsu.theme');
+      if (saved === 'light' || saved === 'dark') {
+        applyTheme(saved);
+      }
+    } catch {
+      // ignore
+    }
     setUnauthorizedHandler(() => resetClientState());
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
@@ -394,8 +477,9 @@
       <header class="topbar">
         <form class="search-form" onsubmit={(e) => { e.preventDefault(); void runSearch(); }}>
           <input
+            bind:this={searchInputEl}
             type="search"
-            placeholder="Search songs, artists, albums..."
+            placeholder="Search songs, artists, albums... (press /)"
             bind:value={searchQuery}
           />
           {#if searchQuery}
@@ -410,6 +494,12 @@
           {/if}
         </form>
         <div class="topbar-meta">
+          <button
+            type="button"
+            class="ghost-btn"
+            onclick={() => { shortcutsOpen = true; }}
+            title="Keyboard shortcuts (?)"
+          >?</button>
           <span class="pill">{tracks.length} shown</span>
         </div>
       </header>
@@ -473,6 +563,7 @@
                       onclick={() => toggleFavorite(track)}
                       title="Favorite"
                     >{track.is_favorite ? '♥' : '♡'}</button>
+                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
                     <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
                     <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
                     {#if canManageTrack(track)}
@@ -524,6 +615,7 @@
                       onclick={() => toggleFavorite(track)}
                       title="Favorite"
                     >{track.is_favorite ? '♥' : '♡'}</button>
+                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
                     <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
                     <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
                     {#if canManageTrack(track)}
@@ -720,6 +812,9 @@
                 </div>
                 {#if isAdmin || lib.owner_user_id === currentUser.id}
                   <div class="lib-actions">
+                    {#if !lib.is_shared}
+                      <button class="ghost-btn" onclick={() => openLibrarySharing(lib)}>Members</button>
+                    {/if}
                     <button
                       class="ghost-btn"
                       disabled={scanningId === lib.id}
@@ -735,9 +830,56 @@
           </div>
         </section>
       {:else if tab === 'settings'}
-        <SettingsView user={currentUser} onLogout={handleLogout} />
+        <SettingsView user={currentUser} {theme} onThemeChange={applyTheme} onLogout={handleLogout} />
       {/if}
     </main>
+
+    {#if sharingLibrary}
+      <div class="modal-backdrop">
+        <div class="modal card">
+          <h3>Share "{sharingLibrary.name}"</h3>
+          <form class="modal-list" onsubmit={handleAddLibraryMember}>
+            <input type="text" placeholder="Username" bind:value={shareUsername} required />
+            <div class="lib-actions">
+              <select bind:value={sharePerm}>
+                <option value="read">Read only</option>
+                <option value="write">Read & Write</option>
+              </select>
+              <button type="submit" class="primary-btn">Grant</button>
+            </div>
+          </form>
+          <div class="modal-list">
+            {#each libraryMembers as m (m.user_id)}
+              <div class="lib-row">
+                <span>{m.username} <span class="badge">{m.permission}</span></span>
+                <button class="ghost-btn danger" onclick={() => handleRemoveLibraryMember(m.user_id)}>Revoke</button>
+              </div>
+            {:else}
+              <div class="track-sub">No individual members added yet.</div>
+            {/each}
+          </div>
+          <button class="ghost-btn" onclick={() => { sharingLibrary = null; }}>Close</button>
+        </div>
+      </div>
+    {/if}
+
+    {#if shortcutsOpen}
+      <div class="modal-backdrop">
+        <div class="modal card">
+          <h3>Keyboard Shortcuts</h3>
+          <div class="modal-list mono">
+            <div>Space - Play / Pause</div>
+            <div>← / → - Seek -5s / +5s</div>
+            <div>N / P - Next / Previous track</div>
+            <div>M - Mute / Unmute</div>
+            <div>L - Toggle Queue / Lyrics / EQ drawer</div>
+            <div>/ - Focus search</div>
+            <div>? - Toggle this menu</div>
+          </div>
+          <button class="ghost-btn" onclick={() => { shortcutsOpen = false; }}>Close</button>
+        </div>
+      </div>
+    {/if}
 
     {#if playlistPickerTrack}
       <div class="modal-backdrop">
@@ -1331,7 +1473,7 @@
     right: 0;
     bottom: 0;
     height: 92px;
-    background: rgba(16, 20, 29, 0.94);
+    background: var(--player-bg);
     backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
     display: grid;
@@ -1404,6 +1546,11 @@
     text-align: center;
     flex-shrink: 0;
   }
+  .topbar-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .vol-controls {
     display: flex;
     align-items: center;
@@ -1416,26 +1563,42 @@
       grid-template-columns: 1fr;
     }
     .sidebar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
       border-right: none;
       border-bottom: 1px solid var(--border);
+      padding: 10px 12px;
+      gap: 10px;
     }
     .nav {
       flex-direction: row;
       overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .nav-item {
+      white-space: nowrap;
+      padding: 7px 11px;
+      font-size: 0.85rem;
     }
     .user-foot {
       display: none;
     }
     .main {
-      padding: 18px 16px 118px;
+      padding: 16px 14px 144px;
     }
     .lib-inputs {
       grid-template-columns: 1fr;
     }
     .player-bar {
       grid-template-columns: 1fr auto;
+      gap: 8px 12px;
       height: auto;
-      padding: 10px 14px;
+      padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    }
+    .controls-center {
+      grid-column: 1 / -1;
+      order: 3;
     }
     .vol-controls input[type='range'] {
       display: none;

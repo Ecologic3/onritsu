@@ -757,3 +757,222 @@ pub async fn list_users(
             .into_response(),
     }
 }
+
+#[derive(Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+    #[serde(default = "default_true_bool")]
+    pub revoke_other_sessions: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+pub async fn post_change_password(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<ChangePasswordRequest>,
+) -> impl IntoResponse {
+    if body.new_password.len() < 8 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "new password must be at least 8 characters" })),
+        )
+            .into_response();
+    }
+
+    let stored_hash: Option<String> = match state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT password_hash FROM users WHERE id = ?1",
+            params![user.id],
+            |r| r.get(0),
+        )
+        .optional()
+    }) {
+        Ok(h) => h,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Some(stored_hash) = stored_hash else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+
+    let current = body.current_password;
+    let valid = tokio::task::spawn_blocking(move || verify_password(&current, &stored_hash))
+        .await
+        .unwrap_or(false);
+    if !valid {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "invalid_current_password" })),
+        )
+            .into_response();
+    }
+
+    let next_pw = body.new_password;
+    let new_hash = match tokio::task::spawn_blocking(move || hash_password(&next_pw)).await {
+        Ok(Ok(h)) => h,
+        _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+
+    let res = state.db.with_conn(|c| {
+        c.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![new_hash, user.id],
+        )?;
+        if body.revoke_other_sessions {
+            c.execute(
+                "DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?2 AND kind != 'api_key'",
+                params![user.id, user.session_hash],
+            )?;
+        }
+        Ok(())
+    });
+
+    match res {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PatchAdminUserRequest {
+    pub role: Option<String>,
+    pub disabled: Option<bool>,
+}
+
+pub async fn patch_admin_user(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(target_id): Path<String>,
+    Json(body): Json<PatchAdminUserRequest>,
+) -> impl IntoResponse {
+    if target_id == admin.id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "cannot_modify_own_account" })),
+        )
+            .into_response();
+    }
+
+    let target_role: Option<String> = match state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT role FROM users WHERE id = ?1",
+            params![target_id],
+            |r| r.get(0),
+        )
+        .optional()
+    }) {
+        Ok(r) => r,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Some(existing_role) = target_role else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "user_not_found" })),
+        )
+            .into_response();
+    };
+    if existing_role == "owner" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "cannot_modify_owner" })),
+        )
+            .into_response();
+    }
+
+    let next_role = match body.role.as_deref() {
+        Some("admin") => Some("admin"),
+        Some("member") => Some("member"),
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "role must be 'member' or 'admin'" })),
+            )
+                .into_response();
+        }
+        None => None,
+    };
+
+    let now = now_unix();
+    let res = state.db.with_conn(|c| {
+        if let Some(role) = next_role {
+            c.execute(
+                "UPDATE users SET role = ?1 WHERE id = ?2",
+                params![role, target_id],
+            )?;
+        }
+        if let Some(disabled) = body.disabled {
+            let disabled_at: Option<i64> = if disabled { Some(now) } else { None };
+            c.execute(
+                "UPDATE users SET disabled_at = ?1 WHERE id = ?2",
+                params![disabled_at, target_id],
+            )?;
+            if disabled {
+                c.execute("DELETE FROM sessions WHERE user_id = ?1", params![target_id])?;
+            }
+        }
+        c.query_row(
+            "SELECT id, username, role, created_at, disabled_at FROM users WHERE id = ?1",
+            params![target_id],
+            |r| {
+                Ok(UserSummary {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    role: r.get(2)?,
+                    created_at: r.get(3)?,
+                    disabled: r.get::<_, Option<i64>>(4)?.is_some(),
+                })
+            },
+        )
+    });
+
+    match res {
+        Ok(updated) => (StatusCode::OK, Json(serde_json::json!({ "user": updated }))).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn delete_admin_user(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(target_id): Path<String>,
+) -> impl IntoResponse {
+    if target_id == admin.id {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "cannot_delete_own_account" })),
+        )
+            .into_response();
+    }
+    let existing_role: Option<String> = match state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT role FROM users WHERE id = ?1",
+            params![target_id],
+            |r| r.get(0),
+        )
+        .optional()
+    }) {
+        Ok(r) => r,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Some(role) = existing_role else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if role == "owner" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "cannot_delete_owner" })),
+        )
+            .into_response();
+    }
+
+    match state
+        .db
+        .with_conn(|c| c.execute("DELETE FROM users WHERE id = ?1", params![target_id]))
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}

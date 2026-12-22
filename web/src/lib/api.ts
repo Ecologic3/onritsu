@@ -14,6 +14,24 @@ export interface HealthResponse {
   track_count: number;
 }
 
+export interface ServerStatus {
+  version: string;
+  schema_version: number;
+  total_tracks: number;
+  analyzed_loudness: number;
+  analyzed_waveform: number;
+  library_count: number;
+  user_count: number;
+  transcode_cache_bytes: number;
+  transcode_cache_max_bytes: number;
+}
+
+export interface LibraryMember {
+  user_id: string;
+  username: string;
+  permission: 'read' | 'write';
+}
+
 export interface SetupStatus {
   setup_required: boolean;
   default_music_dir: string | null;
@@ -236,6 +254,7 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => apiJson<HealthResponse>('/api/v1/health'),
+  status: () => apiJson<ServerStatus>('/api/v1/status'),
   setupStatus: () => apiJson<SetupStatus>('/api/v1/setup/status'),
   setup: (body: {
     username: string;
@@ -256,6 +275,12 @@ export const api = {
     }),
   logout: () => apiJson<void>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => apiJson<{ user: UserInfo }>('/api/v1/auth/me'),
+  changePassword: (current_password: string, new_password: string, revoke_other_sessions = true) =>
+    apiJson<void>('/api/v1/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password, new_password, revoke_other_sessions }),
+    }),
   register: (invite_code: string, username: string, password: string) =>
     apiJson<{ user: UserInfo }>('/api/v1/auth/register', {
       method: 'POST',
@@ -284,8 +309,29 @@ export const api = {
   deleteInvite: (id: string) =>
     apiJson<void>(`/api/v1/admin/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listUsers: () => apiJson<{ users: UserSummary[] }>('/api/v1/admin/users'),
+  patchAdminUser: (id: string, body: { role?: 'member' | 'admin'; disabled?: boolean }) =>
+    apiJson<{ user: UserSummary }>(`/api/v1/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteAdminUser: (id: string) =>
+    apiJson<void>(`/api/v1/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   libraries: () => apiJson<{ libraries: LibraryRecord[] }>('/api/v1/libraries'),
+  listLibraryMembers: (id: string) =>
+    apiJson<{ members: LibraryMember[] }>(`/api/v1/libraries/${encodeURIComponent(id)}/members`),
+  upsertLibraryMember: (id: string, username: string, permission: 'read' | 'write') =>
+    apiJson<{ member: LibraryMember }>(`/api/v1/libraries/${encodeURIComponent(id)}/members`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, permission }),
+    }),
+  removeLibraryMember: (id: string, userId: string) =>
+    apiJson<void>(
+      `/api/v1/libraries/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
   createLibrary: (name: string, root_path: string, is_shared: boolean) =>
     apiJson<{ library: LibraryRecord; scan: ScanReport }>('/api/v1/libraries', {
       method: 'POST',

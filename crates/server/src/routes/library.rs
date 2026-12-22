@@ -390,3 +390,148 @@ pub async fn upload_to_library(
     )
         .into_response()
 }
+
+#[derive(serde::Serialize)]
+pub struct LibraryMemberDto {
+    pub user_id: String,
+    pub username: String,
+    pub permission: String,
+}
+
+#[derive(Deserialize)]
+pub struct UpsertLibraryMemberRequest {
+    pub username: String,
+    #[serde(default = "default_read_perm")]
+    pub permission: String,
+}
+
+fn default_read_perm() -> String {
+    "read".to_string()
+}
+
+pub async fn list_library_members(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !user_can_manage_library(&state.db, &user, &id).unwrap_or(false) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "forbidden" })),
+        )
+            .into_response();
+    }
+    let res = state.db.with_conn(|c| {
+        let mut stmt = c.prepare(
+            "SELECT lm.user_id, u.username, lm.permission
+             FROM library_members lm
+             JOIN users u ON u.id = lm.user_id
+             WHERE lm.library_id = ?1
+             ORDER BY u.username COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map(params![id], |r| {
+            Ok(LibraryMemberDto {
+                user_id: r.get(0)?,
+                username: r.get(1)?,
+                permission: r.get(2)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    });
+    match res {
+        Ok(members) => (StatusCode::OK, Json(serde_json::json!({ "members": members }))).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn upsert_library_member(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<UpsertLibraryMemberRequest>,
+) -> impl IntoResponse {
+    if !user_can_manage_library(&state.db, &user, &id).unwrap_or(false) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "forbidden" })),
+        )
+            .into_response();
+    }
+    let perm = match body.permission.as_str() {
+        "read" => "read",
+        "write" => "write",
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "permission must be 'read' or 'write'" })),
+            )
+                .into_response();
+        }
+    };
+    let username = body.username.trim();
+    if username.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "username is required" })),
+        )
+            .into_response();
+    }
+
+    let res = state.db.with_conn(|c| {
+        let target: Option<(String, String)> = c
+            .query_row(
+                "SELECT id, username FROM users WHERE username = ?1",
+                params![username],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((target_id, actual_name)) = target else {
+            return Ok(None);
+        };
+        c.execute(
+            "INSERT INTO library_members (library_id, user_id, permission)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(library_id, user_id) DO UPDATE SET permission = excluded.permission",
+            params![id, target_id, perm],
+        )?;
+        Ok(Some(LibraryMemberDto {
+            user_id: target_id,
+            username: actual_name,
+            permission: perm.to_string(),
+        }))
+    });
+
+    match res {
+        Ok(Some(member)) => (StatusCode::OK, Json(serde_json::json!({ "member": member }))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "user_not_found" })),
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn remove_library_member(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, member_user_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    if !user_can_manage_library(&state.db, &user, &id).unwrap_or(false) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "forbidden" })),
+        )
+            .into_response();
+    }
+    match state.db.with_conn(|c| {
+        c.execute(
+            "DELETE FROM library_members WHERE library_id = ?1 AND user_id = ?2",
+            params![id, member_user_id],
+        )
+    }) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
