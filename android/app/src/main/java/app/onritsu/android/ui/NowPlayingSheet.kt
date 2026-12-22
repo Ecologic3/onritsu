@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -24,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MusicNote
@@ -60,8 +64,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import app.onritsu.android.data.MusicRepository
 import app.onritsu.android.player.PlaybackManager
 import app.onritsu.android.player.PlaybackUiState
@@ -85,6 +91,7 @@ fun NowPlayingSheet(
     var subTab by remember { mutableStateOf(PlayerTab.PLAYER) }
     var allowLrclib by remember { mutableStateOf(repository.prefs.allowLrclib) }
     var activeEqPreset by remember { mutableStateOf<String?>(null) }
+    var isFav by remember(track.id) { mutableStateOf(track.isFavorite) }
     var showSaveQueueDialog by remember { mutableStateOf(false) }
     var saveQueueName by remember { mutableStateOf("Queued Mix") }
 
@@ -103,6 +110,7 @@ fun NowPlayingSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(gradient)
+                .systemBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             Row(
@@ -140,11 +148,11 @@ fun NowPlayingSheet(
                     Column(
                         modifier = Modifier.weight(1f),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        Spacer(Modifier.height(10.dp))
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(0.84f)
+                                .fillMaxWidth(0.9f)
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(MaterialTheme.colorScheme.surface),
@@ -168,28 +176,48 @@ fun NowPlayingSheet(
                             }
                         }
 
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = buildString {
-                                    append(track.artist)
-                                    if (!track.album.isNullOrBlank()) {
-                                        append(" · ")
-                                        append(track.album)
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        Spacer(Modifier.height(24.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = buildString {
+                                        append(track.artist)
+                                        if (!track.album.isNullOrBlank()) {
+                                            append(" · ")
+                                            append(track.album)
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = {
+                                isFav = !isFav
+                                scope.launch { repository.toggleFavorite(track.copy(isFavorite = !isFav)) }
+                            }) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = "Favorite",
+                                    tint = if (isFav) Color(0xFFFB7185) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
+
+                        Spacer(Modifier.weight(1f))
 
                         Column(modifier = Modifier.fillMaxWidth()) {
                             WaveformBar(
@@ -198,6 +226,7 @@ fun NowPlayingSheet(
                                 durationMs = state.durationMs,
                                 onSeekMs = { playback.seekTo(it) },
                             )
+                            Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -207,8 +236,10 @@ fun NowPlayingSheet(
                             }
                         }
 
+                        Spacer(Modifier.height(16.dp))
+
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -369,17 +400,34 @@ fun NowPlayingSheet(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    if (idx > 0) {
-                                        IconButton(onClick = { playback.moveQueueItem(idx, idx - 1) }) {
-                                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(18.dp))
-                                        }
+                                    IconButton(
+                                        onClick = { playback.moveQueueItem(idx, idx - 1) },
+                                        enabled = idx > 0,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Move up",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (idx > 0) MaterialTheme.colorScheme.onSurfaceVariant else Color.Transparent,
+                                        )
                                     }
-                                    if (idx < state.queue.lastIndex) {
-                                        IconButton(onClick = { playback.moveQueueItem(idx, idx + 1) }) {
-                                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(18.dp))
-                                        }
+                                    IconButton(
+                                        onClick = { playback.moveQueueItem(idx, idx + 1) },
+                                        enabled = idx < state.queue.lastIndex,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Move down",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (idx < state.queue.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant else Color.Transparent,
+                                        )
                                     }
-                                    IconButton(onClick = { playback.removeFromQueue(idx) }) {
+                                    IconButton(
+                                        onClick = { playback.removeFromQueue(idx) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
                                         Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -415,7 +463,7 @@ fun NowPlayingSheet(
                         Column {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Playback Speed")
-                                Text("${"%.2f".format(state.speed)}x", color = MaterialTheme.colorScheme.primary)
+                                Text(String.format(Locale.US, "%.2fx", state.speed), color = MaterialTheme.colorScheme.primary)
                             }
                             Slider(
                                 value = state.speed,
@@ -482,7 +530,8 @@ fun NowPlayingSheet(
                                     Text(
                                         text = if (band.centerFreqHz >= 1000) "${band.centerFreqHz / 1000}k" else "${band.centerFreqHz}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(end = 8.dp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.width(34.dp),
                                     )
                                     Slider(
                                         value = band.levelMb.toFloat(),
@@ -494,8 +543,11 @@ fun NowPlayingSheet(
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = "${"%.1f".format(band.levelMb / 100f)}dB",
+                                        text = String.format(Locale.US, "%+.1fdB", band.levelMb / 100f),
                                         style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(52.dp),
                                     )
                                 }
                             }

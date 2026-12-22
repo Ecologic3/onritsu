@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -201,6 +203,22 @@ class MainActivity : ComponentActivity() {
                         bottomBar = {
                             Column {
                                 playbackState.currentTrack?.let { cur ->
+                                    val progress = if (playbackState.durationMs > 0L) {
+                                        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(2.dp)
+                                            .background(MaterialTheme.colorScheme.outlineVariant),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(progress)
+                                                .height(2.dp)
+                                                .background(MaterialTheme.colorScheme.primary),
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -250,6 +268,7 @@ class MainActivity : ComponentActivity() {
                                             Icon(Icons.Default.SkipNext, contentDescription = "Next")
                                         }
                                     }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
 
                                 NavigationBar {
