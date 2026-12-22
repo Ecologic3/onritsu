@@ -209,8 +209,73 @@ async fn serve_file_with_range(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+fn touch_mtime(path: &std::path::Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Evicts oldest-used `.ogg` transcodes when total cache size exceeds `max_bytes`,
+/// and cleans up abandoned `.tmp.ogg` files older than one hour.
+pub fn prune_transcode_cache(
+    dir: &std::path::Path,
+    max_bytes: u64,
+    keep: Option<&std::path::Path>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        if name.ends_with(".tmp.ogg") {
+            if now.duration_since(modified).unwrap_or_default()
+                > std::time::Duration::from_secs(3600)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        if !name.ends_with(".ogg") {
+            continue;
+        }
+        let len = meta.len();
+        total_bytes = total_bytes.saturating_add(len);
+        files.push((path, len, modified));
+    }
+
+    if total_bytes <= max_bytes {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+    for (path, len, _) in files {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if keep.is_some_and(|k| k == path) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
+
 fn ensure_opus_transcode(
     cache_dir: &std::path::Path,
+    max_cache_bytes: u64,
     track_id: &str,
     mtime: i64,
     src_path: &std::path::Path,
@@ -221,6 +286,7 @@ fn ensure_opus_transcode(
     std::fs::create_dir_all(&dir)?;
     let out = dir.join(format!("{track_id}_{mtime}_{quality}.ogg"));
     if out.is_file() {
+        touch_mtime(&out);
         return Ok(out);
     }
     let tmp = dir.join(format!(
@@ -248,6 +314,7 @@ fn ensure_opus_transcode(
         anyhow::bail!("ffmpeg transcode failed");
     }
     std::fs::rename(&tmp, &out)?;
+    prune_transcode_cache(&dir, max_cache_bytes, Some(&out));
     Ok(out)
 }
 
@@ -289,11 +356,12 @@ pub async fn stream_track(
 
         if !already_efficient {
             let cache_dir = state.config.cache_dir();
+            let max_cache_bytes = state.config.transcode_cache_max_bytes();
             let src = loc.abs_path.clone();
             let tid = id.clone();
             let mtime = loc.mtime;
             let transcoded = tokio::task::spawn_blocking(move || {
-                ensure_opus_transcode(&cache_dir, &tid, mtime, &src, q_name, kbps)
+                ensure_opus_transcode(&cache_dir, max_cache_bytes, &tid, mtime, &src, q_name, kbps)
             })
             .await;
 

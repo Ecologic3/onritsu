@@ -2,7 +2,7 @@ use onritsu_server::analysis::spawn_analysis_worker;
 use onritsu_server::auth::LoginGuard;
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
-use onritsu_server::library::{ensure_default_library, scan_library};
+use onritsu_server::library::ensure_default_library;
 use onritsu_server::migrate::migrate_legacy_db;
 use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
@@ -39,26 +39,11 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if let Some(ref music_dir) = config.default_music_dir
-        && let Ok(Some(lib)) = ensure_default_library(&db, music_dir)
-    {
-        let db_scan = db.clone();
-        let cache_dir = config.cache_dir();
-        let lib_id = lib.id.clone();
-        tokio::task::spawn_blocking(move || match scan_library(&db_scan, &cache_dir, &lib_id) {
-            Ok(rep) => tracing::info!(
-                "Initial scan complete for '{}': +{} ~{} -{} (skipped {}, errors {})",
-                lib.name,
-                rep.added,
-                rep.updated,
-                rep.removed,
-                rep.skipped,
-                rep.errors
-            ),
-            Err(err) => tracing::warn!("Initial scan failed: {err}"),
-        });
+    if let Some(ref music_dir) = config.default_music_dir {
+        let _ = ensure_default_library(&db, music_dir);
     }
 
+    // Watcher scans all registered libraries once on startup and watches them live.
     spawn_library_watcher(db.clone(), config.cache_dir());
     spawn_analysis_worker(db.clone());
 

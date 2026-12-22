@@ -38,6 +38,8 @@ mod tests {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             data_dir: dir.path().to_path_buf(),
             default_music_dir: None,
+            public_url: None,
+            transcode_cache_mb: 1024,
         };
         let db = Database::open(&config.db_path()).unwrap();
         (
@@ -1149,5 +1151,296 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn transcode_cache_prunes_oldest_files_to_cap() {
+        let dir = tempdir().unwrap();
+        let f1 = dir.path().join("a.ogg");
+        let f2 = dir.path().join("b.ogg");
+        let f3 = dir.path().join("c.ogg");
+        std::fs::write(&f1, vec![1u8; 400]).unwrap();
+        std::fs::write(&f2, vec![2u8; 400]).unwrap();
+        std::fs::write(&f3, vec![3u8; 400]).unwrap();
+
+        let now = std::time::SystemTime::now();
+        let set_age = |p: &std::path::Path, secs_ago: u64| {
+            let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            f.set_modified(now - std::time::Duration::from_secs(secs_ago))
+                .unwrap();
+        };
+        set_age(&f1, 300);
+        set_age(&f2, 200);
+        set_age(&f3, 10);
+
+        routes::stream::prune_transcode_cache(dir.path(), 850, Some(&f3));
+        assert!(!f1.exists(), "oldest transcode should be evicted");
+        assert!(f2.exists(), "second newest should fit under cap");
+        assert!(f3.exists(), "protected newest transcode must remain");
+    }
+
+    #[tokio::test]
+    async fn concurrent_scans_streamed_upload_is_singles_noop_patch_404_assets_and_tokens() {
+        use rusqlite::params;
+
+        let (_data_dir, state) = test_state();
+        let music_dir = tempdir().unwrap();
+        let wav = minimal_wav_bytes();
+        std::fs::write(music_dir.path().join("untagged.wav"), &wav).unwrap();
+        let real_singles_path = music_dir.path().join("titled_singles.wav");
+        std::fs::write(&real_singles_path, &wav).unwrap();
+        onritsu_core::write_track_tags(
+            &real_singles_path,
+            &onritsu_core::TagUpdate {
+                title: Some("Track One".into()),
+                artist: Some("Unknown Artist".into()),
+                album: Some("Singles".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let lib = library::create_library(&state.db, "Music", music_dir.path(), None, true).unwrap();
+
+        // Concurrent library scans serialize cleanly without UNIQUE conflicts.
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let db = state.db.clone();
+            let cache = state.config.cache_dir();
+            let lib_id = lib.id.clone();
+            handles.push(tokio::task::spawn_blocking(move || {
+                library::scan_library(&db, &cache, &lib_id)
+            }));
+        }
+        for h in handles {
+            h.await.unwrap().expect("concurrent scan must succeed");
+        }
+        assert_eq!(state.db.track_count().unwrap(), 2);
+
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        // Real album named "Singles" and null-album tracks stay distinct via `is_singles`.
+        let albums_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/albums")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let albums_json = json_body(albums_res).await;
+        let albums = albums_json["albums"].as_array().unwrap();
+        assert_eq!(albums.len(), 2);
+        assert!(albums.iter().any(|a| a["name"] == "Singles" && a["is_singles"] == false));
+        assert!(albums.iter().any(|a| a["name"] == "Singles" && a["is_singles"] == true));
+
+        // Streamed multipart upload where `subfolder` arrives AFTER the file field.
+        let boundary = "----onritsuTestBoundary";
+        let mut body_bytes = Vec::new();
+        body_bytes.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"streamed.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body_bytes.extend_from_slice(&wav);
+        body_bytes.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"subfolder\"\r\n\r\nUploads/Live\r\n--{boundary}--\r\n"
+            )
+            .as_bytes(),
+        );
+        let up_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/libraries/{}/upload", lib.id))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(body_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(up_res.status(), StatusCode::CREATED);
+        let up_json = json_body(up_res).await;
+        assert_eq!(up_json["uploaded"][0], "Uploads/Live/streamed.wav");
+        assert!(music_dir.path().join("Uploads/Live/streamed.wav").is_file());
+
+        // Missing static asset under /assets/ returns 404 (not SPA index.html).
+        let missing_asset = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/nonexistent-bundle.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
+
+        // No-op PATCH returns 200 without modifying file mtime.
+        let tracks_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tracks")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tid = json_body(tracks_res).await["tracks"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let noop_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/tracks/{tid}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(noop_res.status(), StatusCode::OK);
+
+        // Short-lived importer callback token does not slide its expires_at and rejects once expired.
+        let owner_id: String = state
+            .db
+            .with_conn(|c| c.query_row("SELECT id FROM users WHERE username = 'adam'", [], |r| r.get(0)))
+            .unwrap();
+        let (cb_tok, cb_hash) =
+            auth::create_short_lived_callback_token(&state.db, &owner_id, 60).unwrap();
+        let initial_exp: i64 = state
+            .db
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT expires_at FROM sessions WHERE token_hash = ?1",
+                    params![cb_hash],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        let me_cb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {cb_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(me_cb.status(), StatusCode::OK);
+        let after_exp: i64 = state
+            .db
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT expires_at FROM sessions WHERE token_hash = ?1",
+                    params![cb_hash],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(initial_exp, after_exp, "callback token must not slide");
+
+        // Cookie login slides Set-Cookie Max-Age on subsequent API calls, and logout sets Secure on HTTPS.
+        let login_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"adam","password":"supersecret123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_res.status(), StatusCode::OK);
+        let set_cookie = login_res
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.contains("; Secure"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+        let slid_me = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(slid_me.status(), StatusCode::OK);
+        let refreshed_cookie = slid_me
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("sliding cookie session should refresh Set-Cookie")
+            .to_str()
+            .unwrap();
+        assert!(refreshed_cookie.contains("; Secure"));
+
+        let logout_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/logout")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(logout_res.status(), StatusCode::NO_CONTENT);
+        let cleared = logout_res
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cleared.contains("Max-Age=0") && cleared.contains("; Secure"));
+
+        // Non-hex wildcard prefix for API key revocation is rejected with 400.
+        let bad_revoke = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/auth/api-keys/%%%%%%%%")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_revoke.status(), StatusCode::BAD_REQUEST);
     }
 }

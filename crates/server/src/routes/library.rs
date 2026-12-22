@@ -177,6 +177,25 @@ fn sanitize_subpath(raw: &str) -> Option<PathBuf> {
     Some(clean)
 }
 
+struct StagingCleanup(PathBuf);
+
+impl Drop for StagingCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn move_or_copy_file(src: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    match tokio::fs::rename(src, dest).await {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            tokio::fs::copy(src, dest).await?;
+            let _ = tokio::fs::remove_file(src).await;
+            Ok(())
+        }
+    }
+}
+
 pub async fn upload_to_library(
     State(state): State<AppState>,
     user: AuthUser,
@@ -201,9 +220,10 @@ pub async fn upload_to_library(
     }) {
         Ok(r) => r,
         Err(err) => {
+            tracing::error!("upload_to_library db error: {err}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
+                Json(serde_json::json!({ "error": "internal_error" })),
             )
                 .into_response();
         }
@@ -217,11 +237,26 @@ pub async fn upload_to_library(
             .into_response();
     };
 
-    let mut subfolder = PathBuf::new();
-    let mut uploaded: Vec<String> = Vec::new();
-    let mut pending_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let staging_dir = state
+        .config
+        .cache_dir()
+        .join("upload_tmp")
+        .join(uuid::Uuid::now_v7().to_string());
+    if let Err(err) = tokio::fs::create_dir_all(&staging_dir).await {
+        tracing::error!("Failed creating upload staging dir: {err}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "upload_staging_failed" })),
+        )
+            .into_response();
+    }
+    let _cleanup = StagingCleanup(staging_dir.clone());
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    let mut subfolder = PathBuf::new();
+    let mut staged_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+
+    while let Ok(Some(mut field)) = multipart.next_field().await {
         let name = field.name().unwrap_or("").to_string();
         if name == "subfolder" {
             if let Ok(txt) = field.text().await {
@@ -252,12 +287,49 @@ pub async fn upload_to_library(
         if AudioFormat::from_path(std::path::Path::new(&safe_name)).is_none() {
             continue;
         }
-        if let Ok(bytes) = field.bytes().await {
-            pending_files.push((safe_name, bytes.to_vec()));
+
+        let tmp_path = staging_dir.join(format!("{}_{}", staged_files.len(), safe_name));
+        let mut out_file = match tokio::fs::File::create(&tmp_path).await {
+            Ok(f) => f,
+            Err(err) => {
+                failed.push(format!("{safe_name}: {err}"));
+                continue;
+            }
+        };
+
+        let mut write_err: Option<String> = None;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(err) = tokio::io::AsyncWriteExt::write_all(&mut out_file, &chunk).await
+                    {
+                        write_err = Some(err.to_string());
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    write_err = Some(err.to_string());
+                    break;
+                }
+            }
         }
+
+        if let Some(err) = write_err {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            failed.push(format!("{safe_name}: {err}"));
+            continue;
+        }
+        if let Err(err) = tokio::io::AsyncWriteExt::flush(&mut out_file).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            failed.push(format!("{safe_name}: {err}"));
+            continue;
+        }
+        drop(out_file);
+        staged_files.push((safe_name, tmp_path));
     }
 
-    if pending_files.is_empty() {
+    if staged_files.is_empty() && failed.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "no_supported_audio_files_uploaded" })),
@@ -267,17 +339,18 @@ pub async fn upload_to_library(
 
     let dest_dir = root_path.join(&subfolder);
     if let Err(err) = tokio::fs::create_dir_all(&dest_dir).await {
+        tracing::error!("Failed creating upload destination dir: {err}");
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
+            Json(serde_json::json!({ "error": "upload_write_failed" })),
         )
             .into_response();
     }
 
-    let mut failed: Vec<String> = Vec::new();
-    for (fname, bytes) in pending_files {
+    let mut uploaded: Vec<String> = Vec::new();
+    for (fname, tmp_path) in staged_files {
         let target = dest_dir.join(&fname);
-        match tokio::fs::write(&target, bytes).await {
+        match move_or_copy_file(&tmp_path, &target).await {
             Ok(()) => {
                 let rel = if subfolder.as_os_str().is_empty() {
                     fname

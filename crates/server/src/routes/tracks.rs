@@ -1,6 +1,7 @@
 use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_manage_library};
-use crate::library::now_unix;
+use crate::db::escape_like;
+use crate::library::{cleanup_orphaned_cover, now_unix};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -70,6 +71,7 @@ pub struct AlbumSummary {
     pub track_count: i64,
     pub total_duration_ms: i64,
     pub cover_track_id: Option<String>,
+    pub is_singles: bool,
 }
 
 #[derive(Deserialize)]
@@ -185,8 +187,8 @@ pub async fn list_tracks(
             values.push(album.into());
         }
         if let Some(folder) = query.folder.filter(|s| !s.is_empty()) {
-            let prefix = format!("{}/%", folder.trim_matches('/'));
-            clauses.push("t.rel_path LIKE ?".to_string());
+            let prefix = format!("{}/%", escape_like(folder.trim_matches('/')));
+            clauses.push("t.rel_path LIKE ? ESCAPE '\\'".to_string());
             values.push(prefix.into());
         }
         if query.favorites == Some(true) {
@@ -194,9 +196,9 @@ pub async fn list_tracks(
             values.push(user.id.clone().into());
         }
         if let Some(q) = query.q.filter(|s| !s.trim().is_empty()) {
-            let pattern = format!("%{}%", q.trim());
+            let pattern = format!("%{}%", escape_like(q.trim()));
             clauses.push(
-                "(t.title LIKE ? OR t.artist LIKE ? OR COALESCE(t.album, '') LIKE ? OR t.rel_path LIKE ?)"
+                "(t.title LIKE ? ESCAPE '\\' OR t.artist LIKE ? ESCAPE '\\' OR COALESCE(t.album, '') LIKE ? ESCAPE '\\' OR t.rel_path LIKE ? ESCAPE '\\')"
                     .to_string(),
             );
             for _ in 0..4 {
@@ -293,9 +295,9 @@ pub async fn patch_track(
     Path(id): Path<String>,
     Json(body): Json<PatchTrackRequest>,
 ) -> impl IntoResponse {
-    let loc: Option<(String, PathBuf)> = match state.db.with_conn(|c| {
+    let loc: Option<(String, PathBuf, Option<String>)> = match state.db.with_conn(|c| {
         c.query_row(
-            "SELECT t.library_id, l.root_path, t.rel_path
+            "SELECT t.library_id, l.root_path, t.rel_path, t.cover_hash
              FROM tracks t JOIN libraries l ON l.id = t.library_id
              WHERE t.id = ?1",
             params![id],
@@ -303,22 +305,24 @@ pub async fn patch_track(
                 let lib_id: String = r.get(0)?;
                 let root: String = r.get(1)?;
                 let rel: String = r.get(2)?;
-                Ok((lib_id, PathBuf::from(root).join(rel)))
+                let old_cover_hash: Option<String> = r.get(3)?;
+                Ok((lib_id, PathBuf::from(root).join(rel), old_cover_hash))
             },
         )
         .optional()
     }) {
         Ok(l) => l,
         Err(err) => {
+            tracing::error!("patch_track lookup error: {err}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
+                Json(serde_json::json!({ "error": "internal_error" })),
             )
                 .into_response();
         }
     };
 
-    let Some((library_id, abs_path)) = loc else {
+    let Some((library_id, abs_path, old_cover_hash)) = loc else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "track_not_found" })),
@@ -393,6 +397,30 @@ pub async fn patch_track(
         clear_cover: body.clear_cover,
     };
 
+    let has_any_change = update.title.is_some()
+        || update.artist.is_some()
+        || update.album_artist.is_some()
+        || update.album.is_some()
+        || update.track_number.is_some()
+        || update.disc_number.is_some()
+        || update.year.is_some()
+        || update.genre.is_some()
+        || update.cover.is_some()
+        || update.clear_cover;
+
+    if !has_any_change {
+        let current = state.db.with_conn(|c| {
+            let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
+            c.query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
+                .optional()
+        });
+        return match current {
+            Ok(Some(track)) => (StatusCode::OK, Json(track)).into_response(),
+            Ok(None) => StatusCode::NOT_FOUND.into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    }
+
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
     let tid = id.clone();
@@ -422,7 +450,7 @@ pub async fn patch_track(
         };
 
         let ts = now_unix();
-        db.with_conn(|c| {
+        let dto = db.with_conn(|c| {
             c.execute(
                 "UPDATE tracks SET
                     file_size = ?1, mtime = ?2, title = ?3, artist = ?4,
@@ -448,8 +476,15 @@ pub async fn patch_track(
             let _ = c.execute("DELETE FROM lyrics_cache WHERE track_id = ?1", params![tid]);
             let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
             c.query_row(&sql, params![uid, uid, tid], row_to_track_with_user)
-        })
-        .map_err(Into::into)
+        })?;
+
+        if let Some(old_hash) = old_cover_hash
+            && cover_hash.as_deref() != Some(old_hash.as_str())
+        {
+            cleanup_orphaned_cover(&db, &cache_dir, &old_hash);
+        }
+
+        Ok(dto)
     })
     .await;
 
@@ -473,9 +508,9 @@ pub async fn delete_track(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let loc: Option<(String, PathBuf)> = match state.db.with_conn(|c| {
+    let loc: Option<(String, PathBuf, Option<String>)> = match state.db.with_conn(|c| {
         c.query_row(
-            "SELECT t.library_id, l.root_path, t.rel_path
+            "SELECT t.library_id, l.root_path, t.rel_path, t.cover_hash
              FROM tracks t JOIN libraries l ON l.id = t.library_id
              WHERE t.id = ?1",
             params![id],
@@ -483,7 +518,8 @@ pub async fn delete_track(
                 let lib_id: String = r.get(0)?;
                 let root: String = r.get(1)?;
                 let rel: String = r.get(2)?;
-                Ok((lib_id, PathBuf::from(root).join(rel)))
+                let cover_hash: Option<String> = r.get(3)?;
+                Ok((lib_id, PathBuf::from(root).join(rel), cover_hash))
             },
         )
         .optional()
@@ -492,19 +528,36 @@ pub async fn delete_track(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 
-    let Some((library_id, abs_path)) = loc else {
+    let Some((library_id, abs_path, cover_hash)) = loc else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if !user_can_manage_library(&state.db, &user, &library_id).unwrap_or(false) {
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    let _ = tokio::fs::remove_file(&abs_path).await;
+    match tokio::fs::remove_file(&abs_path).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::error!("Failed deleting audio file '{}': {err}", abs_path.display());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "file_delete_failed" })),
+            )
+                .into_response();
+        }
+    }
+
     match state
         .db
         .with_conn(|c| c.execute("DELETE FROM tracks WHERE id = ?1", params![id]))
     {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => {
+            if let Some(hash) = cover_hash {
+                cleanup_orphaned_cover(&state.db, &state.config.cache_dir(), &hash);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -584,16 +637,17 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
 
     let res = state.db.with_conn(|c| {
         let sql = format!(
-            "SELECT COALESCE(NULLIF(album, ''), 'Singles') AS album_name,
+            "SELECT COALESCE(NULLIF(TRIM(album), ''), 'Singles') AS album_name,
                     COALESCE(NULLIF(album_artist, ''), artist) AS display_artist,
                     MAX(year) AS year,
                     COUNT(*) AS track_count,
                     SUM(duration_ms) AS total_duration_ms,
-                    MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
+                    MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id,
+                    CASE WHEN album IS NULL OR TRIM(album) = '' THEN 1 ELSE 0 END AS is_singles
              FROM tracks
              WHERE library_id IN ({})
-             GROUP BY album_name, display_artist
-             ORDER BY album_name COLLATE NOCASE ASC, display_artist COLLATE NOCASE ASC",
+             GROUP BY album_name, display_artist, is_singles
+             ORDER BY album_name COLLATE NOCASE ASC, display_artist COLLATE NOCASE ASC, is_singles ASC",
             in_clause(allowed_libs.len())
         );
         let values: Vec<rusqlite::types::Value> = allowed_libs.into_iter().map(Into::into).collect();
@@ -606,6 +660,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
                 track_count: r.get(3)?,
                 total_duration_ms: r.get(4)?,
                 cover_track_id: r.get(5)?,
+                is_singles: r.get::<_, i64>(6)? != 0,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()

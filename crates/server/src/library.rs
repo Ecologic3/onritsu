@@ -6,8 +6,19 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+fn library_scan_lock(library_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("scan lock map poisoned");
+    guard
+        .entry(library_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LibraryRecord {
@@ -188,6 +199,9 @@ pub fn delete_library(db: &Database, library_id: &str) -> rusqlite::Result<bool>
 }
 
 pub fn scan_library(db: &Database, cache_dir: &Path, library_id: &str) -> anyhow::Result<ScanReport> {
+    let lock = library_scan_lock(library_id);
+    let _scan_guard = lock.lock().expect("library scan mutex poisoned");
+
     let root_path_str: Option<String> = db.with_conn(|c| {
         c.query_row(
             "SELECT root_path FROM libraries WHERE id = ?1",
@@ -312,7 +326,29 @@ pub fn scan_library(db: &Database, cache_dir: &Path, library_id: &str) -> anyhow
                         ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                         ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                         ?15, ?16, ?17, ?18, ?19, ?20, ?21
-                    )",
+                    )
+                    ON CONFLICT(library_id, rel_path) DO UPDATE SET
+                        file_size = excluded.file_size,
+                        mtime = excluded.mtime,
+                        format = excluded.format,
+                        duration_ms = excluded.duration_ms,
+                        bitrate_kbps = excluded.bitrate_kbps,
+                        sample_rate = excluded.sample_rate,
+                        channels = excluded.channels,
+                        title = excluded.title,
+                        artist = excluded.artist,
+                        album_artist = excluded.album_artist,
+                        album = excluded.album,
+                        track_number = excluded.track_number,
+                        disc_number = excluded.disc_number,
+                        year = excluded.year,
+                        genre = excluded.genre,
+                        cover_hash = excluded.cover_hash,
+                        updated_at = excluded.updated_at,
+                        lufs = NULL,
+                        true_peak_db = NULL,
+                        replay_gain_db = NULL,
+                        waveform_blob = NULL",
                     params![
                         track_id,
                         library_id,
@@ -366,6 +402,37 @@ fn persist_cover(covers_dir: &Path, cover: &CoverArt) -> anyhow::Result<()> {
         fs::write(&orig_path, &cover.data)?;
     }
     Ok(())
+}
+
+/// Removes cached original and thumbnail files for `cover_hash` when no track still references it.
+pub fn cleanup_orphaned_cover(db: &Database, cache_dir: &Path, cover_hash: &str) {
+    let still_used: i64 = db
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM tracks WHERE cover_hash = ?1",
+                params![cover_hash],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or(1);
+    if still_used > 0 {
+        return;
+    }
+
+    let covers_dir = cache_dir.join("covers");
+    let orig = covers_dir.join(format!("{cover_hash}.orig"));
+    let _ = fs::remove_file(orig);
+
+    let thumb_prefix = format!("{cover_hash}_");
+    if let Ok(entries) = fs::read_dir(&covers_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with(&thumb_prefix) && name_str.ends_with(".jpg") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 /// Loads or generates a center-cropped square JPEG thumbnail (or original bytes) for a cover hash.

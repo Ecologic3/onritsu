@@ -18,6 +18,13 @@ use std::sync::{Arc, Mutex};
 
 pub const SESSION_COOKIE_NAME: &str = "onritsu_session";
 pub const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30-day sliding session
+pub const IMPORTER_CALLBACK_LABEL: &str = "importer_callback";
+pub const IMPORTER_CALLBACK_TTL_SECS: i64 = 15 * 60; // 15-minute non-sliding callback token
+
+/// Per-request slot populated by `AuthUser` when a cookie session is slid,
+/// allowing middleware to refresh the browser cookie's `Max-Age` without extra DB lookups.
+#[derive(Clone, Default)]
+pub struct SlidingCookieSlot(pub Arc<Mutex<Option<String>>>);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthUser {
@@ -60,7 +67,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = extract_token(parts).ok_or(AuthError {
+        let (token, from_cookie) = extract_token(parts).ok_or(AuthError {
             status: StatusCode::UNAUTHORIZED,
             message: "unauthorized",
         })?;
@@ -73,16 +80,17 @@ impl FromRequestParts<AppState> for AuthUser {
             username: String,
             role: String,
             kind: String,
+            label: Option<String>,
             expires_at: Option<i64>,
             disabled_at: Option<i64>,
         }
 
-        let user = state
+        let result = state
             .db
             .with_conn(|c| {
                 let row: Option<SessionRow> = c
                     .query_row(
-                        "SELECT u.id, u.username, u.role, s.kind, s.expires_at, u.disabled_at
+                        "SELECT u.id, u.username, u.role, s.kind, s.label, s.expires_at, u.disabled_at
                          FROM sessions s
                          JOIN users u ON u.id = s.user_id
                          WHERE s.token_hash = ?1",
@@ -93,8 +101,9 @@ impl FromRequestParts<AppState> for AuthUser {
                                 username: r.get(1)?,
                                 role: r.get(2)?,
                                 kind: r.get(3)?,
-                                expires_at: r.get(4)?,
-                                disabled_at: r.get(5)?,
+                                label: r.get(4)?,
+                                expires_at: r.get(5)?,
+                                disabled_at: r.get(6)?,
                             })
                         },
                     )
@@ -105,6 +114,7 @@ impl FromRequestParts<AppState> for AuthUser {
                     username,
                     role,
                     kind,
+                    label,
                     expires_at,
                     disabled_at,
                 }) = row
@@ -117,12 +127,20 @@ impl FromRequestParts<AppState> for AuthUser {
                 if let Some(exp) = expires_at
                     && exp < now
                 {
-                    let _ = c.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash]);
+                    let _ = c.execute(
+                        "DELETE FROM sessions WHERE token_hash = ?1",
+                        params![token_hash],
+                    );
                     return Ok(None);
                 }
 
-                // Slide expiration for cookie/bearer sessions; keep API keys non-expiring.
-                if kind == "api_key" {
+                let is_short_lived_callback =
+                    label.as_deref() == Some(IMPORTER_CALLBACK_LABEL);
+                let mut slid_cookie = false;
+
+                // Slide expiration for cookie/bearer sessions; keep API keys non-expiring
+                // and importer callback tokens strictly fixed-TTL.
+                if kind == "api_key" || is_short_lived_callback {
                     let _ = c.execute(
                         "UPDATE sessions SET last_used_at = ?1 WHERE token_hash = ?2",
                         params![now, token_hash],
@@ -133,24 +151,41 @@ impl FromRequestParts<AppState> for AuthUser {
                         "UPDATE sessions SET last_used_at = ?1, expires_at = ?2 WHERE token_hash = ?3",
                         params![now, new_exp, token_hash],
                     );
+                    if from_cookie && kind == "cookie" {
+                        slid_cookie = true;
+                    }
                 }
 
-                Ok(Some(AuthUser {
-                    id,
-                    username,
-                    role,
-                    session_hash: token_hash.clone(),
-                }))
+                Ok(Some((
+                    AuthUser {
+                        id,
+                        username,
+                        role,
+                        session_hash: token_hash.clone(),
+                    },
+                    slid_cookie,
+                )))
             })
             .map_err(|_| AuthError {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 message: "auth_db_error",
             })?;
 
-        user.ok_or(AuthError {
-            status: StatusCode::UNAUTHORIZED,
-            message: "unauthorized",
-        })
+        let Some((user, slid_cookie)) = result else {
+            return Err(AuthError {
+                status: StatusCode::UNAUTHORIZED,
+                message: "unauthorized",
+            });
+        };
+
+        if slid_cookie
+            && let Some(slot) = parts.extensions.get::<SlidingCookieSlot>()
+            && let Ok(mut guard) = slot.0.lock()
+        {
+            *guard = Some(token);
+        }
+
+        Ok(user)
     }
 }
 
@@ -172,14 +207,16 @@ impl FromRequestParts<AppState> for AdminUser {
     }
 }
 
-fn extract_token(parts: &Parts) -> Option<String> {
+fn extract_token(parts: &Parts) -> Option<(String, bool)> {
     if let Some(auth_hdr) = parts.headers.get(header::AUTHORIZATION)
         && let Ok(val) = auth_hdr.to_str()
-        && let Some(token) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer "))
+        && let Some(token) = val
+            .strip_prefix("Bearer ")
+            .or_else(|| val.strip_prefix("bearer "))
     {
         let trimmed = token.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            return Some((trimmed.to_string(), false));
         }
     }
 
@@ -192,12 +229,35 @@ fn extract_token(parts: &Parts) -> Option<String> {
                 && k.trim() == SESSION_COOKIE_NAME
                 && !v.trim().is_empty()
             {
-                return Some(v.trim().to_string());
+                return Some((v.trim().to_string(), true));
             }
         }
     }
 
     None
+}
+
+/// Middleware that refreshes the browser's `onritsu_session` cookie `Max-Age` whenever
+/// a cookie-authenticated request succeeds and the handler did not already set a cookie.
+pub async fn sliding_cookie_middleware(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let secure = is_secure_request(req.headers());
+    let slot = SlidingCookieSlot::default();
+    req.extensions_mut().insert(slot.clone());
+
+    let mut res = next.run(req).await;
+    if res.status().is_success()
+        && !res.headers().contains_key(header::SET_COOKIE)
+        && let Ok(mut guard) = slot.0.lock()
+        && let Some(raw_token) = guard.take()
+        && let Ok(val) =
+            axum::http::HeaderValue::from_str(&session_cookie_header_secure(&raw_token, secure))
+    {
+        res.headers_mut().append(header::SET_COOKIE, val);
+    }
+    res
 }
 
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
@@ -250,10 +310,40 @@ pub fn create_session(
     };
 
     db.with_conn(|c| {
+        let _ = c.execute(
+            "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?1",
+            params![now],
+        );
         c.execute(
             "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![token_hash, user_id, kind, label, now, now, expires_at],
+        )
+    })?;
+
+    Ok((raw, token_hash))
+}
+
+/// Creates a short-lived, non-sliding bearer token scoped for sidecar importer callbacks.
+pub fn create_short_lived_callback_token(
+    db: &Database,
+    user_id: &str,
+    ttl_secs: i64,
+) -> rusqlite::Result<(String, String)> {
+    let raw = generate_token("onr_cb");
+    let token_hash = hash_token(&raw);
+    let now = now_unix();
+    let expires_at = now + ttl_secs.max(1);
+
+    db.with_conn(|c| {
+        let _ = c.execute(
+            "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?1",
+            params![now],
+        );
+        c.execute(
+            "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at)
+             VALUES (?1, ?2, 'bearer', ?3, ?4, ?4, ?5)",
+            params![token_hash, user_id, IMPORTER_CALLBACK_LABEL, now, expires_at],
         )
     })?;
 
@@ -272,7 +362,12 @@ pub fn session_cookie_header_secure(raw_token: &str, secure: bool) -> String {
 }
 
 pub fn clear_session_cookie_header() -> String {
-    format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+    clear_session_cookie_header_secure(false)
+}
+
+pub fn clear_session_cookie_header_secure(secure: bool) -> String {
+    let secure_flag = if secure { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure_flag}")
 }
 
 pub fn is_secure_request(headers: &axum::http::HeaderMap) -> bool {
@@ -348,16 +443,29 @@ pub fn user_can_access_library(db: &Database, user: &AuthUser, library_id: &str)
 }
 
 pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
-    if user.is_admin() {
-        return Ok(true);
-    }
+    let is_admin = user.is_admin();
     db.with_conn(|c| {
+        let sql = if is_admin {
+            "SELECT 1 FROM libraries l
+             WHERE l.id = ?1
+               AND (l.is_shared = 1
+                    OR l.owner_user_id IS NULL
+                    OR l.owner_user_id = ?2
+                    OR EXISTS (
+                        SELECT 1 FROM library_members lm
+                        WHERE lm.library_id = l.id AND lm.user_id = ?2 AND lm.permission = 'write'
+                    ))"
+        } else {
+            "SELECT 1 FROM libraries l
+             WHERE l.id = ?1
+               AND (l.owner_user_id = ?2
+                    OR EXISTS (
+                        SELECT 1 FROM library_members lm
+                        WHERE lm.library_id = l.id AND lm.user_id = ?2 AND lm.permission = 'write'
+                    ))"
+        };
         let found: Option<i64> = c
-            .query_row(
-                "SELECT 1 FROM libraries WHERE id = ?1 AND owner_user_id = ?2",
-                params![library_id, user.id],
-                |r| r.get(0),
-            )
+            .query_row(sql, params![library_id, user.id], |r| r.get(0))
             .optional()?;
         Ok(found.is_some())
     })

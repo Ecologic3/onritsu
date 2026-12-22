@@ -1,8 +1,11 @@
 use crate::AppState;
-use crate::auth::{AdminUser, AuthUser, create_session, user_can_manage_library};
+use crate::auth::{
+    AdminUser, AuthUser, IMPORTER_CALLBACK_TTL_SECS, create_short_lived_callback_token,
+    user_can_manage_library,
+};
 use crate::library::now_unix;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::{OptionalExtension, params};
@@ -248,7 +251,6 @@ pub async fn proxy_trigger_import(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<TriggerImportRequest>,
 ) -> impl IntoResponse {
     if !user_can_manage_library(&state.db, &user, &body.library_id).unwrap_or(false) {
@@ -266,21 +268,14 @@ pub async fn proxy_trigger_import(
     };
 
     let Ok((callback_token, _)) =
-        create_session(&state.db, &user.id, "bearer", Some("importer-callback"))
+        create_short_lived_callback_token(&state.db, &user.id, IMPORTER_CALLBACK_TTL_SECS)
     else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
-    let host = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("127.0.0.1:8080");
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
+    let callback_base = state.config.callback_base_url();
     let callback_upload_url = format!(
-        "{scheme}://{host}/api/v1/libraries/{}/upload",
+        "{callback_base}/api/v1/libraries/{}/upload",
         body.library_id
     );
 

@@ -1,8 +1,9 @@
 use crate::AppState;
 use crate::auth::{
-    AdminUser, AuthUser, clear_session_cookie_header, create_session, generate_token,
+    AdminUser, AuthUser, clear_session_cookie_header_secure, create_session, generate_token,
     hash_password, hash_token, is_secure_request, session_cookie_header_secure, verify_password,
 };
+use crate::db::escape_like;
 use crate::library::{create_library, now_unix, scan_library};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -394,7 +395,11 @@ pub async fn post_login(
     (StatusCode::OK, headers, Json(payload)).into_response()
 }
 
-pub async fn post_logout(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
+pub async fn post_logout(
+    State(state): State<AppState>,
+    request_headers: HeaderMap,
+    user: AuthUser,
+) -> impl IntoResponse {
     let _ = state.db.with_conn(|c| {
         c.execute(
             "DELETE FROM sessions WHERE token_hash = ?1",
@@ -402,7 +407,9 @@ pub async fn post_logout(State(state): State<AppState>, user: AuthUser) -> impl 
         )
     });
     let mut headers = HeaderMap::new();
-    if let Ok(val) = HeaderValue::from_str(&clear_session_cookie_header()) {
+    if let Ok(val) = HeaderValue::from_str(&clear_session_cookie_header_secure(
+        is_secure_request(&request_headers),
+    )) {
         headers.insert(header::SET_COOKIE, val);
     }
     (StatusCode::NO_CONTENT, headers).into_response()
@@ -604,14 +611,14 @@ pub async fn revoke_api_key(
     user: AuthUser,
     Path(id_prefix): Path<String>,
 ) -> impl IntoResponse {
-    if id_prefix.len() < 8 {
+    if id_prefix.len() < 8 || !id_prefix.chars().all(|c| c.is_ascii_hexdigit()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let pattern = format!("{id_prefix}%");
+    let pattern = format!("{}%", escape_like(&id_prefix));
     let res = state.db.with_conn(|c| {
         c.execute(
             "DELETE FROM sessions
-             WHERE user_id = ?1 AND kind = 'api_key' AND token_hash LIKE ?2",
+             WHERE user_id = ?1 AND kind = 'api_key' AND token_hash LIKE ?2 ESCAPE '\\'",
             params![user.id, pattern],
         )
     });
@@ -704,13 +711,13 @@ pub async fn delete_invite(
     AdminUser(_admin): AdminUser,
     Path(id_prefix): Path<String>,
 ) -> impl IntoResponse {
-    if id_prefix.len() < 8 {
+    if id_prefix.len() < 8 || !id_prefix.chars().all(|c| c.is_ascii_hexdigit()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let pattern = format!("{id_prefix}%");
+    let pattern = format!("{}%", escape_like(&id_prefix));
     let res = state.db.with_conn(|c| {
         c.execute(
-            "DELETE FROM invites WHERE code_hash LIKE ?1",
+            "DELETE FROM invites WHERE code_hash LIKE ?1 ESCAPE '\\'",
             params![pattern],
         )
     });

@@ -8,8 +8,10 @@ pub mod stream;
 pub mod tracks;
 
 use crate::AppState;
+use crate::auth::sliding_cookie_middleware;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, Uri, header};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -55,22 +57,44 @@ async fn api_not_found() -> impl IntoResponse {
     )
 }
 
+fn looks_like_static_file(path: &str) -> bool {
+    if path.starts_with("assets/") {
+        return true;
+    }
+    path.rsplit('/').next().is_some_and(|seg| seg.contains('.'))
+}
+
 async fn serve_spa(uri: Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
     let path = if raw.is_empty() { "index.html" } else { raw };
 
     if let Some(file) = WebAssets::get(path) {
         let mime = mime_guess::from_path(path).first_or_octet_stream();
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
         return (
-            [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
             file.data.into_owned(),
         )
             .into_response();
     }
 
+    if looks_like_static_file(path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
     if let Some(index) = WebAssets::get("index.html") {
         return (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string())],
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+            ],
             index.data.into_owned(),
         )
             .into_response();
@@ -158,7 +182,10 @@ pub fn api_router() -> Router<AppState> {
 
 pub fn app_router(state: AppState) -> Router {
     Router::new()
-        .nest("/api/v1", api_router())
+        .nest(
+            "/api/v1",
+            api_router().layer(middleware::from_fn(sliding_cookie_middleware)),
+        )
         .fallback(serve_spa)
         .with_state(state)
 }

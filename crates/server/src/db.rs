@@ -200,3 +200,18 @@ impl Database {
         self.with_conn(|c| c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)))
     }
 }
+
+/// Escapes SQL `LIKE` wildcard characters (`\`, `%`, `_`) for use with `ESCAPE '\'`.
+pub fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
