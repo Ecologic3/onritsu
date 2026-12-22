@@ -1,4 +1,6 @@
-const CACHE_NAME = 'onritsu-shell-v1';
+// The build id and asset list are filled in by vite.config.ts.
+const CACHE_PREFIX = 'onritsu-shell-';
+const CACHE_NAME = CACHE_PREFIX + '__BUILD__';
 const SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -6,13 +8,18 @@ const SHELL_URLS = [
   '/icon-192.png',
   '/icon-512.png',
 ];
+const ASSET_URLS = ['__ASSETS__'];
 
 self.addEventListener('install', (event) => {
+  // A failed download keeps the previous version and its cache in place.
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_URLS))
-      .catch(() => undefined)
+      .then((cache) =>
+        cache.addAll(
+          [...SHELL_URLS, ...ASSET_URLS].map((url) => new Request(url, { cache: 'reload' })),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -23,12 +30,18 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)),
+          keys
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
+            .map((k) => caches.delete(k)),
         ),
       )
       .then(() => self.clients.claim()),
   );
 });
+
+function fromCache(url) {
+  return caches.open(CACHE_NAME).then((cache) => cache.match(url));
+}
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -38,54 +51,20 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Never intercept or cache API calls, audio streams, covers, or auth endpoints.
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
 
-  // Hashed Vite assets are immutable: cache-first.
-  if (url.pathname.startsWith('/assets/')) {
+  // Navigation: network-first, the cached shell only when the server is unreachable.
+  if (req.mode === 'navigate') {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            void caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-          }
-          return res;
-        });
-      }),
+      fetch(req).catch(() =>
+        fromCache('/').then((m) => m || new Response('Offline', { status: 503 })),
+      ),
     );
     return;
   }
 
-  // App shell & navigation: network-first with cache fallback.
-  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            void caches.open(CACHE_NAME).then((c) => c.put('/', copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match('/').then((m) => m || new Response('Offline', { status: 503 }))),
-    );
-    return;
+  // Files of this build never change: cache-first.
+  if (ASSET_URLS.includes(url.pathname) || SHELL_URLS.includes(url.pathname)) {
+    event.respondWith(fromCache(url.pathname).then((cached) => cached || fetch(req)));
   }
-
-  // Other static files (icons, manifest): stale-while-revalidate.
-  event.respondWith(
-    caches.match(req).then((cached) => {
-      const network = fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            void caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => cached || new Response('', { status: 503 }));
-      return cached || network;
-    }),
-  );
 });
