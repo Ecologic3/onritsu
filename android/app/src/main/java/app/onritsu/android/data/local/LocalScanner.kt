@@ -4,28 +4,40 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
-import androidx.documentfile.provider.DocumentFile
-import app.onritsu.android.data.db.TrackEntity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 
-data class LocalScanResult(
-    val tracks: List<TrackEntity>,
-    val importedScanned: Boolean,
-    val safScanned: Boolean,
-    val mediaStoreScanned: Boolean,
+/** Tags and cover of one file. */
+data class LocalTags(
+    val title: String,
+    val artist: String,
+    val albumArtist: String?,
+    val album: String?,
+    val trackNumber: Int?,
+    val discNumber: Int?,
+    val year: Int?,
+    val genre: String?,
+    val durationMs: Long,
+    val coverPath: String?,
 )
 
-class LocalScanner(private val context: Context) {
+interface LocalFileReader {
+    /** Lists audio files without opening them. */
+    fun list(folderUris: Set<String>): LocalListing
 
-    private val supportedExtensions = setOf("opus", "flac", "mp3", "m4a", "aac", "ogg", "oga", "wav", "webm")
+    fun readTags(file: LocalFile, trackId: String): LocalTags
+}
+
+class LocalScanner(private val context: Context) : LocalFileReader {
     private val coversDir = File(context.filesDir, "local_covers").apply { mkdirs() }
     val importedDir = File(context.filesDir, "imported_audio").apply { mkdirs() }
 
@@ -38,106 +50,130 @@ class LocalScanner(private val context: Context) {
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
-    suspend fun scanAll(extraTreeUris: Set<String>): LocalScanResult = withContext(Dispatchers.IO) {
-        val collected = mutableListOf<TrackEntity>()
+    override fun list(folderUris: Set<String>): LocalListing {
+        val files = ArrayList<LocalFile>()
+        val incomplete = HashSet<String>()
 
         // 1. App-local imported folder (populated by Android Share intents / external tools)
-        val importedOk = runCatching {
-            scanDirectoryFiles(importedDir, importedDir, collected)
-            true
-        }.getOrDefault(false)
+        listImported(importedDir, files)
 
         // 2. User-selected SAF folders (Android Storage Access Framework)
-        var safOk = true
-        for (rawUri in extraTreeUris) {
-            val ok = runCatching {
-                val tree = DocumentFile.fromTreeUri(context, Uri.parse(rawUri)) ?: return@runCatching false
-                if (!tree.canRead()) return@runCatching false
-                scanDocumentTree(tree, "", collected)
-                true
-            }.getOrDefault(false)
-            if (!ok) safOk = false
+        for (folder in folderUris) {
+            try {
+                listFolder(Uri.parse(folder), files)
+            } catch (_: Exception) {
+                incomplete += folder
+            }
         }
 
         // 3. System MediaStore audio library (only when permission is granted)
-        val mediaStoreOk = if (hasAudioPermission()) {
-            runCatching {
-                scanMediaStore(collected)
-                true
-            }.getOrDefault(false)
-        } else {
-            false
+        if (hasAudioPermission()) {
+            try {
+                listMediaStore(files)
+            } catch (_: Exception) {
+                incomplete += MEDIA_STORE_ROOT
+            }
         }
-
-        LocalScanResult(
-            tracks = deduplicateTracks(collected),
-            importedScanned = importedOk,
-            safScanned = safOk,
-            mediaStoreScanned = mediaStoreOk,
-        )
+        return LocalListing(files, incomplete)
     }
 
-    private fun scanDirectoryFiles(
-        root: File,
-        dir: File,
-        out: MutableList<TrackEntity>,
-    ) {
+    private fun listImported(dir: File, out: MutableList<LocalFile>) {
         val children = dir.listFiles() ?: return
+        val lyrics = children.filter { it.isFile }.associateBy { it.name.lowercase() }
         for (child in children) {
             if (child.name.startsWith(".")) continue
             if (child.isDirectory) {
-                scanDirectoryFiles(root, child, out)
-            } else if (child.isFile) {
-                val ext = child.extension.lowercase()
-                if (ext !in supportedExtensions) continue
-                val rel = child.relativeTo(root).path.replace('\\', '/')
-                val id = stableLocalId(PREFIX_IMPORTED, "file:$rel")
-                val meta = readMetadataFromPath(child.absolutePath, child.nameWithoutExtension, ext, id)
-                out += meta.copy(
-                    localUri = Uri.fromFile(child).toString(),
-                    offlinePath = child.absolutePath,
+                listImported(child, out)
+            } else if (child.isFile && isAudio(child.name)) {
+                val rel = child.relativeTo(importedDir).path.replace('\\', '/')
+                out += LocalFile(
+                    source = LocalSource.IMPORTED,
+                    uri = Uri.fromFile(child).toString(),
                     relPath = "Imported/$rel",
-                    createdAt = child.lastModified() / 1000L,
-                    updatedAt = child.lastModified() / 1000L,
+                    size = child.length(),
+                    modifiedAt = child.lastModified(),
+                    path = child.absolutePath,
+                    lyricsUri = lyricsNames(child.name).firstNotNullOfOrNull { lyrics[it] }
+                        ?.let { Uri.fromFile(it).toString() },
                 )
             }
         }
     }
 
-    private fun scanDocumentTree(
-        dir: DocumentFile,
-        prefix: String,
-        out: MutableList<TrackEntity>,
-    ) {
-        for (child in dir.listFiles()) {
-            val name = child.name ?: continue
-            if (name.startsWith(".")) continue
-            val rel = if (prefix.isEmpty()) name else "$prefix/$name"
-            if (child.isDirectory) {
-                scanDocumentTree(child, rel, out)
-            } else if (child.isFile) {
-                val ext = name.substringAfterLast('.', "").lowercase()
-                if (ext !in supportedExtensions) continue
-                val id = stableLocalId(PREFIX_SAF, "saf:${child.uri}")
-                val stem = name.substringBeforeLast('.', name)
-                val meta = readMetadataFromUri(child.uri, stem, ext, id)
-                out += meta.copy(
-                    localUri = child.uri.toString(),
-                    relPath = rel,
-                    createdAt = child.lastModified() / 1000L,
-                    updatedAt = child.lastModified() / 1000L,
-                )
+    /** One query per folder; DocumentFile would need several for every single file. */
+    private fun listFolder(tree: Uri, out: MutableList<LocalFile>) {
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val waiting = ArrayDeque(listOf(rootId to ""))
+        while (waiting.isNotEmpty()) {
+            val (folderId, prefix) = waiting.removeFirst()
+            val children = try {
+                listChildren(tree, folderId)
+            } catch (e: Exception) {
+                // A folder that is gone or a card that was pulled out reads as empty, not as broken.
+                if (folderId == rootId) return
+                throw e
+            }
+            val lyrics = children.filter { !it.isFolder }.associateBy { it.name.lowercase() }
+            for (child in children) {
+                if (child.name.startsWith(".")) continue
+                val rel = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+                if (child.isFolder) {
+                    waiting += child.id to rel
+                } else if (isAudio(child.name)) {
+                    out += LocalFile(
+                        source = LocalSource.FOLDER,
+                        uri = documentUri(tree, child.id),
+                        documentKey = "${tree.authority}|${child.id}",
+                        relPath = rel,
+                        size = child.size,
+                        modifiedAt = child.modifiedAt,
+                        lyricsUri = lyricsNames(child.name).firstNotNullOfOrNull { lyrics[it] }
+                            ?.let { documentUri(tree, it.id) },
+                    )
+                }
             }
         }
     }
 
-    private fun scanMediaStore(out: MutableList<TrackEntity>) {
+    private class FolderChild(
+        val id: String,
+        val name: String,
+        val isFolder: Boolean,
+        val size: Long,
+        val modifiedAt: Long,
+    )
+
+    private fun listChildren(tree: Uri, folderId: String): List<FolderChild> {
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId)
+        val cursor = context.contentResolver.query(uri, DOCUMENT_COLUMNS, null, null, null)
+            ?: error("Folder cannot be listed")
+        return cursor.use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        FolderChild(
+                            id = c.getString(0),
+                            name = c.getString(1) ?: continue,
+                            isFolder = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
+                            size = if (c.isNull(3)) 0L else c.getLong(3),
+                            modifiedAt = if (c.isNull(4)) 0L else c.getLong(4),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun documentUri(tree: Uri, documentId: String): String =
+        DocumentsContract.buildDocumentUriUsingTree(tree, documentId).toString()
+
+    private fun listMediaStore(out: MutableList<LocalFile>) {
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
-
+        val extended = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
         val projection = buildList {
             add(MediaStore.Audio.Media._ID)
             add(MediaStore.Audio.Media.DISPLAY_NAME)
@@ -148,213 +184,211 @@ class LocalScanner(private val context: Context) {
             add(MediaStore.Audio.Media.TRACK)
             add(MediaStore.Audio.Media.YEAR)
             add(MediaStore.Audio.Media.DATE_ADDED)
+            add(MediaStore.Audio.Media.DATE_MODIFIED)
+            add(MediaStore.Audio.Media.SIZE)
+            @Suppress("DEPRECATION")
+            add(MediaStore.Audio.Media.DATA)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Audio.Media.RELATIVE_PATH)
             }
+            if (extended) {
+                add(MediaStore.Audio.Media.ALBUM_ARTIST)
+                add(MediaStore.Audio.Media.GENRE)
+                add(MediaStore.Audio.Media.DISC_NUMBER)
+            }
         }.toTypedArray()
 
-        context.contentResolver.query(
+        val lyrics = if (extended) listLyricsFiles() else emptyMap()
+        val cursor = context.contentResolver.query(
             collection,
             projection,
             "${MediaStore.Audio.Media.IS_MUSIC} != 0",
             null,
             null,
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-            val yearCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-            val addedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-            val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-            } else {
-                -1
-            }
-
-            while (cursor.moveToNext()) {
-                val mediaId = cursor.getLong(idCol)
-                val displayName = cursor.getString(nameCol) ?: continue
-                val ext = displayName.substringAfterLast('.', "").lowercase()
-                if (ext !in supportedExtensions) continue
-                val contentUri = ContentUris.withAppendedId(collection, mediaId)
-                val id = stableLocalId(PREFIX_MEDIASTORE, "ms:$mediaId")
-                val relPrefix = if (relCol >= 0) cursor.getString(relCol).orEmpty().trim('/') else "Device"
-                val relPath = if (relPrefix.isBlank()) displayName else "$relPrefix/$displayName"
-
-                val rawTitle = cursor.getString(titleCol)?.trim().takeUnless { it.isNullOrEmpty() }
-                    ?: displayName.substringBeforeLast('.', displayName)
-                val rawArtist = cursor.getString(artistCol)?.trim()
-                    .takeUnless { it.isNullOrEmpty() || it == "<unknown>" } ?: "Unknown Artist"
-                val rawAlbum = cursor.getString(albumCol)?.trim()
-                    .takeUnless { it.isNullOrEmpty() || it == "<unknown>" }
-                val durMs = cursor.getLong(durCol).coerceAtLeast(0L)
-                val trackNum = cursor.getInt(trackCol).takeIf { it > 0 }?.rem(1000)
-                val year = cursor.getInt(yearCol).takeIf { it > 0 }
-                val added = cursor.getLong(addedCol)
-
-                val coverFile = extractCoverFromUri(contentUri, id)
-
-                out += TrackEntity(
-                    id = id,
-                    source = "local",
-                    localUri = contentUri.toString(),
-                    relPath = relPath,
-                    format = ext,
-                    durationMs = durMs,
-                    title = rawTitle,
-                    artist = rawArtist,
-                    album = rawAlbum,
-                    trackNumber = trackNum,
-                    year = year,
-                    hasCover = coverFile != null,
-                    coverPath = coverFile?.absolutePath,
-                    createdAt = added,
-                    updatedAt = added,
+        ) ?: error("Media library cannot be read")
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                @Suppress("DEPRECATION")
+                val path = c.text(MediaStore.Audio.Media.DATA)
+                val displayName = c.text(MediaStore.Audio.Media.DISPLAY_NAME)
+                    ?: path?.substringAfterLast('/') ?: continue
+                if (!isAudio(displayName)) continue
+                val folder = relativeFolder(c, path)
+                if (folder.split('/').any { it.startsWith(".") }) continue
+                val discAndTrack = c.number(MediaStore.Audio.Media.TRACK)?.toInt() ?: 0
+                out += LocalFile(
+                    source = LocalSource.MEDIA_STORE,
+                    uri = ContentUris.withAppendedId(collection, c.number(MediaStore.Audio.Media._ID) ?: continue)
+                        .toString(),
+                    relPath = if (folder.isBlank()) displayName else "$folder/$displayName",
+                    size = c.number(MediaStore.Audio.Media.SIZE) ?: 0L,
+                    modifiedAt = (c.number(MediaStore.Audio.Media.DATE_MODIFIED) ?: 0L) * 1000L,
+                    addedAtSec = c.number(MediaStore.Audio.Media.DATE_ADDED) ?: 0L,
+                    lyricsUri = if (extended) {
+                        lyrics["$folder/${lyricsNames(displayName).first()}".lowercase()]
+                    } else {
+                        path?.let { lyricsNextTo(File(it)) }
+                    },
+                    mediaStoreTags = MediaStoreTags(
+                        title = c.text(MediaStore.Audio.Media.TITLE),
+                        artist = c.text(MediaStore.Audio.Media.ARTIST).takeUnless { it == MediaStore.UNKNOWN_STRING },
+                        album = c.text(MediaStore.Audio.Media.ALBUM).takeUnless { it == MediaStore.UNKNOWN_STRING },
+                        albumArtist = if (extended) c.text(MediaStore.Audio.Media.ALBUM_ARTIST) else null,
+                        genre = if (extended) c.text(MediaStore.Audio.Media.GENRE) else null,
+                        durationMs = (c.number(MediaStore.Audio.Media.DURATION) ?: 0L).coerceAtLeast(0L),
+                        // TRACK holds the disc in the thousands.
+                        trackNumber = (discAndTrack % 1000).takeIf { it > 0 },
+                        discNumber = (if (extended) c.text(MediaStore.Audio.Media.DISC_NUMBER).leadingNumber() else null)
+                            ?: (discAndTrack / 1000).takeIf { it > 0 },
+                        year = c.number(MediaStore.Audio.Media.YEAR)?.toInt()?.takeIf { it > 0 },
+                    ),
                 )
             }
         }
     }
 
-    private fun readMetadataFromPath(path: String, fallbackTitle: String, ext: String, id: String): TrackEntity {
-        val mmr = MediaMetadataRetriever()
-        return try {
-            mmr.setDataSource(path)
-            extractTrackEntity(mmr, fallbackTitle, ext, id)
-        } catch (_: Exception) {
-            TrackEntity(
-                id = id,
-                source = "local",
-                relPath = fallbackTitle,
-                format = ext,
-                durationMs = 0L,
-                title = fallbackTitle,
-                artist = "Unknown Artist",
-            )
-        } finally {
-            runCatching { mmr.release() }
+    private fun relativeFolder(c: Cursor, path: String?): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return c.text(MediaStore.Audio.Media.RELATIVE_PATH).orEmpty().trim('/')
         }
+        @Suppress("DEPRECATION")
+        val storage = Environment.getExternalStorageDirectory().path
+        return path.orEmpty().substringBeforeLast('/', "").removePrefix(storage).trim('/')
     }
 
-    private fun readMetadataFromUri(uri: Uri, fallbackTitle: String, ext: String, id: String): TrackEntity {
-        val mmr = MediaMetadataRetriever()
-        return try {
-            mmr.setDataSource(context, uri)
-            extractTrackEntity(mmr, fallbackTitle, ext, id)
-        } catch (_: Exception) {
-            TrackEntity(
-                id = id,
-                source = "local",
-                relPath = fallbackTitle,
-                format = ext,
-                durationMs = 0L,
-                title = fallbackTitle,
-                artist = "Unknown Artist",
-            )
-        } finally {
-            runCatching { mmr.release() }
-        }
-    }
-
-    private fun extractTrackEntity(
-        mmr: MediaMetadataRetriever,
-        fallbackTitle: String,
-        ext: String,
-        id: String,
-    ): TrackEntity {
-        val title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()
-            .takeUnless { it.isNullOrEmpty() } ?: fallbackTitle
-        val artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()
-            .takeUnless { it.isNullOrEmpty() } ?: "Unknown Artist"
-        val albumArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()
-            .takeUnless { it.isNullOrEmpty() }
-        val album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()
-            .takeUnless { it.isNullOrEmpty() }
-        val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        val trackNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
-            ?.substringBefore('/')?.trim()?.toIntOrNull()
-        val year = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()?.toIntOrNull()
-        val genre = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()
-            .takeUnless { it.isNullOrEmpty() }
-        val coverBytes = mmr.embeddedPicture
-        val coverFile = if (coverBytes != null && coverBytes.isNotEmpty()) {
-            File(coversDir, "$id.jpg").also { f ->
-                if (!f.exists()) runCatching { f.writeBytes(coverBytes) }
-            }
-        } else {
-            null
-        }
-
-        return TrackEntity(
-            id = id,
-            source = "local",
-            relPath = fallbackTitle,
-            format = ext,
-            durationMs = durationMs,
-            title = title,
-            artist = artist,
-            albumArtist = albumArtist,
-            album = album,
-            trackNumber = trackNum,
-            year = year,
-            genre = genre,
-            hasCover = coverFile != null,
-            coverPath = coverFile?.absolutePath,
+    /** The system lists `.lrc` files as subtitles, which the audio permission covers since Android 11. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun listLyricsFiles(): Map<String, String> {
+        val files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val columns = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.RELATIVE_PATH,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
         )
+        return runCatching {
+            context.contentResolver.query(
+                files,
+                columns,
+                "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf("%.lrc"),
+                null,
+            )?.use { c ->
+                buildMap {
+                    while (c.moveToNext()) {
+                        val key = "${c.getString(1).orEmpty().trim('/')}/${c.getString(2)}".lowercase()
+                        put(key, ContentUris.withAppendedId(files, c.getLong(0)).toString())
+                    }
+                }
+            }
+        }.getOrNull().orEmpty()
     }
 
-    private fun extractCoverFromUri(uri: Uri, id: String): File? {
-        val target = File(coversDir, "$id.jpg")
-        if (target.exists()) return target
+    override fun readTags(file: LocalFile, trackId: String): LocalTags {
+        val fallbackTitle = file.name.substringBeforeLast('.', file.name)
+        val known = file.mediaStoreTags
         val mmr = MediaMetadataRetriever()
-        return try {
-            mmr.setDataSource(context, uri)
-            val bytes = mmr.embeddedPicture
-            if (bytes != null && bytes.isNotEmpty()) {
-                target.writeBytes(bytes)
-                target
-            } else {
-                null
-            }
+        try {
+            if (file.path != null) mmr.setDataSource(file.path) else mmr.setDataSource(context, Uri.parse(file.uri))
+            return LocalTags(
+                title = known?.title ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: fallbackTitle,
+                artist = known?.artist ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: UNKNOWN_ARTIST,
+                albumArtist = known?.albumArtist ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
+                album = known?.album ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                trackNumber = known?.trackNumber
+                    ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).leadingNumber(),
+                discNumber = known?.discNumber
+                    ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER).leadingNumber(),
+                year = known?.year ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_YEAR).leadingNumber()
+                    ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_DATE)?.take(4).leadingNumber(),
+                genre = known?.genre ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_GENRE),
+                durationMs = known?.durationMs?.takeIf { it > 0L }
+                    ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L,
+                coverPath = mmr.embeddedPicture?.let { saveCover(trackId, it) },
+            )
         } catch (_: Exception) {
-            null
+            return LocalTags(
+                title = known?.title ?: fallbackTitle,
+                artist = known?.artist ?: UNKNOWN_ARTIST,
+                albumArtist = known?.albumArtist,
+                album = known?.album,
+                trackNumber = known?.trackNumber,
+                discNumber = known?.discNumber,
+                year = known?.year,
+                genre = known?.genre,
+                durationMs = known?.durationMs ?: 0L,
+                coverPath = null,
+            )
         } finally {
             runCatching { mmr.release() }
         }
     }
 
-    private fun stableLocalId(prefix: String, seed: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
-        return prefix + digest.take(12).joinToString("") { "%02x".format(it) }
+    /** The name holds the content hash, so a changed cover gets a new address. */
+    private fun saveCover(trackId: String, bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+        val file = File(coversDir, "${trackId}_${sha256(bytes).take(16)}.jpg")
+        return runCatching {
+            if (!file.isFile) file.writeBytes(bytes)
+            file.absolutePath
+        }.getOrNull()
     }
+
+    fun deleteCover(path: String) {
+        File(path).takeIf { it.parentFile == coversDir }?.delete()
+    }
+
+    private fun MediaMetadataRetriever.text(key: Int): String? =
+        extractMetadata(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun Cursor.text(column: String): String? =
+        getColumnIndex(column).takeIf { it >= 0 }?.let { getString(it) }?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun Cursor.number(column: String): Long? =
+        getColumnIndex(column).takeIf { it >= 0 && !isNull(it) }?.let { getLong(it) }
 
     companion object {
         const val PREFIX_IMPORTED = "local_imp_"
         const val PREFIX_SAF = "local_saf_"
         const val PREFIX_MEDIASTORE = "local_ms_"
+        const val UNKNOWN_ARTIST = "Unknown Artist"
+        private const val MEDIA_STORE_ROOT = "content://media/"
+        private val AUDIO_EXTENSIONS = setOf("opus", "flac", "mp3", "m4a", "aac", "ogg", "oga", "wav", "webm")
+        private val DOCUMENT_COLUMNS = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
 
-        /**
-         * Deduplicates overlapping files discovered across Imported, SAF, and MediaStore
-         * by preserving the first (highest-priority) entry matching filename + rounded duration.
-         */
-        fun deduplicateTracks(tracks: List<TrackEntity>): List<TrackEntity> {
-            val seenIds = HashSet<String>()
-            val seenFingerprints = HashSet<String>()
-            val result = ArrayList<TrackEntity>(tracks.size)
-            for (t in tracks) {
-                if (!seenIds.add(t.id)) continue
-                val fileName = t.relPath.replace('\\', '/').substringAfterLast('/').lowercase()
-                val durationSec = (t.durationMs / 1000L).coerceAtLeast(0L)
-                val fingerprint = "$fileName|$durationSec|${t.format.lowercase()}"
-                if (fileName.isNotEmpty() && !seenFingerprints.add(fingerprint)) {
-                    continue
-                }
-                result += t
-            }
-            return result
+        fun isAudio(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS
+
+        /** Synced lyrics win over plain ones. */
+        fun lyricsNames(audioName: String): List<String> {
+            val stem = audioName.substringBeforeLast('.', audioName).lowercase()
+            return listOf("$stem.lrc", "$stem.txt")
         }
+
+        fun lyricsNextTo(audio: File): String? {
+            val stem = audio.path.substringBeforeLast('.', audio.path)
+            return listOf("lrc", "txt").map { File("$stem.$it") }
+                .firstOrNull { it.canRead() }
+                ?.let { Uri.fromFile(it).toString() }
+        }
+
+        fun trackIdFor(file: LocalFile): String {
+            val prefix = when (file.source) {
+                LocalSource.IMPORTED -> PREFIX_IMPORTED
+                LocalSource.FOLDER -> PREFIX_SAF
+                LocalSource.MEDIA_STORE -> PREFIX_MEDIASTORE
+            }
+            return prefix + sha256(file.uri.toByteArray()).take(24)
+        }
+
+        fun sha256(bytes: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        private fun String?.leadingNumber(): Int? =
+            this?.trim()?.takeWhile { it.isDigit() }?.toIntOrNull()?.takeIf { it > 0 }
     }
 }

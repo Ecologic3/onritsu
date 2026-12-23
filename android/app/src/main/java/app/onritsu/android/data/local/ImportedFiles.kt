@@ -1,0 +1,105 @@
+package app.onritsu.android.data.local
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.UUID
+
+/** Copies files other apps share into the app's own folder. */
+class ImportedFiles(private val context: Context, private val dir: File) {
+    private val startedAt = System.currentTimeMillis()
+
+    /** A name for the file behind [uri], with an audio extension if one can be found out. */
+    fun nameOf(uri: Uri): String {
+        val shown = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment
+        return audioFileName(shown, context.contentResolver.getType(uri))
+    }
+
+    /** Never overwrites: other content under a known name is stored as "name (2).ext". */
+    fun import(uri: Uri) {
+        val name = nameOf(uri)
+        require(LocalScanner.isAudio(name)) { "Unsupported format" }
+        val temp = File(dir, ".${UUID.randomUUID()}.tmp")
+        try {
+            val input = context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
+            input.use { from -> temp.outputStream().use { from.copyTo(it) } }
+            require(temp.length() > 0L) { "File is empty" }
+            val target = freeName(name) { File(dir, it).takeIf { file -> file.exists() }?.let { file -> sameContent(file, temp) } }
+                ?: return
+            check(temp.renameTo(File(dir, target))) { "File could not be saved" }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    /** Copies that an import or a tag edit left behind when the app was killed. */
+    fun deleteLeftovers() {
+        dir.listFiles()?.forEach { if (it.name.startsWith(".") && it.lastModified() < startedAt) it.delete() }
+    }
+
+    private fun sameContent(a: File, b: File): Boolean {
+        if (a.length() != b.length()) return false
+        a.inputStream().buffered().use { left ->
+            b.inputStream().buffered().use { right ->
+                while (true) {
+                    val x = left.read()
+                    if (x != right.read()) return false
+                    if (x < 0) return true
+                }
+            }
+        }
+    }
+
+    companion object {
+        private val EXTENSION_BY_TYPE = mapOf(
+            "audio/mpeg" to "mp3",
+            "audio/mp3" to "mp3",
+            "audio/flac" to "flac",
+            "audio/x-flac" to "flac",
+            "audio/ogg" to "ogg",
+            "application/ogg" to "ogg",
+            "audio/opus" to "opus",
+            "audio/mp4" to "m4a",
+            "audio/m4a" to "m4a",
+            "audio/x-m4a" to "m4a",
+            "audio/aac" to "aac",
+            "audio/wav" to "wav",
+            "audio/x-wav" to "wav",
+            "audio/vnd.wave" to "wav",
+            "audio/webm" to "webm",
+        )
+
+        fun audioFileName(shown: String?, mimeType: String?): String {
+            val clean = shown.orEmpty().substringAfterLast('/')
+                .replace(Regex("""[/\\:*?"<>|\p{Cntrl}]"""), "_")
+                // A leading dot would hide the file from the scan.
+                .trimStart('.', ' ')
+                .trim()
+                .ifEmpty { "shared_${System.currentTimeMillis()}" }
+            if (LocalScanner.isAudio(clean)) return clean
+            val extension = EXTENSION_BY_TYPE[mimeType?.lowercase()] ?: return clean
+            return "$clean.$extension"
+        }
+
+        /**
+         * The first free variant of [name]. [compare] returns null when a name is free, otherwise
+         * whether that file has the same content, in which case there is nothing to store.
+         */
+        fun freeName(name: String, compare: (String) -> Boolean?): String? {
+            val stem = name.substringBeforeLast('.', name)
+            val extension = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+            var number = 1
+            while (true) {
+                val candidate = if (number == 1) name else "$stem ($number)$extension"
+                val same = compare(candidate) ?: return candidate
+                if (same) return null
+                number++
+            }
+        }
+    }
+}

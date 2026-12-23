@@ -4,9 +4,11 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
 
 /**
  * Generates fast, cached 96-bucket audio energy waveforms on-device for local/offline tracks
@@ -18,7 +20,7 @@ class LocalWaveformGenerator(private val context: Context) {
 
     suspend fun getOrCompute(trackId: String, uri: Uri, durationMsHint: Long): List<Float>? =
         withContext(Dispatchers.IO) {
-            val cacheFile = File(cacheDir, "${trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}.bin")
+            val cacheFile = cacheFile(trackId)
             if (cacheFile.isFile && cacheFile.length() == BUCKETS.toLong()) {
                 val bytes = runCatching { cacheFile.readBytes() }.getOrNull()
                 if (bytes != null && bytes.size == BUCKETS) {
@@ -38,6 +40,22 @@ class LocalWaveformGenerator(private val context: Context) {
             computed
         }
 
+    /** Drops the cached waveform of a file whose content changed. */
+    fun forget(trackId: String) {
+        cacheFile(trackId).delete()
+    }
+
+    private fun cacheFile(trackId: String) =
+        File(cacheDir, "${trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}.bin")
+
+    /** Size of the current packet, or -1 at the end. Android 8 only tells it when the packet is read. */
+    private fun MediaExtractor.packetSize(buffer: ByteBuffer?): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            sampleSize
+        } else {
+            readSampleData(buffer!!.apply { window(0, capacity()) }, 0).toLong()
+        }
+
     private fun extractEnvelope(uri: Uri, durationMsHint: Long): List<Float>? {
         val extractor = MediaExtractor()
         return try {
@@ -48,6 +66,7 @@ class LocalWaveformGenerator(private val context: Context) {
             }
 
             var audioTrack = -1
+            var maxPacket = MIN_PACKET_BUFFER
             var durationUs = durationMsHint * 1000L
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
@@ -57,11 +76,19 @@ class LocalWaveformGenerator(private val context: Context) {
                     if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
                         durationUs = fmt.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(durationUs)
                     }
+                    if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        maxPacket = fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(maxPacket)
+                    }
                     break
                 }
             }
             if (audioTrack < 0) return null
             extractor.selectTrack(audioTrack)
+            val packetBuffer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                null
+            } else {
+                ByteBuffer.allocateDirect(maxPacket)
+            }
 
             val bucketEnergy = DoubleArray(BUCKETS)
             val bucketCounts = IntArray(BUCKETS)
@@ -70,7 +97,7 @@ class LocalWaveformGenerator(private val context: Context) {
 
             var steps = 0
             while (steps < MAX_PACKETS) {
-                val sampleSize = extractor.sampleSize
+                val sampleSize = extractor.packetSize(packetBuffer)
                 if (sampleSize < 0) break
                 val timeUs = extractor.sampleTime
                 val energy = sampleSize.toDouble().coerceAtLeast(1.0)
@@ -112,6 +139,7 @@ class LocalWaveformGenerator(private val context: Context) {
     companion object {
         const val BUCKETS = 96
         private const val MAX_PACKETS = 60_000
+        private const val MIN_PACKET_BUFFER = 256 * 1024
 
         fun normalizeEnvelope(raw: DoubleArray): List<Float> {
             if (raw.isEmpty()) return List(BUCKETS) { 0.25f }
