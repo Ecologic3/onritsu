@@ -116,8 +116,8 @@ private fun LocalMusicCard(model: MainViewModel) {
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.addFolder(uri)
     }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        model.scanDevice(permissionGranted = granted)
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        model.scanDevice(permissionGranted = it.values.all { granted -> granted })
     }
 
     SectionCard("Local Music") {
@@ -125,15 +125,24 @@ private fun LocalMusicCard(model: MainViewModel) {
             Button(
                 enabled = !model.scanning,
                 onClick = {
-                    val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        Manifest.permission.READ_MEDIA_AUDIO
-                    } else {
-                        Manifest.permission.READ_EXTERNAL_STORAGE
+                    val permissions = when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                            arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        // Editing tags in place needs the write permission up to Android 9.
+                        else -> arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        )
                     }
-                    if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) {
+                    val granted = permissions.all {
+                        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+                    }
+                    if (granted) {
                         model.scanDevice(permissionGranted = true)
                     } else {
-                        permissionLauncher.launch(permission)
+                        permissionLauncher.launch(permissions)
                     }
                 },
             ) { Text(if (model.scanning) "Scanning..." else "Scan Device") }
