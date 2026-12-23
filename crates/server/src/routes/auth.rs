@@ -169,6 +169,30 @@ pub async fn post_setup(
         }
     };
 
+    // A bad path must fail before the account exists, or the wizard cannot be repeated.
+    let library_path = match body.library_path.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => {
+            let path = PathBuf::from(raw.trim());
+            let resolved = tokio::task::spawn_blocking(move || {
+                std::fs::read_dir(&path).and_then(|_| std::fs::canonicalize(&path))
+            })
+            .await;
+            match resolved {
+                Ok(Ok(canonical)) => Some(canonical),
+                Ok(Err(err)) => {
+                    tracing::warn!("Setup rejected library path '{}': {err}", raw.trim());
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(serde_json::json!({ "error": "invalid_library_path" })),
+                    )
+                        .into_response();
+                }
+                Err(err) => return internal_error("post_setup", err),
+            }
+        }
+        None => None,
+    };
+
     let password_hash = match hash_password_queued(body.password).await {
         Ok(h) => h,
         Err(err) => return internal_error("hash_password", err),
@@ -203,7 +227,7 @@ pub async fn post_setup(
     }
 
     // Optionally create & scan initial shared library if provided (or claim an existing auto-registered one).
-    if let Some(lib_path) = body.library_path.filter(|s| !s.trim().is_empty()) {
+    if let Some(path) = library_path {
         let db = state.db.clone();
         let cache = state.config.cache_dir();
         let lib_name = body
@@ -211,27 +235,32 @@ pub async fn post_setup(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Music".to_string());
         let owner_id = user_id.clone();
-        let path = PathBuf::from(lib_path.trim());
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(canonical) = std::fs::canonicalize(&path) {
-                let path_str = canonical.to_string_lossy().to_string();
-                let claimed = db
-                    .with_conn(|c| {
-                        c.execute(
-                            "UPDATE libraries SET name = ?1, owner_user_id = ?2 WHERE root_path = ?3",
-                            params![lib_name, owner_id, path_str],
-                        )
-                    })
-                    .unwrap_or(0);
-                if claimed > 0 {
-                    return;
-                }
+        let added = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let claimed = db.with_conn(|c| {
+                c.execute(
+                    "UPDATE libraries SET name = ?1, owner_user_id = ?2 WHERE root_path = ?3",
+                    params![lib_name, owner_id, path.to_string_lossy()],
+                )
+            })?;
+            if claimed > 0 {
+                return Ok(());
             }
-            if let Ok(lib) = create_library(&db, &lib_name, &path, Some(&owner_id), true) {
-                let _ = scan_library(&db, &cache, &lib.id);
+            let lib = create_library(&db, &lib_name, &path, Some(&owner_id), true)?;
+            if let Err(err) = scan_library(&db, &cache, &lib.id) {
+                tracing::warn!("First scan of '{}' failed: {err}", lib.name);
             }
+            Ok(())
         })
-        .await;
+        .await
+        .map_err(anyhow::Error::from)
+        .flatten();
+        if let Err(err) = added {
+            // Take the account back so setup can run again.
+            let _ = state
+                .db
+                .with_conn(|c| c.execute("DELETE FROM users WHERE id = ?1", params![user_id]));
+            return internal_error("post_setup library", err);
+        }
     }
 
     let mode = body.mode.as_deref().unwrap_or("cookie");
@@ -908,10 +937,22 @@ pub async fn delete_admin_user(
             .into_response();
     }
 
-    match state
-        .db
-        .with_conn(|c| c.execute("DELETE FROM users WHERE id = ?1", params![target_id]))
-    {
+    // Private libraries go to the acting admin: without an owner nobody could see or remove them.
+    // Shared ones stay visible and every admin can manage them.
+    let deleted = state.db.with_tx(|c| {
+        c.execute(
+            "DELETE FROM library_members
+             WHERE user_id = ?1
+               AND library_id IN (SELECT id FROM libraries WHERE owner_user_id = ?2 AND is_shared = 0)",
+            params![admin.id, target_id],
+        )?;
+        c.execute(
+            "UPDATE libraries SET owner_user_id = ?1 WHERE owner_user_id = ?2 AND is_shared = 0",
+            params![admin.id, target_id],
+        )?;
+        c.execute("DELETE FROM users WHERE id = ?1", params![target_id])
+    });
+    match deleted {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => internal_error("delete_admin_user", err),
     }
@@ -920,14 +961,16 @@ pub async fn delete_admin_user(
 #[cfg(test)]
 mod tests {
     use crate::build_app;
-    use crate::tests::{json_body, send, setup_owner_bearer, test_state};
+    use crate::tests::{json_body, register_member, send, setup_owner_bearer, test_state};
     use axum::Router;
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{Request, StatusCode, header};
     use axum::response::Response;
+    use rusqlite::params;
     use serde_json::json;
     use std::net::SocketAddr;
+    use tempfile::tempdir;
     use tower::ServiceExt;
 
     async fn login(app: &Router, client: &str, username: &str, password: &str) -> Response {
@@ -1061,6 +1104,92 @@ mod tests {
         assert_eq!(playing.status(), StatusCode::OK);
         let tracks = send(&app, "GET", "/api/v1/tracks", Some(key), None, None).await;
         assert_eq!(tracks.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_hands_private_libraries_to_the_admin() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let (_, alice_id) = register_member(&app, &owner, "alice").await;
+        let (_, bob_id) = register_member(&app, &owner, "bob").await;
+        let me = json_body(send(&app, "GET", "/api/v1/auth/me", Some(&owner), None, None).await).await;
+        let owner_id = me["user"]["id"].as_str().unwrap().to_string();
+        state
+            .db
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO libraries VALUES ('vault', 'Vault', '/vault', ?1, 0, 0),
+                                                  ('family', 'Family', '/family', ?1, 1, 0)",
+                    params![alice_id],
+                )?;
+                c.execute(
+                    "INSERT INTO library_members VALUES ('vault', ?1, 'read'), ('vault', ?2, 'write')",
+                    params![owner_id, bob_id],
+                )
+            })
+            .unwrap();
+
+        let uri = format!("/api/v1/admin/users/{alice_id}");
+        let res = send(&app, "DELETE", &uri, Some(&owner), None, None).await;
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+        let owner_of = |id: &str| -> Option<String> {
+            state
+                .db
+                .with_conn(|c| {
+                    c.query_row("SELECT owner_user_id FROM libraries WHERE id = ?1", params![id], |r| r.get(0))
+                })
+                .unwrap()
+        };
+        assert_eq!(owner_of("vault"), Some(owner_id));
+        assert_eq!(owner_of("family"), None);
+        let members: Vec<String> = state
+            .db
+            .with_conn(|c| {
+                c.prepare("SELECT user_id FROM library_members WHERE library_id = 'vault'")?
+                    .query_map([], |r| r.get(0))?
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(members, [bob_id]);
+        let libs = json_body(send(&app, "GET", "/api/v1/libraries", Some(&owner), None, None).await).await;
+        assert_eq!(libs["libraries"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn setup_reports_a_bad_library_path_and_can_be_repeated() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let music = tempdir().unwrap();
+        let file = music.path().join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let setup = async |path: &std::path::Path| {
+            send(
+                &app,
+                "POST",
+                "/api/v1/setup",
+                None,
+                None,
+                Some(json!({
+                    "username": "adam", "password": "supersecret123", "library_path": path, "mode": "bearer"
+                })),
+            )
+            .await
+        };
+
+        for bad in [music.path().join("missing"), file.clone()] {
+            let res = setup(&bad).await;
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(json_body(res).await, json!({ "error": "invalid_library_path" }));
+            assert_eq!(state.db.user_count().unwrap(), 0);
+        }
+        assert_eq!(setup(music.path()).await.status(), StatusCode::CREATED);
+        let libraries: i64 = state
+            .db
+            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(libraries, 1);
     }
 
     #[tokio::test]
