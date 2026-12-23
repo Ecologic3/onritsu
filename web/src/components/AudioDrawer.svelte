@@ -79,7 +79,7 @@
         {/if}
         {#each player.queue as track, i (`${track.id}-${i}`)}
           <div class={['q-row', { current: i === player.index }]}>
-            <button class="q-main" onclick={() => player.loadIndex(i, true)}>
+            <button class="q-main" onclick={() => player.playIndex(i)}>
               <div class="q-title">{track.title}</div>
               <div class="q-sub">{track.artist}</div>
             </button>
