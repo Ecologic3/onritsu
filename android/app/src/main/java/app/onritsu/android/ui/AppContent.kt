@@ -143,7 +143,8 @@ fun AppContent(model: MainViewModel) {
             nav.showNowPlaying -> surfaces.SaveableStateProvider("player") {
                 Box(Modifier.fillMaxSize()) {
                     NowPlayingSheet(model, onClose = { nav = nav.copy(showNowPlaying = false) })
-                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
+                    // Below the player tabs, because the bottom of the player holds its controls.
+                    SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 64.dp))
                 }
             }
             nav.showImport -> surfaces.SaveableStateProvider("import") {

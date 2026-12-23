@@ -53,7 +53,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Null until the first database result, so a restored scroll position is not applied to an empty list.
     val allTracks = repository.allTracks.held()
     val offlineTracks = repository.offlineTracks.held()
-    val quickPlayTracks = repository.quickPlayTracks.held()
+    val quickPlayTracks = repository.quickPlayTracks.map { mix -> mix.distinctBy { it.id } }.held()
     val favorites = repository.favoriteTracks.held()
     val mostPlayed = repository.mostPlayedTracks.held()
     val recentlyAdded = repository.recentlyAddedTracks.held()
