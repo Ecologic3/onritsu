@@ -115,6 +115,7 @@ class ServerSync(
         dao.updateRemoteTracks(listOf(fields))
         // Only the tags changed, so the saved audio is still good.
         dao.setOfflineServerSize(fields.id, fields.fileSize)
+        dao.deleteCachedLyrics(fields.id)
         if (row.coverPath != null && row.coverHash != fields.coverHash) {
             dao.setCoverPath(fields.id, null)
             offline.deleteCover(row.coverPath)

@@ -54,6 +54,21 @@ class LyricsTest : AndroidDataTest() {
         assertEquals("a\nb\nc", LyricsText.decode("a\r\nb\rc".toByteArray(), "en"))
     }
 
+    @Test
+    fun sameAnswersAsTheServerForOldEncodings() {
+        val slovak = "[00:01.00]Môj život, čo láska dá\n[00:02.00]Žltý kôň spí\n"
+        val polish = "Był sobie król, a że się bał, poszedł z nią"
+        val french = "¿Qué? À la mère, un cœur d'été, très près de l'hôtel"
+        for ((charset, text) in listOf("windows-1250" to slovak, "windows-1250" to polish, "windows-1252" to french)) {
+            assertEquals(text, LyricsText.decode(text.toByteArray(Charset.forName(charset)), "en"))
+        }
+        val damaged = slovak.toByteArray() + 0xC5.toByte()
+        assertTrue(LyricsText.decode(damaged, "sk")!!.startsWith(slovak))
+        // Cyrillic on an English phone: nothing tells which encoding it is.
+        assertNull(LyricsText.decode("Песня о любви".toByteArray(Charset.forName("windows-1251")), "en"))
+        assertEquals("Песня о любви", LyricsText.decode("Песня о любви".toByteArray(Charset.forName("windows-1251")), "ru"))
+    }
+
     // Timestamps
 
     @Test
@@ -73,16 +88,31 @@ class LyricsTest : AndroidDataTest() {
 
     // LRCLIB
 
-    private fun hit(duration: Double?, synced: String? = "[00:01.00]x", plain: String? = null) =
-        LrclibClient.Hit(duration = duration, syncedLyrics = synced, plainLyrics = plain)
+    private fun hit(
+        duration: Double?,
+        synced: String? = "[00:01.00]x",
+        plain: String? = null,
+        title: String = "Song",
+        artist: String = "Artist",
+    ) = LrclibClient.Hit(title, artist, duration, syncedLyrics = synced, plainLyrics = plain)
+
+    private fun best(vararg hits: LrclibClient.Hit) = LrclibClient.bestHit(hits.toList(), track)
 
     @Test
     fun aSearchHitNeedsAFittingLength() {
-        assertNull(LrclibClient.bestHit(listOf(hit(260.0), hit(null)), 200_000L))
-        assertEquals(201.0, LrclibClient.bestHit(listOf(hit(260.0), hit(203.0), hit(201.0)), 200_000L)!!.duration!!, 0.0)
+        assertNull(best(hit(260.0), hit(null)))
+        assertEquals(201.0, best(hit(260.0), hit(203.0), hit(201.0))!!.duration!!, 0.0)
         // Synced lyrics win over a slightly closer length, empty entries never do.
-        val best = LrclibClient.bestHit(listOf(hit(200.0, synced = null, plain = "x"), hit(202.0), hit(200.0, null)), 200_000L)
-        assertEquals(202.0, best!!.duration!!, 0.0)
+        assertEquals(202.0, best(hit(200.0, synced = null, plain = "x"), hit(202.0), hit(200.0, null))!!.duration!!, 0.0)
+        assertNull(LrclibClient.bestHit(listOf(hit(200.0)), track.copy(durationMs = 0L)))
+    }
+
+    @Test
+    fun aSearchHitMustBeTheSameSongOfTheSameArtist() {
+        val wrong = arrayOf(hit(240.0), hit(200.0, artist = "Somebody"), hit(200.0, title = "Song Two"))
+        assertNull(best(*wrong))
+        val nearest = hit(199.0, title = "SONG (feat. Guest)", artist = "Artist, Guest")
+        assertEquals(nearest, best(wrong[0], hit(202.5), nearest))
     }
 
     private fun source(prefs: Prefs, dao: app.onritsu.android.data.db.OnritsuDao): LyricsSource {
@@ -102,12 +132,18 @@ class LyricsTest : AndroidDataTest() {
         assertNull(dao.getCachedLyrics(track.id))
 
         answers = { path ->
-            if (path == "/api/get") 404 to "{}" else 200 to """[{"duration":201,"syncedLyrics":"[00:01.00]Hello"}]"""
+            if (path == "/api/get") 404 to "{}" else 200 to """[{"trackName":"Song","artistName":"Artist","duration":201,"syncedLyrics":"[00:01.00]Hello"}]"""
         }
         assertEquals("Hello", lyrics.fetch(track).synced.single().text)
         requested.clear()
         assertEquals("Hello", lyrics.fetch(track).synced.single().text)
         assertEquals(emptyList<String>(), requested)
+
+        // Edited tags can mean another song.
+        dao.insertTracks(listOf(track.copy(updatedAt = System.currentTimeMillis() / 1000L + 5L)))
+        assertEquals("Hello", lyrics.fetch(track).synced.single().text)
+        assertEquals(listOf("/api/get", "/api/search"), requested)
+        requested.clear()
 
         prefs.allowLrclib = false
         assertFalse(lyrics.fetch(track).found)

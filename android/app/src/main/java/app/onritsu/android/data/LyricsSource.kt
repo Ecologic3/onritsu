@@ -20,8 +20,10 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -48,7 +50,9 @@ class LyricsSource(
         }
 
         val cached = dao.getCachedLyrics(track.id)?.takeIf { it.source != LrclibClient.SOURCE || prefs.allowLrclib }
-        if (cached != null && isFresh(cached, nowSec())) return cached.toResponse()
+        // Other tags or another file can mean another song.
+        val changedAt = dao.getTrackById(track.id)?.updatedAt ?: 0L
+        if (cached != null && cached.fetchedAt >= changedAt && isFresh(cached, nowSec())) return cached.toResponse()
         if (!prefs.allowLrclib) return NONE
 
         // A failed request says nothing about the lyrics, so it is not stored.
@@ -64,9 +68,21 @@ class LyricsSource(
         ).distinct()
         sources.firstNotNullOfOrNull { address ->
             val bytes = runCatching {
-                context.contentResolver.openInputStream(Uri.parse(address))?.use { it.readBytes() }
+                context.contentResolver.openInputStream(Uri.parse(address))?.use { readSmall(it) }
             }.getOrNull()
-            bytes?.let { fromFile(LyricsText.decode(it)) }
+            bytes?.let { LyricsText.decode(it) }?.let { fromFile(it) }
+        }
+    }
+
+    /** Null for files far too large to be lyrics. */
+    private fun readSmall(input: InputStream): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return out.toByteArray()
+            out.write(buffer, 0, count)
+            if (out.size() > MAX_FILE_BYTES) return null
         }
     }
 
@@ -97,6 +113,7 @@ class LyricsSource(
     companion object {
         private val NONE = LyricsResponseDto(found = false, source = "none")
         private const val RETRY_AFTER_SEC = 86_400L
+        private const val MAX_FILE_BYTES = 1024 * 1024
 
         /** Songs without lyrics are asked for again after a day. */
         fun isFresh(entry: LyricsCacheEntity, nowSec: Long): Boolean =
@@ -122,6 +139,8 @@ class LrclibClient(httpClient: OkHttpClient) {
 
     @Serializable
     data class Hit(
+        val trackName: String? = null,
+        val artistName: String? = null,
         val duration: Double? = null,
         val instrumental: Boolean = false,
         val syncedLyrics: String? = null,
@@ -146,7 +165,7 @@ class LrclibClient(httpClient: OkHttpClient) {
             addQueryParameter("track_name", title)
             addQueryParameter("artist_name", artist)
         }
-        val best = search?.let { bestHit(json.decodeFromString<List<Hit>>(it), track.durationMs) }
+        val best = search?.let { bestHit(json.decodeFromString<List<Hit>>(it), track) }
         return best?.let { toResponse(it) } ?: LyricsResponseDto(found = false, source = SOURCE)
     }
 
@@ -171,16 +190,37 @@ class LrclibClient(httpClient: OkHttpClient) {
 
         private fun nfc(raw: String) = Normalizer.normalize(raw, Normalizer.Form.NFC)
 
-        /** A search also returns live and extended versions, so the length has to fit. */
-        fun bestHit(hits: List<Hit>, durationMs: Long): Hit? {
-            val fitting = hits.filter { hit ->
-                durationMs <= 0L ||
-                    (hit.duration != null && abs(hit.duration - durationMs / 1000.0) <= MAX_DIFFERENCE_SEC)
-            }.filter { toResponse(it).found }
-            return fitting.minWithOrNull(
-                compareBy({ it.syncedLyrics.isNullOrBlank() }, { abs((it.duration ?: 1e6) - durationMs / 1000.0) }),
-            )
+        private val CREDITS = listOf("(feat", "[feat", " feat.", " feat ", "(ft", "[ft", " ft.", " ft ")
+        private val ARTIST_SEPARATORS = charArrayOf(',', ';', '&', '/')
+
+        /** Letters and digits of a name, without a guest credit at its end. */
+        private fun nameKey(raw: String): String {
+            val lower = Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase()
+            val end = CREDITS.map { lower.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: lower.length
+            return M3u8Matcher.tagKey(lower.substring(0, end))
         }
+
+        private fun sameArtist(a: String, b: String): Boolean {
+            fun names(raw: String) = (listOf(raw) + raw.split(*ARTIST_SEPARATORS)).map { nameKey(it) }.filter { it.isNotEmpty() }
+            return names(a).any { it in names(b) }
+        }
+
+        /** How far the length is off, or null when the hit is another song or another version of it. */
+        private fun distanceSec(hit: Hit, track: TrackEntity): Double? {
+            val title = nameKey(hit.trackName ?: return null)
+            if (title.isEmpty() || title != nameKey(track.title)) return null
+            if (!sameArtist(hit.artistName ?: return null, track.artist)) return null
+            if (track.durationMs <= 0L) return null
+            val distance = abs((hit.duration ?: return null) - track.durationMs / 1000.0)
+            return distance.takeIf { it <= MAX_DIFFERENCE_SEC }
+        }
+
+        /** A search also returns covers, live and extended versions. Synced lyrics come first. */
+        fun bestHit(hits: List<Hit>, track: TrackEntity): Hit? = hits
+            .filter { toResponse(it).found }
+            .mapNotNull { hit -> distanceSec(hit, track)?.let { hit to it } }
+            .minWithOrNull(compareBy({ (hit, _) -> hit.syncedLyrics.isNullOrBlank() }, { (_, distance) -> distance }))
+            ?.first
 
         fun toResponse(hit: Hit): LyricsResponseDto {
             val synced = hit.syncedLyrics?.let { LrcParser.parse(it) }.orEmpty()

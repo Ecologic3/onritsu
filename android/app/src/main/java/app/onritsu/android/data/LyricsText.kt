@@ -8,12 +8,13 @@ import java.util.Locale
 
 /** Lyrics files come in whatever encoding their author used. */
 object LyricsText {
-    fun decode(bytes: ByteArray, language: String = Locale.getDefault().language): String {
+    /** Null when the text cannot be read, which is better than showing garbage. */
+    fun decode(bytes: ByteArray, language: String = Locale.getDefault().language): String? {
         val text = when {
             bytes.startsWith(0xEF, 0xBB, 0xBF) -> String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
             bytes.startsWith(0xFF, 0xFE) -> String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
             bytes.startsWith(0xFE, 0xFF) -> String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
-            else -> decodeStrict(bytes, Charsets.UTF_8) ?: decodeLegacy(bytes, language)
+            else -> decodeUtf8(bytes) ?: decodeLegacy(bytes, language) ?: return null
         }
         return text.replace("\r\n", "\n").replace('\r', '\n')
     }
@@ -29,7 +30,14 @@ object LyricsText {
             null
         }
 
-    private fun decodeLegacy(bytes: ByteArray, language: String): String {
+    /** A few damaged characters do not make a UTF-8 file something else. */
+    private fun decodeUtf8(bytes: ByteArray): String? {
+        val text = String(bytes, Charsets.UTF_8)
+        val broken = text.count { it == '\uFFFD' }
+        return text.takeIf { broken * 2 <= text.count { it.code >= 0x80 } }
+    }
+
+    private fun decodeLegacy(bytes: ByteArray, language: String): String? {
         // Kana gives Japanese away whatever the phone's language is.
         val japanese = charsetOrNull("windows-31j")?.let { decodeStrict(bytes, it) }
         if (japanese != null && (language == "ja" || isMostlyJapanese(japanese))) return japanese
@@ -45,8 +53,27 @@ object LyricsText {
         for (name in names) {
             charsetOrNull(name)?.let { decodeStrict(bytes, it) }?.let { return it }
         }
-        return String(bytes, charsetOrNull("windows-1252") ?: Charsets.ISO_8859_1)
+        val western = if (isCentralEuropean(bytes)) "windows-1250" else "windows-1252"
+        val text = String(bytes, charsetOrNull(western) ?: Charsets.ISO_8859_1)
+        val foreign = bytes.count { it < 0 } > bytes.count { isAsciiLetter(it.toInt()) } ||
+            text.any { it in '\u0080'..'\u009F' || it == '\uFFFD' }
+        return text.takeIf { !foreign }
     }
+
+    /** Looks for letters that windows-1250 has where windows-1252 has signs nobody writes there. */
+    private fun isCentralEuropean(bytes: ByteArray): Boolean = bytes.indices.any { i ->
+        val before = if (i > 0) bytes[i - 1].toInt() and 0xFF else 0
+        val afterLetter = isAsciiLetter(before) || before >= 0xC0
+        val beforeVowel = i + 1 < bytes.size && bytes[i + 1].toInt().toChar() in "aeiouAEIOU"
+        when (bytes[i].toInt() and 0xFF) {
+            0x8A, in 0x8D..0x8F, 0x9A, 0x9D, 0x9E -> true
+            0xB3, 0xB9, 0xBC, 0xBE, 0xBF -> afterLetter
+            0xC8, 0xE8 -> beforeVowel
+            else -> false
+        }
+    }
+
+    private fun isAsciiLetter(code: Int) = code in 'a'.code..'z'.code || code in 'A'.code..'Z'.code
 
     private fun isMostlyJapanese(text: String): Boolean {
         val foreign = text.count { it.code >= 0x80 }
