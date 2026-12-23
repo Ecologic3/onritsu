@@ -1,10 +1,11 @@
 use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn};
 use crate::library::now_unix;
+use crate::routes::internal_error;
 use crate::routes::tracks::{TrackDto, row_to_track_with_user};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -67,16 +68,6 @@ pub struct SmartPlaylistSummary {
     pub name: &'static str,
     pub description: &'static str,
     pub track_count: i64,
-}
-
-/// Logs the real error and answers with a generic one.
-pub(super) fn internal_error(context: &str, err: impl std::fmt::Display) -> Response {
-    tracing::error!("{context}: {err:#}");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "error": "internal_error" })),
-    )
-        .into_response()
 }
 
 /// Like [`track_accessible_with_conn`], but false while the track's file is missing.
@@ -1064,13 +1055,11 @@ pub async fn get_smart_playlist(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{json_body, minimal_wav_bytes, setup_owner_bearer, test_state};
+    use crate::tests::{json_body, minimal_wav_bytes, send, setup_owner_bearer, test_state};
     use crate::{build_app, library};
     use axum::Router;
-    use axum::body::Body;
-    use axum::http::{Request, header};
+    use axum::http::header;
     use serde_json::{Value, json};
-    use tower::ServiceExt;
 
     struct Fixture {
         _data: tempfile::TempDir,
@@ -1104,20 +1093,8 @@ mod tests {
         }
 
         async fn call(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
-            let res = self
-                .app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri(format!("/api/v1{uri}"))
-                        .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(body.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+            let uri = format!("/api/v1{uri}");
+            let res = send(&self.app, method, &uri, Some(&self.token), None, Some(body)).await;
             let status = res.status();
             let has_json = res.headers().contains_key(header::CONTENT_TYPE);
             (status, if has_json { json_body(res).await } else { Value::Null })
