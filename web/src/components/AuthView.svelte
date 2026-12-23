@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type UserInfo } from '../lib/api';
+  import { ApiError, api, errorLabel, type UserInfo } from '../lib/api';
+  import { formatSeconds } from '../lib/format';
 
   interface Props {
     setupRequired: boolean;
@@ -17,8 +18,22 @@
   let inviteCode = $state('');
   let libraryName = $state('Music');
   let libraryPath = $state('');
+  let createdOwner = $state<UserInfo | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let lockedUntil = $state(0);
+  let now = $state(Date.now());
+
+  const lockedSecs = $derived(Math.max(0, Math.ceil((lockedUntil - now) / 1000)));
+
+  $effect(() => {
+    if (!lockedUntil) return;
+    const timer = window.setInterval(() => {
+      now = Date.now();
+      if (now >= lockedUntil) lockedUntil = 0;
+    }, 500);
+    return () => window.clearInterval(timer);
+  });
 
   onMount(() => {
     if (defaultMusicDir) {
@@ -34,18 +49,29 @@
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
+    if (busy) return;
     busy = true;
     error = null;
+    lockedUntil = 0;
     try {
       if (setupRequired) {
-        const sendLib = libraryCount === 0 && Boolean(libraryPath.trim());
-        const res = await api.setup({
-          username,
-          password,
-          library_name: sendLib ? libraryName : undefined,
-          library_path: sendLib ? libraryPath.trim() : undefined,
-        });
-        onAuthenticated(res.user);
+        const path = libraryCount === 0 ? libraryPath.trim() : '';
+        if (createdOwner) {
+          if (path) await api.createLibrary(libraryName.trim() || 'Music', path, true);
+        } else {
+          const res = await api.setup({
+            username,
+            password,
+            library_name: path ? libraryName : undefined,
+            library_path: path || undefined,
+          });
+          createdOwner = res.user;
+          if (path && (await api.libraries()).libraries.length === 0) {
+            error = 'Library folder not found';
+            return;
+          }
+        }
+        onAuthenticated(createdOwner);
       } else if (mode === 'register') {
         const res = await api.register(inviteCode, username, password);
         window.history.replaceState({}, '', '/');
@@ -55,7 +81,12 @@
         onAuthenticated(res.user);
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Authentication failed';
+      if (err instanceof ApiError && err.retryAfterSecs) {
+        now = Date.now();
+        lockedUntil = now + err.retryAfterSecs * 1000;
+      } else {
+        error = err instanceof Error ? err.message : 'Authentication failed';
+      }
     } finally {
       busy = false;
     }
@@ -69,8 +100,13 @@
       <h1>Onritsu</h1>
     </div>
 
-    {#if error}
-      <div class="err">{error}</div>
+    {#if lockedSecs > 0}
+      <div class="err">
+        <span role="alert">{errorLabel('too_many_attempts')}.</span>
+        Try again in {formatSeconds(lockedSecs)}
+      </div>
+    {:else if error}
+      <div class="err" role="alert">{error}</div>
     {/if}
 
     <form onsubmit={handleSubmit} class="form">
@@ -81,21 +117,23 @@
         </label>
       {/if}
 
-      <label>
-        <span>Username</span>
-        <input type="text" bind:value={username} autocomplete="username" minlength="2" required />
-      </label>
+      {#if !createdOwner}
+        <label>
+          <span>Username</span>
+          <input type="text" bind:value={username} autocomplete="username" minlength="2" required />
+        </label>
 
-      <label>
-        <span>Password</span>
-        <input
-          type="password"
-          bind:value={password}
-          autocomplete={setupRequired || mode === 'register' ? 'new-password' : 'current-password'}
-          minlength={setupRequired || mode === 'register' ? 8 : 1}
-          required
-        />
-      </label>
+        <label>
+          <span>Password</span>
+          <input
+            type="password"
+            bind:value={password}
+            autocomplete={setupRequired || mode === 'register' ? 'new-password' : 'current-password'}
+            minlength={setupRequired || mode === 'register' ? 8 : 1}
+            required
+          />
+        </label>
+      {/if}
 
       {#if setupRequired && libraryCount === 0}
         <div class="divider">Music folder (optional)</div>
@@ -112,6 +150,8 @@
       <button class="submit" type="submit" disabled={busy}>
         {#if busy}
           Working...
+        {:else if createdOwner}
+          {libraryPath.trim() ? 'Add Library' : 'Continue'}
         {:else if setupRequired}
           Create Owner Account
         {:else if mode === 'register'}
@@ -125,11 +165,11 @@
     {#if !setupRequired}
       <div class="toggle">
         {#if mode === 'login'}
-          <button type="button" class="link-btn" onclick={() => { mode = 'register'; error = null; }}>
+          <button type="button" class="link-btn" onclick={() => { mode = 'register'; error = null; lockedUntil = 0; }}>
             Have an invite code? Register
           </button>
         {:else}
-          <button type="button" class="link-btn" onclick={() => { mode = 'login'; error = null; }}>
+          <button type="button" class="link-btn" onclick={() => { mode = 'login'; error = null; lockedUntil = 0; }}>
             Already have an account? Sign in
           </button>
         {/if}

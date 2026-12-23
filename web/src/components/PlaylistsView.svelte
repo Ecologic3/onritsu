@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import {
     api,
     type PlaylistSummary,
@@ -21,6 +21,7 @@
   let activeId = $state<string | null>(null);
   let activeTitle = $state('');
   let activeTracks = $state<Track[]>([]);
+  let loadingTracks = $state(false);
 
   let newName = $state('');
   let renaming = $state(false);
@@ -28,129 +29,245 @@
   let showImport = $state(false);
   let importName = $state('');
   let importContent = $state('');
+  let busy = $state(false);
+  let unmatchedCount = $state(0);
+  let unmatchedEntries = $state<string[]>([]);
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
 
-  async function loadLists() {
+  let listSeq = 0;
+  let openSeq = 0;
+  let writes: Promise<unknown> = Promise.resolve();
+  let savedTracks: Track[] = [];
+
+  function clearMessages() {
+    statusMsg = null;
     errorMsg = null;
+    unmatchedCount = 0;
+    unmatchedEntries = [];
+  }
+
+  function showError(err: unknown, fallback: string) {
+    errorMsg = err instanceof Error ? err.message : fallback;
+  }
+
+  /** Runs playlist changes one after another, so the server ends with the last one. */
+  function inOrder<T>(run: () => Promise<T>): Promise<T> {
+    const result = writes.then(run);
+    writes = result.catch(() => {});
+    return result;
+  }
+
+  async function loadLists() {
+    const seq = ++listSeq;
     try {
       const [pl, sp] = await Promise.all([api.playlists(), api.smartPlaylists()]);
+      if (seq !== listSeq) return;
       playlists = pl.playlists;
       smartPlaylists = sp.smart_playlists;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed loading playlists';
+      if (seq === listSeq) showError(err, 'Failed loading playlists');
+    }
+  }
+
+  function closeActive() {
+    openSeq += 1;
+    activeKind = null;
+    activeId = null;
+    activeTracks = [];
+    loadingTracks = false;
+    renaming = false;
+  }
+
+  async function loadActive(load: () => Promise<{ tracks: Track[] }>, onFailed: () => void) {
+    const seq = ++openSeq;
+    try {
+      const res = await load();
+      if (seq !== openSeq) return;
+      activeTracks = res.tracks;
+      savedTracks = activeTracks;
+      loadingTracks = false;
+    } catch (err) {
+      if (seq !== openSeq) return;
+      onFailed();
+      showError(err, 'Failed loading playlist');
     }
   }
 
   async function openCustom(pl: PlaylistSummary) {
+    clearMessages();
     activeKind = 'custom';
     activeId = pl.id;
     activeTitle = pl.name;
+    activeTracks = [];
+    loadingTracks = true;
     renaming = false;
     renameDraft = pl.name;
-    const res = await api.getPlaylist(pl.id);
-    activeTracks = res.tracks;
+    await loadActive(() => inOrder(() => api.getPlaylist(pl.id)), closeActive);
   }
 
   async function openSmart(sp: SmartPlaylistSummary) {
+    clearMessages();
     activeKind = 'smart';
     activeId = sp.kind;
     activeTitle = sp.name;
+    activeTracks = [];
+    loadingTracks = true;
     renaming = false;
-    const res = await api.getSmartPlaylist(sp.kind);
-    activeTracks = res.tracks;
+    await loadActive(() => api.getSmartPlaylist(sp.kind), closeActive);
   }
 
   async function handleRename(e: Event) {
     e.preventDefault();
-    if (activeKind !== 'custom' || !activeId || !renameDraft.trim()) return;
-    errorMsg = null;
+    const nextName = renameDraft.trim();
+    if (activeKind !== 'custom' || !activeId || !nextName) return;
+    const id = activeId;
+    clearMessages();
     try {
-      const nextName = renameDraft.trim();
-      await api.renamePlaylist(activeId, nextName);
-      activeTitle = nextName;
-      renaming = false;
+      await api.renamePlaylist(id, nextName);
+      if (activeId === id) {
+        activeTitle = nextName;
+        renaming = false;
+      }
       statusMsg = `Renamed playlist to "${nextName}"`;
       await loadLists();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed renaming playlist';
+      showError(err, 'Failed renaming playlist');
     }
   }
 
-  async function movePlaylistCard(idx: number, delta: number) {
+  /** Moving a row in the DOM drops focus, so keyboard users get it back. */
+  async function keepFocus(button: HTMLButtonElement, delta: number) {
+    await tick();
+    const opposite = delta < 0 ? button.nextElementSibling : button.previousElementSibling;
+    const target = button.disabled ? opposite : button;
+    if (target instanceof HTMLButtonElement) target.focus();
+  }
+
+  function moved<T>(list: T[], idx: number, delta: number): T[] | null {
     const target = idx + delta;
-    if (target < 0 || target >= playlists.length) return;
-    const next = [...playlists];
+    if (target < 0 || target >= list.length) return null;
+    const next = [...list];
     const [item] = next.splice(idx, 1);
     next.splice(target, 0, item);
+    return next;
+  }
+
+  async function movePlaylistCard(idx: number, delta: number, button: HTMLButtonElement) {
+    const next = moved(playlists, idx, delta);
+    if (!next) return;
+    clearMessages();
+    const seq = ++listSeq;
     playlists = next;
+    void keepFocus(button, delta);
+    const ids = next.map((p) => p.id);
     try {
-      await api.reorderPlaylists(next.map((p) => p.id));
+      await inOrder(() => api.reorderPlaylists(ids));
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed reordering playlists';
-      await loadLists();
+      showError(err, 'Failed reordering playlists');
     }
+    if (seq === listSeq) await loadLists();
   }
 
   async function handleCreate(e: Event) {
     e.preventDefault();
-    if (!newName.trim()) return;
-    errorMsg = null;
+    if (busy || !newName.trim()) return;
+    busy = true;
+    clearMessages();
     try {
       await api.createPlaylist(newName.trim());
       newName = '';
       await loadLists();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed creating playlist';
+      showError(err, 'Failed creating playlist');
+    } finally {
+      busy = false;
     }
   }
 
   async function handleImportM3u8(e: Event) {
     e.preventDefault();
-    if (!importName.trim() || !importContent.trim()) return;
-    errorMsg = null;
+    if (busy || !importName.trim() || !importContent.trim()) return;
+    busy = true;
+    clearMessages();
     try {
       const res = await api.importM3u8(importName.trim(), importContent);
       statusMsg = `Imported "${res.name}": ${res.matched} matched, ${res.unmatched} unmatched`;
+      unmatchedCount = res.unmatched;
+      unmatchedEntries = res.unmatched_entries ?? [];
       importName = '';
       importContent = '';
       showImport = false;
       await loadLists();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'M3U8 import failed';
+      showError(err, 'M3U8 import failed');
+    } finally {
+      busy = false;
     }
   }
 
   async function handleDeletePlaylist(id: string) {
     if (!window.confirm(`Delete playlist "${activeTitle}"?`)) return;
-    await api.deletePlaylist(id);
-    if (activeId === id) {
-      activeKind = null;
-      activeId = null;
-      renaming = false;
+    clearMessages();
+    try {
+      await inOrder(() => api.deletePlaylist(id));
+      if (activeId === id) closeActive();
+      await loadLists();
+    } catch (err) {
+      showError(err, 'Failed deleting playlist');
     }
-    await loadLists();
+  }
+
+  /** Shows a change at once and saves it. If saving fails, the saved state comes back. */
+  async function saveActive(
+    next: Track[],
+    save: (id: string) => Promise<{ skipped?: string[] } | void>,
+    fallback: string,
+  ) {
+    const id = activeId;
+    if (activeKind !== 'custom' || !id) return;
+    clearMessages();
+    activeTracks = next;
+    let failed: unknown = null;
+    try {
+      const res = await inOrder(() => save(id));
+      if (activeId !== id) return;
+      savedTracks = next;
+      if (!res?.skipped?.length) return;
+    } catch (err) {
+      if (activeId !== id) {
+        showError(err, fallback);
+        return;
+      }
+      failed = err;
+    }
+    await loadActive(
+      () => inOrder(() => api.getPlaylist(id)),
+      () => { activeTracks = savedTracks; },
+    );
+    if (failed) showError(failed, fallback);
   }
 
   async function handleRemoveTrack(trackId: string) {
-    if (activeKind !== 'custom' || !activeId) return;
-    await api.removePlaylistTracks(activeId, [trackId]);
-    activeTracks = activeTracks.filter((t) => t.id !== trackId);
+    await saveActive(
+      activeTracks.filter((t) => t.id !== trackId),
+      (id) => api.removePlaylistTracks(id, [trackId]),
+      'Failed removing track',
+    );
     await loadLists();
   }
 
-  async function moveTrack(idx: number, delta: number) {
-    if (activeKind !== 'custom' || !activeId) return;
-    const target = idx + delta;
-    if (target < 0 || target >= activeTracks.length) return;
-    const next = [...activeTracks];
-    const [item] = next.splice(idx, 1);
-    next.splice(target, 0, item);
-    activeTracks = next;
-    await api.replacePlaylistTracks(
-      activeId,
-      next.map((t) => t.id),
+  async function moveTrack(idx: number, delta: number, button: HTMLButtonElement) {
+    const next = moved(activeTracks, idx, delta);
+    if (!next) return;
+    const ids = next.map((t) => t.id);
+    const saving = saveActive(
+      next,
+      (id) => api.replacePlaylistTracks(id, ids),
+      'Failed reordering tracks',
     );
+    void keepFocus(button, delta);
+    await saving;
   }
 
   onMount(() => {
@@ -160,16 +277,16 @@
 
 <section class="playlists-view">
   {#if errorMsg}
-    <div class="banner err">{errorMsg}</div>
+    <div class="banner err" role="alert">{errorMsg}</div>
   {/if}
   {#if statusMsg}
-    <div class="banner info">{statusMsg}</div>
+    <div class="banner info" role="status">{statusMsg}</div>
   {/if}
 
   {#if activeKind && activeId}
     <div class="head">
       <div>
-        <button class="ghost-btn" onclick={() => { activeKind = null; activeId = null; renaming = false; }}>← All Playlists</button>
+        <button class="ghost-btn" onclick={closeActive}>← All Playlists</button>
         {#if renaming && activeKind === 'custom'}
           <form class="rename-form" onsubmit={handleRename}>
             <input type="text" bind:value={renameDraft} required />
@@ -198,7 +315,9 @@
       </div>
     </div>
 
-    {#if activeTracks.length === 0}
+    {#if loadingTracks}
+      <div class="empty">Loading...</div>
+    {:else if activeTracks.length === 0}
       <div class="empty">Empty playlist.</div>
     {:else}
       <div class="track-list">
@@ -207,7 +326,7 @@
             <button class="track-main" onclick={() => player.playList(activeTracks, i)}>
               <div class="thumb">
                 {#if track.has_cover}
-                  <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
+                  <img src={api.coverUrl(track.id, 128, track.cover_hash)} alt="" loading="lazy" />
                 {:else}
                   <span>♪</span>
                 {/if}
@@ -223,15 +342,29 @@
                 class={['icon-btn', { fav: track.is_favorite }]}
                 onclick={() => onToggleFavorite(track)}
                 title="Favorite"
+                aria-label="Favorite"
+                aria-pressed={track.is_favorite}
               >
                 {track.is_favorite ? '♥' : '♡'}
               </button>
-              <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
-              <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
+              <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next" aria-label="Play next">↳</button>
+              <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue" aria-label="Add to queue">+Q</button>
               {#if activeKind === 'custom'}
-                <button class="icon-btn" onclick={() => moveTrack(i, -1)} title="Move up">↑</button>
-                <button class="icon-btn" onclick={() => moveTrack(i, 1)} title="Move down">↓</button>
-                <button class="icon-btn" onclick={() => handleRemoveTrack(track.id)} title="Remove">✕</button>
+                <button
+                  class="icon-btn"
+                  disabled={i === 0}
+                  onclick={(e) => moveTrack(i, -1, e.currentTarget)}
+                  title="Move up"
+                  aria-label="Move up"
+                >↑</button>
+                <button
+                  class="icon-btn"
+                  disabled={i === activeTracks.length - 1}
+                  onclick={(e) => moveTrack(i, 1, e.currentTarget)}
+                  title="Move down"
+                  aria-label="Move down"
+                >↓</button>
+                <button class="icon-btn" onclick={() => handleRemoveTrack(track.id)} title="Remove" aria-label="Remove">✕</button>
               {/if}
             </div>
           </div>
@@ -259,15 +392,26 @@
     <h2>Your Playlists</h2>
     <form class="create-form" onsubmit={handleCreate}>
       <input type="text" placeholder="New playlist name..." bind:value={newName} required />
-      <button type="submit" class="primary-btn">Create</button>
+      <button type="submit" class="primary-btn" disabled={busy}>Create</button>
     </form>
 
     {#if showImport}
       <form class="import-box" onsubmit={handleImportM3u8}>
         <input type="text" placeholder="Playlist name" bind:value={importName} required />
         <textarea rows="5" placeholder=".m3u8 contents" bind:value={importContent} required></textarea>
-        <button type="submit" class="primary-btn">Import</button>
+        <button type="submit" class="primary-btn" disabled={busy}>Import</button>
       </form>
+    {/if}
+
+    {#if unmatchedEntries.length > 0}
+      <div class="import-box">
+        <div class="pl-name">Unmatched ({unmatchedCount})</div>
+        <ul class="unmatched">
+          {#each unmatchedEntries as entry, i (i)}
+            <li>{entry}</li>
+          {/each}
+        </ul>
+      </div>
     {/if}
 
     <div class="card-grid">
@@ -282,14 +426,16 @@
               <button
                 class="icon-btn"
                 disabled={i === 0}
-                onclick={() => movePlaylistCard(i, -1)}
+                onclick={(e) => movePlaylistCard(i, -1, e.currentTarget)}
                 title="Move earlier"
+                aria-label="Move earlier"
               >←</button>
               <button
                 class="icon-btn"
                 disabled={i === playlists.length - 1}
-                onclick={() => movePlaylistCard(i, 1)}
+                onclick={(e) => movePlaylistCard(i, 1, e.currentTarget)}
                 title="Move later"
+                aria-label="Move later"
               >→</button>
             </div>
           {/if}
@@ -399,6 +545,20 @@
     gap: 10px;
     max-width: 560px;
   }
+  .unmatched {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 240px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .unmatched li {
+    padding: 3px 0;
+  }
   input,
   textarea {
     background: var(--bg-elevated);
@@ -489,6 +649,16 @@
     color: var(--text);
     background: var(--bg-elevated);
   }
+  .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .icon-btn:focus-visible,
+  .track-main:focus-visible,
+  .pl-card:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
   .icon-btn.fav {
     color: #fb7185;
   }
@@ -530,5 +700,12 @@
   .muted {
     color: var(--text-muted);
     font-size: 0.88rem;
+  }
+  @media (max-width: 640px) {
+    .head,
+    .actions,
+    .rename-form {
+      flex-wrap: wrap;
+    }
   }
 </style>
