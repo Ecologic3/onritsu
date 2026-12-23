@@ -1,12 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import AudioDrawer from './components/AudioDrawer.svelte';
   import AuthView from './components/AuthView.svelte';
   import ImportView from './components/ImportView.svelte';
+  import PlaylistPicker from './components/PlaylistPicker.svelte';
   import PlaylistsView from './components/PlaylistsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import StatsView from './components/StatsView.svelte';
   import TagEditorModal from './components/TagEditorModal.svelte';
+  import TrackList from './components/TrackList.svelte';
+  import VirtualList from './components/VirtualList.svelte';
   import WaveformScrubber from './components/WaveformScrubber.svelte';
   import {
     ApiError,
@@ -22,20 +25,24 @@
     type Track,
     type UserInfo,
   } from './lib/api';
-  import { formatDurationMs, formatSeconds } from './lib/format';
+  import { dialog } from './lib/dialog';
+  import { formatSeconds } from './lib/format';
   import { player } from './lib/player.svelte';
+  import { formatRoute, parseRoute, type Route, type Tab } from './lib/route';
 
-  type Tab =
-    | 'home'
-    | 'songs'
-    | 'artists'
-    | 'albums'
-    | 'folders'
-    | 'playlists'
-    | 'stats'
-    | 'import'
-    | 'libraries'
-    | 'settings';
+  const NAV: Array<[Tab, string]> = [
+    ['home', 'Home'],
+    ['songs', 'Songs'],
+    ['artists', 'Artists'],
+    ['albums', 'Albums'],
+    ['folders', 'Folders'],
+    ['playlists', 'Playlists'],
+    ['stats', 'Stats'],
+    ['import', 'Import'],
+    ['libraries', 'Libraries'],
+    ['settings', 'Settings'],
+  ];
+  const EMPTY_FOLDER: FolderListing = { path: '', folders: [], tracks: [] };
 
   let authReady = $state(false);
   let setupRequired = $state(false);
@@ -43,18 +50,18 @@
   let setupLibraryCount = $state(0);
   let currentUser = $state<UserInfo | null>(null);
 
-  let tab = $state<Tab>('songs');
+  let route = $state.raw<Route>(parseRoute(window.location.hash));
+  const tab = $derived(route.tab);
   let health = $state<HealthResponse | null>(null);
   let libraries = $state<LibraryRecord[]>([]);
-  let tracks = $state<Track[]>([]);
-  let artists = $state<ArtistSummary[]>([]);
-  let albums = $state<AlbumSummary[]>([]);
-  let folderListing = $state<FolderListing>({ path: '', folders: [], tracks: [] });
+  // Raw: these can hold tens of thousands of tracks.
+  let tracks = $state.raw<Track[]>([]);
+  let artists = $state.raw<ArtistSummary[]>([]);
+  let albums = $state.raw<AlbumSummary[]>([]);
+  let folderListing = $state.raw<FolderListing>(EMPTY_FOLDER);
   let userPlaylists = $state<PlaylistSummary[]>([]);
 
-  let searchQuery = $state('');
-  let selectedArtist = $state<string | null>(null);
-  let selectedAlbum = $state<string | null>(null);
+  let searchQuery = $state(parseRoute(window.location.hash).query ?? '');
   let statusBanner = $state<string | null>(null);
   let statusTimer: ReturnType<typeof setTimeout> | null = null;
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -63,6 +70,7 @@
   function showStatus(msg: string, autoClearMs = 4200) {
     statusBanner = msg;
     if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = null;
     if (autoClearMs > 0) {
       statusTimer = setTimeout(() => {
         statusBanner = null;
@@ -75,18 +83,40 @@
   let theme = $state<'dark' | 'light'>('dark');
   let shortcutsOpen = $state(false);
   let searchInputEl: HTMLInputElement | null = $state(null);
+  let scrubTime = $state<number | null>(null);
 
   // Add-to-playlist quick modal, tag editor, & private library member modal
-  let playlistPickerTrack = $state<Track | null>(null);
-  let editingTrack = $state<Track | null>(null);
+  let playlistPickerTracks = $state.raw<Track[] | null>(null);
+  let editingTrack = $state.raw<Track | null>(null);
   let sharingLibrary = $state<LibraryRecord | null>(null);
   let libraryMembers = $state<LibraryMember[]>([]);
   let shareUsername = $state('');
   let sharePerm = $state<'read' | 'write'>('read');
+  let shareError = $state<string | null>(null);
+
+  // Ids of the selected tracks, or null while not selecting
+  let selected = $state.raw<Set<string> | null>(null);
+  let selectAnchor = 0;
+
+  const shownTracks = $derived(tab === 'folders' ? folderListing.tracks : tracks);
+  const selectedTracks = $derived(shownTracks.filter((t) => selected?.has(t.id)));
+  const shownCount = $derived.by(() => {
+    if (tab === 'home' || tab === 'songs' || route.artist || route.album) return tracks.length;
+    if (tab === 'artists') return artists.length;
+    if (tab === 'albums') return albums.length;
+    if (tab === 'folders') return folderListing.folders.length + folderListing.tracks.length;
+    return null;
+  });
 
   function applyTheme(next: 'dark' | 'light') {
     theme = next;
     document.documentElement.dataset.theme = next;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute(
+        'content',
+        getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+      );
     try {
       localStorage.setItem('onritsu.theme', next);
     } catch {
@@ -94,40 +124,56 @@
     }
   }
 
+  try {
+    const saved = localStorage.getItem('onritsu.theme');
+    if (saved === 'light' || saved === 'dark') applyTheme(saved);
+  } catch {
+    // ignore
+  }
+
+  function errorText(err: unknown, fallback: string): string {
+    return err instanceof Error ? err.message : fallback;
+  }
+
   async function openLibrarySharing(lib: LibraryRecord) {
     sharingLibrary = lib;
     shareUsername = '';
     sharePerm = 'read';
+    shareError = null;
+    libraryMembers = [];
     try {
       const res = await api.listLibraryMembers(lib.id);
-      libraryMembers = res.members;
+      if (sharingLibrary?.id === lib.id) libraryMembers = res.members;
     } catch (err) {
-      handleError(err, 'Failed loading library members');
+      shareError = errorText(err, 'Failed loading library members');
     }
   }
 
   async function handleAddLibraryMember(e: Event) {
     e.preventDefault();
-    if (!sharingLibrary || !shareUsername.trim()) return;
-    errorMsg = null;
+    const lib = sharingLibrary;
+    if (!lib || !shareUsername.trim()) return;
+    shareError = null;
     try {
-      await api.upsertLibraryMember(sharingLibrary.id, shareUsername.trim(), sharePerm);
+      const { member } = await api.upsertLibraryMember(lib.id, shareUsername.trim(), sharePerm);
+      if (sharingLibrary?.id !== lib.id) return;
       shareUsername = '';
-      const res = await api.listLibraryMembers(sharingLibrary.id);
-      libraryMembers = res.members;
-      showStatus('Updated library member permissions');
+      libraryMembers = [...libraryMembers.filter((m) => m.user_id !== member.user_id), member];
     } catch (err) {
-      handleError(err, 'Failed adding library member');
+      shareError = errorText(err, 'Failed adding library member');
     }
   }
 
   async function handleRemoveLibraryMember(userId: string) {
-    if (!sharingLibrary) return;
+    const lib = sharingLibrary;
+    if (!lib) return;
+    shareError = null;
     try {
-      await api.removeLibraryMember(sharingLibrary.id, userId);
+      await api.removeLibraryMember(lib.id, userId);
+      if (sharingLibrary?.id !== lib.id) return;
       libraryMembers = libraryMembers.filter((m) => m.user_id !== userId);
     } catch (err) {
-      handleError(err, 'Failed removing library member');
+      shareError = errorText(err, 'Failed removing library member');
     }
   }
 
@@ -135,40 +181,54 @@
   let newLibName = $state('');
   let newLibPath = $state('');
   let newLibShared = $state(false);
+  let addingLib = $state(false);
   let scanningId = $state<string | null>(null);
 
   const isAdmin = $derived(currentUser?.role === 'owner' || currentUser?.role === 'admin');
-  const manageableLibraries = $derived(
-    libraries.filter((lib) => isAdmin || lib.owner_user_id === currentUser?.id),
-  );
+  const writableLibraries = $derived(libraries.filter((lib) => lib.can_write));
+  const writableIds = $derived(new Set(writableLibraries.map((lib) => lib.id)));
+  const canImport = $derived(isAdmin || writableLibraries.length > 0);
 
-  function canManageTrack(track: Track): boolean {
-    if (isAdmin) return true;
-    const lib = libraries.find((l) => l.id === track.library_id);
-    return Boolean(lib && lib.owner_user_id === currentUser?.id);
+  function canEditTrack(track: Track): boolean {
+    return writableIds.has(track.library_id);
   }
 
   function resetClientState() {
+    if (!currentUser) return;
     player.clearSession();
+    viewLoad.abort();
+    closeOverlays();
     currentUser = null;
     tracks = [];
     libraries = [];
     artists = [];
     albums = [];
     userPlaylists = [];
-    folderListing = { path: '', folders: [], tracks: [] };
-    playlistPickerTrack = null;
-    editingTrack = null;
+    folderListing = EMPTY_FOLDER;
+    selected = null;
     drawerOpen = false;
     statusBanner = null;
+    errorMsg = null;
+  }
+
+  function closeOverlays() {
+    playlistPickerTracks = null;
+    editingTrack = null;
+    sharingLibrary = null;
+    shortcutsOpen = false;
   }
 
   function handleError(err: unknown, fallback: string) {
     if (err instanceof ApiError && err.status === 401) {
-      resetClientState();
+      // The client has usually signed out by now. A late answer to an old request must not.
+      if (currentUser) {
+        void api.me().catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 401) resetClientState();
+        });
+      }
       return;
     }
-    errorMsg = err instanceof Error ? err.message : fallback;
+    errorMsg = errorText(err, fallback);
   }
 
   async function bootstrap() {
@@ -181,146 +241,236 @@
       if (!setupRequired) {
         try {
           const me = await api.me();
-          currentUser = me.user;
-          newLibShared = me.user.role === 'owner' || me.user.role === 'admin';
-          await refreshOverview();
+          onAuthenticated(me.user);
         } catch (err) {
           if (!(err instanceof ApiError && err.status === 401)) {
-            errorMsg = err instanceof Error ? err.message : 'Unable to check session';
+            errorMsg = errorText(err, 'Unable to check session');
           }
         }
       }
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Unable to reach Onritsu server';
+      errorMsg = errorText(err, 'Unable to reach Onritsu server');
     } finally {
       authReady = true;
     }
   }
 
-  async function onAuthenticated(user: UserInfo) {
+  function onAuthenticated(user: UserInfo) {
     currentUser = user;
     setupRequired = false;
+    errorMsg = null;
     newLibShared = user.role === 'owner' || user.role === 'admin';
-    await refreshOverview();
+    player.startSession(user.id);
+    void refreshOverview();
   }
 
   async function handleLogout() {
-    resetClientState();
+    errorMsg = null;
     try {
+      await player.finishSession();
       await api.logout();
-    } catch {
-      // ignore network error on logout
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        handleError(err, 'Sign out failed');
+        return;
+      }
     }
+    resetClientState();
+    route = { tab: 'songs' };
+    searchQuery = '';
+    window.history.replaceState(window.history.state, '', formatRoute(route));
   }
 
   async function refreshOverview() {
-    loading = true;
-    errorMsg = null;
+    const user = currentUser;
+    void loadView();
     try {
-      const [h, libs, tr, pls] = await Promise.all([
-        api.health(),
-        api.libraries(),
-        api.tracks(),
-        api.playlists(),
-      ]);
+      const [h, libs, pls] = await Promise.all([api.health(), api.libraries(), api.playlists()]);
+      if (currentUser !== user) return;
       health = h;
       libraries = libs.libraries;
-      tracks = tr.tracks;
       userPlaylists = pls.playlists;
     } catch (err) {
-      handleError(err, 'Failed loading Onritsu data');
-    } finally {
-      loading = false;
+      if (currentUser === user) handleError(err, 'Failed loading Onritsu data');
     }
   }
 
-  async function loadTab(next: Tab) {
-    tab = next;
-    selectedArtist = null;
-    selectedAlbum = null;
-    errorMsg = null;
+  // Only the latest load may write its answer.
+  let viewLoad = new AbortController();
+  let tracksLoading: Promise<unknown> = Promise.resolve();
+  let morePages = false;
+
+  async function loadTracks(params: Parameters<typeof api.allTracks>[0], signal: AbortSignal) {
+    const all = api.allTracks(
+      params,
+      (loaded) => {
+        if (signal.aborted) return;
+        morePages = true;
+        if (loaded.length > tracks.length) tracks = loaded;
+      },
+      signal,
+    );
+    tracksLoading = all;
+    const loaded = await all;
+    if (!signal.aborted) tracks = loaded;
+  }
+
+  async function loadView() {
+    viewLoad.abort();
+    if (!currentUser) return;
+    viewLoad = new AbortController();
+    const { signal } = viewLoad;
+    const { query, artist, album, folder } = route;
+    loading = true;
+    morePages = false;
     try {
-      if (next === 'songs' || next === 'home') {
-        const res = await api.tracks({ q: searchQuery || undefined });
-        tracks = res.tracks;
-      } else if (next === 'artists') {
+      if (tab === 'home') {
+        await Promise.all([
+          loadTracks({}, signal),
+          api.playlists().then((res) => {
+            if (!signal.aborted) userPlaylists = res.playlists;
+          }),
+        ]);
+      } else if (tab === 'songs') {
+        await loadTracks({ q: query }, signal);
+      } else if (artist !== undefined) {
+        await loadTracks({ artist }, signal);
+      } else if (album) {
+        await loadTracks(
+          { album: album.name ?? undefined, no_album: album.name === null, album_artist: album.artist },
+          signal,
+        );
+      } else if (tab === 'artists') {
         const res = await api.artists();
-        artists = res.artists;
-      } else if (next === 'albums') {
+        if (!signal.aborted) artists = res.artists;
+      } else if (tab === 'albums') {
         const res = await api.albums();
-        albums = res.albums;
-      } else if (next === 'folders') {
-        folderListing = await api.folders('');
-      } else if (next === 'libraries') {
+        if (!signal.aborted) albums = res.albums;
+      } else if (tab === 'folders') {
+        const res = await api.folders(folder);
+        if (!signal.aborted) folderListing = res;
+      } else if (tab === 'libraries') {
         const res = await api.libraries();
-        libraries = res.libraries;
+        if (!signal.aborted) libraries = res.libraries;
       }
     } catch (err) {
-      handleError(err, 'Request failed');
+      if (!signal.aborted) handleError(err, 'Request failed');
+    } finally {
+      if (!signal.aborted) {
+        loading = false;
+        morePages = false;
+      }
     }
   }
 
-  async function runSearch() {
-    if (searchDebounce) {
-      clearTimeout(searchDebounce);
-      searchDebounce = null;
+  // Scroll positions by history entry. Content loads late, so the browser cannot restore them.
+  let entryId: number = window.history.state?.id ?? 0;
+  const scrollPositions = new Map<number, number>();
+
+  function showRoute(next: Route): Promise<void> {
+    if (searchDebounce) clearTimeout(searchDebounce);
+    searchDebounce = null;
+    const listed = (r: Route) => r.tab === 'home' || r.tab === 'songs';
+    if (formatRoute(next) !== formatRoute(route) && !(listed(next) && listed(route))) tracks = [];
+    if (next.tab === 'folders' && route.tab !== 'folders') folderListing = EMPTY_FOLDER;
+    route = next;
+    if (next.tab === 'songs') searchQuery = next.query ?? '';
+    selected = null;
+    errorMsg = null;
+    closeOverlays();
+    return loadView();
+  }
+
+  function navigate(next: Route, replace = false) {
+    const hash = formatRoute(next);
+    if (hash !== formatRoute(route)) {
+      if (replace) {
+        window.history.replaceState(window.history.state, '', hash);
+      } else {
+        scrollPositions.set(entryId, window.scrollY);
+        entryId += 1;
+        window.history.pushState({ id: entryId }, '', hash);
+        window.scrollTo(0, 0);
+      }
     }
-    tab = 'songs';
-    selectedArtist = null;
-    selectedAlbum = null;
-    try {
-      const res = await api.tracks({ q: searchQuery || undefined });
-      tracks = res.tracks;
-    } catch (err) {
-      handleError(err, 'Search failed');
-    }
+    void showRoute(next);
+  }
+
+  async function handlePopState(e: PopStateEvent) {
+    scrollPositions.set(entryId, window.scrollY);
+    entryId = (e.state as { id?: number } | null)?.id ?? 0;
+    const target = entryId;
+    await showRoute(parseRoute(window.location.hash));
+    await tick();
+    if (target === entryId) window.scrollTo(0, scrollPositions.get(target) ?? 0);
+  }
+
+  function openTab(next: Tab) {
+    navigate(next === 'songs' ? { tab: next, query: searchQuery || undefined } : { tab: next });
+  }
+
+  function runSearch() {
+    const searching = tab === 'songs' && route.query !== undefined;
+    navigate({ tab: 'songs', query: searchQuery || undefined }, searching);
   }
 
   function onSearchInput() {
     if (searchDebounce) clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => {
-      searchDebounce = null;
-      void runSearch();
-    }, 200);
+    searchDebounce = setTimeout(runSearch, 200);
   }
 
-  async function openArtist(name: string) {
-    selectedArtist = name;
-    selectedAlbum = null;
-    try {
-      const res = await api.tracks({ artist: name });
-      tracks = res.tracks;
-    } catch (err) {
-      handleError(err, 'Failed loading artist');
-    }
+  function openAlbum(album: AlbumSummary) {
+    navigate({
+      tab: 'albums',
+      album: { artist: album.artist, name: album.is_singles ? null : album.name },
+    });
   }
 
-  async function openAlbum(album: AlbumSummary) {
-    selectedAlbum = album.name;
-    selectedArtist = null;
-    try {
-      const res = await api.tracks({
-        album: album.is_singles ? undefined : album.name,
-        no_album: album.is_singles,
-        album_artist: album.artist,
-      });
-      tracks = res.tracks;
-    } catch (err) {
-      handleError(err, 'Failed loading album');
+  /** Plays the shown list. While later pages still load, it waits for the whole list. */
+  async function playShown(first: Track | null, shuffle = false) {
+    if (morePages) {
+      const load = viewLoad;
+      await tracksLoading.catch(() => {});
+      if (load !== viewLoad) return;
     }
+    const list = shownTracks;
+    if (shuffle) player.playShuffled(list);
+    else player.playList(list, first ? list.findIndex((t) => t.id === first.id) : 0);
   }
 
-  async function openFolder(path: string) {
-    try {
-      folderListing = await api.folders(path);
-    } catch (err) {
-      handleError(err, 'Failed loading folder');
+  function selectTrack(index: number, range: boolean) {
+    if (!selected) return;
+    const next = new Set(selected);
+    if (range) {
+      const [from, to] = [Math.min(selectAnchor, index), Math.max(selectAnchor, index)];
+      for (const t of shownTracks.slice(from, to + 1)) next.add(t.id);
+    } else {
+      const { id } = shownTracks[index];
+      if (!next.delete(id)) next.add(id);
     }
+    selectAnchor = index;
+    selected = next;
   }
+
+  function changeShown(change: (track: Track) => Track | null) {
+    const apply = (list: Track[]) => list.flatMap((t) => change(t) ?? []);
+    tracks = apply(tracks);
+    folderListing = { ...folderListing, tracks: apply(folderListing.tracks) };
+  }
+
+  function setFavorite(track: Track, value: boolean) {
+    // The playlist view passes tracks of its own.
+    track.is_favorite = value;
+    changeShown((t) => (t.id === track.id ? { ...t, is_favorite: value } : t));
+  }
+
+  const favoriteBusy = new Set<string>();
 
   async function toggleFavorite(track: Track) {
+    if (favoriteBusy.has(track.id)) return;
+    favoriteBusy.add(track.id);
     const nextFav = !track.is_favorite;
-    track.is_favorite = nextFav;
+    setFavorite(track, nextFav);
     try {
       if (nextFav) {
         await api.addFavorite(track.id);
@@ -328,35 +478,17 @@
         await api.removeFavorite(track.id);
       }
     } catch (err) {
-      track.is_favorite = !nextFav;
+      setFavorite(track, !nextFav);
       handleError(err, 'Failed updating favorite');
-    }
-  }
-
-  async function openPlaylistPicker(track: Track) {
-    playlistPickerTrack = track;
-    try {
-      const res = await api.playlists();
-      userPlaylists = res.playlists;
-    } catch {
-      // ignore
-    }
-  }
-
-  async function addTrackToPlaylist(playlistId: string) {
-    if (!playlistPickerTrack) return;
-    try {
-      await api.appendPlaylistTracks(playlistId, [playlistPickerTrack.id]);
-      showStatus(`Added "${playlistPickerTrack.title}" to playlist`);
-      playlistPickerTrack = null;
-    } catch (err) {
-      handleError(err, 'Failed adding track to playlist');
+    } finally {
+      favoriteBusy.delete(track.id);
     }
   }
 
   async function handleAddLibrary(e: Event) {
     e.preventDefault();
-    if (!newLibName.trim() || !newLibPath.trim()) return;
+    if (addingLib || !newLibName.trim() || !newLibPath.trim()) return;
+    addingLib = true;
     errorMsg = null;
     showStatus('Scanning library...', 0);
     try {
@@ -369,6 +501,8 @@
     } catch (err) {
       statusBanner = null;
       handleError(err, 'Failed to add library');
+    } finally {
+      addingLib = false;
     }
   }
 
@@ -377,24 +511,34 @@
     errorMsg = null;
     try {
       const rep = await api.scanLibrary(id);
-      showStatus(`Scan done: +${rep.added} added, ${rep.updated} updated, ${rep.removed} removed, ${rep.skipped} unchanged`);
-      await refreshOverview();
+      const parts = [`+${rep.added} added`, `${rep.updated} updated`];
+      if (rep.moved) parts.push(`${rep.moved} moved`);
+      if (rep.restored) parts.push(`${rep.restored} restored`);
+      parts.push(`${rep.removed} removed`, `${rep.skipped} unchanged`);
+      if (rep.errors) parts.push(`${rep.errors} errors`);
+      showStatus(`Scan done: ${parts.join(', ')}`);
     } catch (err) {
       handleError(err, 'Scan failed');
     } finally {
       scanningId = null;
     }
+    await refreshOverview();
   }
 
-  async function handleDeleteLibrary(id: string) {
+  async function handleDeleteLibrary(lib: LibraryRecord) {
+    if (!window.confirm(`Remove library "${lib.name}"?`)) return;
     errorMsg = null;
     try {
-      await api.deleteLibrary(id);
-      showStatus('Library removed');
+      await api.deleteLibrary(lib.id);
+      showStatus(`Removed library "${lib.name}"`);
       await refreshOverview();
     } catch (err) {
       handleError(err, 'Failed to remove library');
     }
+  }
+
+  function withAlbum(track: Track): string {
+    return `${track.artist}${track.album ? ` · ${track.album}` : ''}`;
   }
 
   function folderBreadcrumbs(path: string): Array<{ label: string; path: string }> {
@@ -410,15 +554,20 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (!currentUser || e.repeat) return;
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (e.key === 'Escape') {
-      shortcutsOpen = false;
-      playlistPickerTrack = null;
-      sharingLibrary = null;
+    if (!currentUser || e.repeat || e.defaultPrevented) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (document.querySelector('[aria-modal="true"]')) {
+      if (shortcutsOpen && e.key === '?') shortcutsOpen = false;
       return;
     }
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === 'Escape') {
+      if (selected) selected = null;
+      else drawerOpen = false;
+      return;
+    }
+    // A focused control keeps its own keys.
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if (target?.isContentEditable || target?.closest('input, textarea, select, button, a')) return;
     if (e.code === 'Space') {
       e.preventDefault();
       player.togglePlay();
@@ -433,7 +582,7 @@
       searchInputEl?.focus();
     } else if (e.key === '?') {
       e.preventDefault();
-      shortcutsOpen = !shortcutsOpen;
+      shortcutsOpen = true;
     } else if (e.key === 'm' || e.key === 'M') {
       player.toggleMute();
     } else if (e.key === 'n' || e.key === 'N') {
@@ -445,30 +594,102 @@
     }
   }
 
+  // A mouse click leaves focus on the control, where it would swallow the next shortcut.
+  function handleClick(e: MouseEvent) {
+    if (e.detail === 0 || !(e.target instanceof Element)) return;
+    const control = e.target.closest<HTMLElement>(
+      'button, input[type="range"], input[type="checkbox"]',
+    );
+    if (control && control === document.activeElement) control.blur();
+  }
+
   onMount(() => {
-    try {
-      const saved = localStorage.getItem('onritsu.theme');
-      if (saved === 'light' || saved === 'dark') {
-        applyTheme(saved);
-      }
-    } catch {
-      // ignore
-    }
-    setUnauthorizedHandler(() => resetClientState());
+    setUnauthorizedHandler(resetClientState);
+    window.history.scrollRestoration = 'manual';
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('click', handleClick);
+    window.addEventListener('popstate', handlePopState);
     return () => {
       if (statusTimer) clearTimeout(statusTimer);
       if (searchDebounce) clearTimeout(searchDebounce);
       setUnauthorizedHandler(null);
       window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('click', handleClick);
+      window.removeEventListener('popstate', handlePopState);
     };
   });
 </script>
 
+{#snippet listActions(playLabel: string, addAll = true)}
+  {#if shownTracks.length > 0}
+    <div class="head-actions">
+      {#if selected}
+        <span class="pill">{selected.size} selected</span>
+        <button class="ghost-btn" onclick={() => { selected = new Set(shownTracks.map((t) => t.id)); }}>All</button>
+        <button
+          class="ghost-btn"
+          disabled={selected.size === 0}
+          onclick={() => {
+            player.enqueueAll(selectedTracks);
+            selected = null;
+          }}
+        >Add to Queue</button>
+        <button
+          class="ghost-btn"
+          disabled={selected.size === 0}
+          onclick={() => { playlistPickerTracks = selectedTracks; }}
+        >Add to Playlist</button>
+        <button class="ghost-btn" onclick={() => { selected = null; }}>Cancel</button>
+      {:else}
+        <button
+          class="ghost-btn"
+          onclick={() => {
+            selected = new Set();
+            selectAnchor = 0;
+          }}
+        >Select</button>
+        {#if addAll}
+          <button class="ghost-btn" onclick={() => { playlistPickerTracks = shownTracks; }}>Add to Playlist</button>
+        {/if}
+        <button class="ghost-btn" onclick={() => void playShown(null, true)}>Shuffle</button>
+        <button class="primary-btn" onclick={() => void playShown(null)}>{playLabel}</button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet trackList(list: Track[], subtitle: (track: Track) => string, numbered = false, showFormat = false)}
+  <TrackList
+    tracks={list}
+    {subtitle}
+    {numbered}
+    {showFormat}
+    {selected}
+    canEdit={canEditTrack}
+    onPlay={(track) => void playShown(track)}
+    onSelect={selectTrack}
+    onToggleFavorite={toggleFavorite}
+    onAddToPlaylist={(track) => { playlistPickerTracks = [track]; }}
+    onEdit={(track) => { editingTrack = track; }}
+  />
+{/snippet}
+
+{#snippet emptyLibrary()}
+  <div class="empty">
+    <p>No tracks yet.</p>
+    {#if isAdmin}
+      <button class="primary-btn" onclick={() => openTab('libraries')}>Add Library</button>
+    {/if}
+  </div>
+{/snippet}
+
 {#if !authReady}
   <div class="boot">Connecting to Onritsu...</div>
 {:else if !currentUser}
+  {#if errorMsg}
+    <div class="boot-error banner error" role="alert">{errorMsg}</div>
+  {/if}
   <AuthView {setupRequired} {defaultMusicDir} libraryCount={setupLibraryCount} {onAuthenticated} />
 {:else}
   <div class={['shell', { 'has-player': Boolean(player.currentTrack) }]}>
@@ -482,16 +703,15 @@
       </div>
 
       <nav class="nav">
-        <button class={['nav-item', { active: tab === 'home' }]} onclick={() => loadTab('home')}>Home</button>
-        <button class={['nav-item', { active: tab === 'songs' }]} onclick={() => loadTab('songs')}>Songs</button>
-        <button class={['nav-item', { active: tab === 'artists' }]} onclick={() => loadTab('artists')}>Artists</button>
-        <button class={['nav-item', { active: tab === 'albums' }]} onclick={() => loadTab('albums')}>Albums</button>
-        <button class={['nav-item', { active: tab === 'folders' }]} onclick={() => loadTab('folders')}>Folders</button>
-        <button class={['nav-item', { active: tab === 'playlists' }]} onclick={() => loadTab('playlists')}>Playlists</button>
-        <button class={['nav-item', { active: tab === 'stats' }]} onclick={() => loadTab('stats')}>Stats</button>
-        <button class={['nav-item', { active: tab === 'import' }]} onclick={() => loadTab('import')}>Import</button>
-        <button class={['nav-item', { active: tab === 'libraries' }]} onclick={() => loadTab('libraries')}>Libraries</button>
-        <button class={['nav-item', { active: tab === 'settings' }]} onclick={() => loadTab('settings')}>Settings</button>
+        {#each NAV as [id, label] (id)}
+          {#if id !== 'import' || canImport}
+            <button
+              class={['nav-item', { active: tab === id }]}
+              aria-current={tab === id ? 'page' : undefined}
+              onclick={() => openTab(id)}
+            >{label}</button>
+          {/if}
+        {/each}
       </nav>
 
       <div class="user-foot">
@@ -502,11 +722,12 @@
 
     <main class="main">
       <header class="topbar">
-        <form class="search-form" onsubmit={(e) => { e.preventDefault(); void runSearch(); }}>
+        <form class="search-form" onsubmit={(e) => { e.preventDefault(); runSearch(); }}>
           <input
             bind:this={searchInputEl}
             type="search"
             placeholder="Search..."
+            aria-label="Search"
             bind:value={searchQuery}
             oninput={onSearchInput}
           />
@@ -516,7 +737,7 @@
               class="ghost-btn"
               onclick={() => {
                 searchQuery = '';
-                void runSearch();
+                runSearch();
               }}
             >Clear</button>
           {/if}
@@ -527,29 +748,32 @@
             class="ghost-btn"
             onclick={() => { shortcutsOpen = true; }}
             title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
           >?</button>
-          <span class="pill">{tracks.length} shown</span>
+          {#if shownCount !== null}<span class="pill">{shownCount} shown</span>{/if}
         </div>
       </header>
 
-      {#if errorMsg}
-        <div class="banner error">
-          <span>{errorMsg}</span>
-          <button type="button" class="banner-close" onclick={() => { errorMsg = null; }} aria-label="Dismiss">✕</button>
-        </div>
-      {/if}
-      {#if statusBanner}
-        <div class="banner info">
-          <span>{statusBanner}</span>
-          <button type="button" class="banner-close" onclick={() => { statusBanner = null; }} aria-label="Dismiss">✕</button>
-        </div>
-      {/if}
-      {#if player.error}
-        <div class="banner error">
-          <span>{player.error}</span>
-          <button type="button" class="banner-close" onclick={() => { player.error = null; }} aria-label="Dismiss">✕</button>
-        </div>
-      {/if}
+      <div class="banners">
+        {#if errorMsg}
+          <div class="banner error" role="alert">
+            <span>{errorMsg}</span>
+            <button type="button" class="banner-close" onclick={() => { errorMsg = null; }} aria-label="Dismiss">✕</button>
+          </div>
+        {/if}
+        {#if statusBanner}
+          <div class="banner info" role="status">
+            <span>{statusBanner}</span>
+            <button type="button" class="banner-close" onclick={() => { statusBanner = null; }} aria-label="Dismiss">✕</button>
+          </div>
+        {/if}
+        {#if player.error}
+          <div class="banner error" role="alert">
+            <span>{player.error}</span>
+            <button type="button" class="banner-close" onclick={() => { player.error = null; }} aria-label="Dismiss">✕</button>
+          </div>
+        {/if}
+      </div>
 
       {#if tab === 'home'}
         <section class="section">
@@ -570,154 +794,44 @@
           </div>
 
           {#if tracks.length === 0 && !loading}
-            <div class="empty">
-              <p>No tracks yet.</p>
-              <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Library</button>
-            </div>
+            {@render emptyLibrary()}
           {:else}
             <h2>Quick Play</h2>
-            <div class="track-list">
-              {#each tracks.slice(0, 20) as track, i (track.id)}
-                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
-                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
-                    <div class="thumb">
-                      {#if track.has_cover}
-                        <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                      {:else}
-                        <span>♪</span>
-                      {/if}
-                    </div>
-                    <div class="track-meta">
-                      <div class="track-title">{track.title}</div>
-                      <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
-                    </div>
-                    <span class="badge">{track.format}</span>
-                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                  </button>
-                  <div class="row-actions">
-                    <button
-                      class={['icon-btn', { fav: track.is_favorite }]}
-                      onclick={() => toggleFavorite(track)}
-                      title="Favorite"
-                    >{track.is_favorite ? '♥' : '♡'}</button>
-                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
-                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
-                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                    {#if canManageTrack(track)}
-                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
+            {@render trackList(tracks.slice(0, 20), withAlbum, false, true)}
           {/if}
         </section>
       {:else if tab === 'songs'}
         <section class="section">
           <div class="section-head">
             <h1>Songs</h1>
-            {#if tracks.length > 0}
-              <div class="head-actions">
-                <button class="ghost-btn" onclick={() => player.playShuffled(tracks)}>Shuffle</button>
-                <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play All</button>
-              </div>
-            {/if}
+            {@render listActions('Play All', false)}
           </div>
-          {#if tracks.length === 0 && !loading}
-            <div class="empty">
-              <p>{searchQuery ? 'No matching tracks.' : 'No tracks yet.'}</p>
-              {#if !searchQuery}
-                <button class="primary-btn" onclick={() => loadTab('libraries')}>Add Library</button>
-              {/if}
-            </div>
-          {:else}
-            <div class="track-list">
-              {#each tracks as track, i (track.id)}
-                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
-                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
-                    <div class="thumb">
-                      {#if track.has_cover}
-                        <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                      {:else}
-                        <span>♪</span>
-                      {/if}
-                    </div>
-                    <div class="track-meta">
-                      <div class="track-title">{track.title}</div>
-                      <div class="track-sub">{track.artist}{track.album ? ` · ${track.album}` : ''}</div>
-                    </div>
-                    <span class="badge">{track.format}</span>
-                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                  </button>
-                  <div class="row-actions">
-                    <button
-                      class={['icon-btn', { fav: track.is_favorite }]}
-                      onclick={() => toggleFavorite(track)}
-                      title="Favorite"
-                    >{track.is_favorite ? '♥' : '♡'}</button>
-                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
-                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
-                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                    {#if canManageTrack(track)}
-                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
+          {#if tracks.length > 0}
+            {@render trackList(tracks, withAlbum, false, true)}
+          {:else if !loading}
+            {#if route.query}
+              <div class="empty"><p>No matching tracks.</p></div>
+            {:else}
+              {@render emptyLibrary()}
+            {/if}
           {/if}
         </section>
       {:else if tab === 'artists'}
         <section class="section">
-          {#if selectedArtist}
+          {#if route.artist !== undefined}
             <div class="section-head">
               <div>
-                <button class="ghost-btn" onclick={() => { selectedArtist = null; }}>← All Artists</button>
-                <h1>{selectedArtist}</h1>
+                <button class="ghost-btn" onclick={() => openTab('artists')}>← All Artists</button>
+                <h1>{route.artist}</h1>
               </div>
-              {#if tracks.length > 0}
-                <div class="head-actions">
-                  <button class="ghost-btn" onclick={() => player.playShuffled(tracks)}>Shuffle</button>
-                  <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Artist</button>
-                </div>
-              {/if}
+              {@render listActions('Play Artist')}
             </div>
-            <div class="track-list">
-              {#each tracks as track, i (track.id)}
-                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
-                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
-                    <div class="thumb">
-                      {#if track.has_cover}
-                        <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                      {:else}
-                        <span>♪</span>
-                      {/if}
-                    </div>
-                    <div class="track-meta">
-                      <div class="track-title">{track.title}</div>
-                      <div class="track-sub">{track.album ?? 'Single'}</div>
-                    </div>
-                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                  </button>
-                  <div class="row-actions">
-                    <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)} title="Favorite">
-                      {track.is_favorite ? '♥' : '♡'}
-                    </button>
-                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
-                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
-                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                    {#if canManageTrack(track)}
-                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
+            {@render trackList(tracks, (t) => t.album ?? 'Single')}
           {:else}
             <h1>Artists</h1>
-            <div class="media-grid">
-              {#each artists as artist (artist.name)}
-                <button class="media-card" onclick={() => openArtist(artist.name)}>
+            <VirtualList items={artists} key={(a) => a.name} rowHeight={236} gap={16} minColumnWidth={168}>
+              {#snippet children(artist)}
+                <button class="media-card" onclick={() => navigate({ tab: 'artists', artist: artist.name })}>
                   <div class="cover-box round">
                     {#if artist.cover_track_id}
                       <img src={api.coverUrl(artist.cover_track_id, 256)} alt="" loading="lazy" />
@@ -728,54 +842,31 @@
                   <div class="media-title">{artist.name}</div>
                   <div class="media-sub">{artist.track_count} tracks · {artist.album_count} albums</div>
                 </button>
-              {/each}
-            </div>
+              {/snippet}
+            </VirtualList>
           {/if}
         </section>
       {:else if tab === 'albums'}
         <section class="section">
-          {#if selectedAlbum}
+          {#if route.album}
             <div class="section-head">
               <div>
-                <button class="ghost-btn" onclick={() => { selectedAlbum = null; }}>← All Albums</button>
-                <h1>{selectedAlbum}</h1>
+                <button class="ghost-btn" onclick={() => openTab('albums')}>← All Albums</button>
+                <h1>{route.album.name ?? 'Singles'}</h1>
               </div>
-              {#if tracks.length > 0}
-                <div class="head-actions">
-                  <button class="ghost-btn" onclick={() => player.playShuffled(tracks)}>Shuffle</button>
-                  <button class="primary-btn" onclick={() => player.playList(tracks, 0)}>Play Album</button>
-                </div>
-              {/if}
+              {@render listActions('Play Album')}
             </div>
-            <div class="track-list">
-              {#each tracks as track, i (track.id)}
-                <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
-                  <button class="track-main" onclick={() => player.playList(tracks, i)}>
-                    <span class="track-num">{track.track_number ?? i + 1}</span>
-                    <div class="track-meta">
-                      <div class="track-title">{track.title}</div>
-                      <div class="track-sub">{track.artist}</div>
-                    </div>
-                    <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                  </button>
-                  <div class="row-actions">
-                    <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)} title="Favorite">
-                      {track.is_favorite ? '♥' : '♡'}
-                    </button>
-                    <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
-                    <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
-                    <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                    {#if canManageTrack(track)}
-                      <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
+            {@render trackList(tracks, (t) => t.artist, true)}
           {:else}
             <h1>Albums</h1>
-            <div class="media-grid">
-              {#each albums as album (`${album.artist}-${album.name}-${album.is_singles ? 's' : 'a'}`)}
+            <VirtualList
+              items={albums}
+              key={(a) => `${a.artist}-${a.name}-${a.is_singles ? 's' : 'a'}`}
+              rowHeight={236}
+              gap={16}
+              minColumnWidth={168}
+            >
+              {#snippet children(album)}
                 <button class="media-card" onclick={() => openAlbum(album)}>
                   <div class="cover-box">
                     {#if album.cover_track_id}
@@ -789,30 +880,25 @@
                     {album.artist}{album.year ? ` · ${album.year}` : ''} · {album.track_count} tracks
                   </div>
                 </button>
-              {/each}
-            </div>
+              {/snippet}
+            </VirtualList>
           {/if}
         </section>
       {:else if tab === 'folders'}
         <section class="section">
           <div class="section-head">
             <h1>Folders</h1>
-            {#if folderListing.tracks.length > 0}
-              <div class="head-actions">
-                <button class="ghost-btn" onclick={() => player.playShuffled(folderListing.tracks)}>Shuffle</button>
-                <button class="primary-btn" onclick={() => player.playList(folderListing.tracks, 0)}>Play Folder</button>
-              </div>
-            {/if}
+            {@render listActions('Play Folder')}
           </div>
           <div class="breadcrumbs">
             {#each folderBreadcrumbs(folderListing.path) as crumb, idx (crumb.path)}
               {#if idx > 0}<span class="sep">/</span>{/if}
-              <button class="ghost-btn" onclick={() => openFolder(crumb.path)}>{crumb.label}</button>
+              <button class="ghost-btn" onclick={() => navigate({ tab: 'folders', folder: crumb.path || undefined })}>{crumb.label}</button>
             {/each}
           </div>
           <div class="track-list">
             {#each folderListing.folders as dir (dir.path)}
-              <button class="track-row" onclick={() => openFolder(dir.path)}>
+              <button class="track-row" onclick={() => navigate({ tab: 'folders', folder: dir.path })}>
                 <div class="thumb">📁</div>
                 <div class="track-meta">
                   <div class="track-title">{dir.name}</div>
@@ -820,49 +906,16 @@
                 </div>
               </button>
             {/each}
-            {#each folderListing.tracks as track, i (track.id)}
-              <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
-                <button class="track-main" onclick={() => player.playList(folderListing.tracks, i)}>
-                  <div class="thumb">
-                    {#if track.has_cover}
-                      <img src={api.coverUrl(track.id, 128)} alt="" loading="lazy" />
-                    {:else}
-                      <span>♪</span>
-                    {/if}
-                  </div>
-                  <div class="track-meta">
-                    <div class="track-title">{track.title}</div>
-                    <div class="track-sub">{track.artist}</div>
-                  </div>
-                  <span class="dur">{formatDurationMs(track.duration_ms)}</span>
-                </button>
-                <div class="row-actions">
-                  <button class={['icon-btn', { fav: track.is_favorite }]} onclick={() => toggleFavorite(track)} title="Favorite">
-                    {track.is_favorite ? '♥' : '♡'}
-                  </button>
-                  <button class="icon-btn" onclick={() => player.playNext(track)} title="Play next">↳</button>
-                  <button class="icon-btn" onclick={() => player.enqueue(track)} title="Add to queue">+Q</button>
-                  <button class="icon-btn" onclick={() => openPlaylistPicker(track)} title="Add to playlist">+</button>
-                  {#if canManageTrack(track)}
-                    <button class="icon-btn" onclick={() => { editingTrack = track; }} title="Edit tags">✎</button>
-                  {/if}
-                </div>
-              </div>
-            {/each}
+            {@render trackList(folderListing.tracks, (t) => t.artist)}
           </div>
         </section>
       {:else if tab === 'playlists'}
         <PlaylistsView onToggleFavorite={toggleFavorite} />
       {:else if tab === 'stats'}
-        <StatsView
-          onOpenArtist={(artist) => {
-            tab = 'artists';
-            void openArtist(artist);
-          }}
-        />
+        <StatsView onOpenArtist={(artist) => navigate({ tab: 'artists', artist })} />
       {:else if tab === 'import'}
         <ImportView
-          libraries={manageableLibraries}
+          {libraries}
           {isAdmin}
           onLibraryUpdated={() => void refreshOverview()}
         />
@@ -875,7 +928,7 @@
               <div class="lib-inputs">
                 <input type="text" placeholder="Library name" bind:value={newLibName} required />
                 <input type="text" placeholder="Folder path" bind:value={newLibPath} required />
-                <button type="submit" class="primary-btn">Add & Scan</button>
+                <button type="submit" class="primary-btn" disabled={addingLib}>Add & Scan</button>
               </div>
               <label class="share-toggle">
                 <input type="checkbox" bind:checked={newLibShared} />
@@ -887,27 +940,32 @@
           <div class="lib-list">
             {#each libraries as lib (lib.id)}
               <div class="card lib-row">
-                <div>
+                <div class="lib-info">
                   <div class="lib-title-row">
                     <span class="track-title">{lib.name}</span>
                     <span class="badge">{lib.is_shared ? 'Shared' : 'Private'}</span>
+                    {#if lib.available === false}<span class="badge unavailable">Unavailable</span>{/if}
                   </div>
                   <div class="track-sub mono">{lib.root_path}</div>
                   <div class="track-sub">{lib.track_count} tracks indexed</div>
                 </div>
-                {#if isAdmin || lib.owner_user_id === currentUser.id}
+                {#if lib.can_write || lib.can_manage}
                   <div class="lib-actions">
-                    {#if !lib.is_shared}
+                    {#if lib.can_manage && !lib.is_shared}
                       <button class="ghost-btn" onclick={() => openLibrarySharing(lib)}>Members</button>
                     {/if}
-                    <button
-                      class="ghost-btn"
-                      disabled={scanningId === lib.id}
-                      onclick={() => handleRescan(lib.id)}
-                    >
-                      {scanningId === lib.id ? 'Scanning...' : 'Rescan'}
-                    </button>
-                    <button class="ghost-btn danger" onclick={() => handleDeleteLibrary(lib.id)}>Remove</button>
+                    {#if lib.can_write}
+                      <button
+                        class="ghost-btn"
+                        disabled={scanningId !== null}
+                        onclick={() => handleRescan(lib.id)}
+                      >
+                        {scanningId === lib.id ? 'Scanning...' : 'Rescan'}
+                      </button>
+                    {/if}
+                    {#if lib.can_manage}
+                      <button class="ghost-btn danger" onclick={() => handleDeleteLibrary(lib)}>Remove</button>
+                    {/if}
                   </div>
                 {/if}
               </div>
@@ -921,12 +979,21 @@
 
     {#if sharingLibrary}
       <div class="modal-backdrop">
-        <div class="modal card">
-          <h3>Share "{sharingLibrary.name}"</h3>
+        <div
+          class="modal card"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sharing-title"
+          {@attach dialog(() => { sharingLibrary = null; })}
+        >
+          <h3 id="sharing-title">Share "{sharingLibrary.name}"</h3>
+          {#if shareError}
+            <div class="banner error" role="alert">{shareError}</div>
+          {/if}
           <form class="modal-list" onsubmit={handleAddLibraryMember}>
             <input type="text" placeholder="Username" bind:value={shareUsername} required />
             <div class="lib-actions">
-              <select bind:value={sharePerm}>
+              <select bind:value={sharePerm} aria-label="Permission">
                 <option value="read">Read only</option>
                 <option value="write">Read & Write</option>
               </select>
@@ -950,8 +1017,14 @@
 
     {#if shortcutsOpen}
       <div class="modal-backdrop">
-        <div class="modal card">
-          <h3>Keyboard Shortcuts</h3>
+        <div
+          class="modal card"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shortcuts-title"
+          {@attach dialog(() => { shortcutsOpen = false; })}
+        >
+          <h3 id="shortcuts-title">Keyboard Shortcuts</h3>
           <div class="modal-list mono">
             <div>Space - Play / Pause</div>
             <div>← / → - Seek -5s / +5s</div>
@@ -966,43 +1039,29 @@
       </div>
     {/if}
 
-    {#if playlistPickerTrack}
-      <div class="modal-backdrop">
-        <div class="modal card">
-          <h3>Add "{playlistPickerTrack.title}" to playlist</h3>
-          <div class="modal-list">
-            {#each userPlaylists as pl (pl.id)}
-              <button class="ghost-btn" onclick={() => addTrackToPlaylist(pl.id)}>
-                {pl.name} ({pl.track_count})
-              </button>
-            {:else}
-              <div class="track-sub">No playlists yet.</div>
-            {/each}
-          </div>
-          <button class="ghost-btn" onclick={() => { playlistPickerTrack = null; }}>Cancel</button>
-        </div>
-      </div>
+    {#if playlistPickerTracks}
+      <PlaylistPicker
+        tracks={playlistPickerTracks}
+        onAdded={(msg) => {
+          showStatus(msg);
+          playlistPickerTracks = null;
+          selected = null;
+        }}
+        onClose={() => { playlistPickerTracks = null; }}
+      />
     {/if}
 
     {#if editingTrack}
       <TagEditorModal
         track={editingTrack}
         onSaved={(updated) => {
-          tracks = tracks.map((t) => (t.id === updated.id ? updated : t));
-          folderListing = {
-            ...folderListing,
-            tracks: folderListing.tracks.map((t) => (t.id === updated.id ? updated : t)),
-          };
+          changeShown((t) => (t.id === updated.id ? updated : t));
           player.updateTrack(updated);
           showStatus(`Saved "${updated.title}"`);
           editingTrack = null;
         }}
         onDeleted={(trackId) => {
-          tracks = tracks.filter((t) => t.id !== trackId);
-          folderListing = {
-            ...folderListing,
-            tracks: folderListing.tracks.filter((t) => t.id !== trackId),
-          };
+          changeShown((t) => (t.id === trackId ? null : t));
           player.removeTrackById(trackId);
           showStatus('Track deleted');
           editingTrack = null;
@@ -1018,7 +1077,7 @@
         <div class="now-info">
           <div class="thumb lg">
             {#if player.currentTrack.has_cover}
-              <img src={api.coverUrl(player.currentTrack.id, 128)} alt="" />
+              <img src={api.coverUrl(player.currentTrack.id, 128, player.currentTrack.cover_hash)} alt="" />
             {:else}
               <span>♪</span>
             {/if}
@@ -1031,23 +1090,35 @@
 
         <div class="controls-center">
           <div class="transport">
-            <button class={['icon-btn', { on: player.shuffle }]} onclick={() => player.toggleShuffle()} title="Shuffle">⇄</button>
-            <button class="icon-btn" onclick={() => player.prev()} title="Previous">⏮</button>
-            <button class="play-btn" onclick={() => player.togglePlay()} title="Play / Pause">
+            <button
+              class={['icon-btn', { on: player.shuffle }]}
+              onclick={() => player.toggleShuffle()}
+              title="Shuffle"
+              aria-label="Shuffle"
+              aria-pressed={player.shuffle}
+            >⇄</button>
+            <button class="icon-btn" onclick={() => player.prev()} title="Previous" aria-label="Previous">⏮</button>
+            <button class="play-btn" onclick={() => player.togglePlay()} title="Play / Pause" aria-label="Play / Pause">
               {player.playing ? '⏸' : '▶'}
             </button>
-            <button class="icon-btn" onclick={() => player.next()} title="Next">⏭</button>
-            <button class={['icon-btn', { on: player.repeat !== 'off' }]} onclick={() => player.cycleRepeat()} title="Repeat">
+            <button class="icon-btn" onclick={() => player.next()} title="Next" aria-label="Next">⏭</button>
+            <button
+              class={['icon-btn', { on: player.repeat !== 'off' }]}
+              onclick={() => player.cycleRepeat()}
+              title="Repeat"
+              aria-label={`Repeat: ${player.repeat}`}
+            >
               {player.repeat === 'one' ? '↻1' : '↻'}
             </button>
           </div>
           <div class="scrubber">
-            <span class="time">{formatSeconds(player.currentTime)}</span>
+            <span class="time">{formatSeconds(scrubTime ?? player.currentTime)}</span>
             <WaveformScrubber
               peaks={player.waveformPeaks}
               currentTime={player.currentTime}
               duration={player.duration}
               onSeek={(s) => player.seek(s)}
+              onScrub={(s) => { scrubTime = s; }}
             />
             <span class="time">{formatSeconds(player.duration)}</span>
           </div>
@@ -1058,10 +1129,18 @@
             class={['icon-btn', { on: drawerOpen || player.eqEnabled || player.speed !== 1 }]}
             onclick={() => { drawerOpen = !drawerOpen; }}
             title="Queue, EQ, Speed & Sleep Timer"
+            aria-label="Queue, EQ, Speed & Sleep Timer"
+            aria-expanded={drawerOpen}
           >
             ≡
           </button>
-          <button class="icon-btn" onclick={() => player.toggleMute()} title="Mute">
+          <button
+            class="icon-btn"
+            onclick={() => player.toggleMute()}
+            title="Mute"
+            aria-label="Mute"
+            aria-pressed={player.muted}
+          >
             {player.muted || player.volume === 0 ? '🔇' : '🔊'}
           </button>
           <input
@@ -1069,6 +1148,7 @@
             min="0"
             max="1"
             step="0.02"
+            aria-label="Volume"
             value={player.muted ? 0 : player.volume}
             oninput={(e) => player.setVolume(Number((e.currentTarget as HTMLInputElement).value))}
           />
@@ -1214,6 +1294,19 @@
     color: var(--text-muted);
   }
 
+  .boot-error {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+  }
+
+  .banners {
+    position: sticky;
+    top: 8px;
+    z-index: 20;
+  }
   .banner {
     display: flex;
     align-items: center;
@@ -1240,15 +1333,18 @@
   .head-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
   }
+  /* Solid underneath, because the list scrolls below the banners. */
   .banner.error {
-    background: var(--danger-bg);
+    background: linear-gradient(var(--danger-bg), var(--danger-bg)), var(--bg);
     border: 1px solid var(--danger-border);
     color: var(--danger);
   }
   .banner.info {
-    background: var(--accent-soft);
+    background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg);
     border: 1px solid var(--border);
     color: var(--text);
   }
@@ -1318,27 +1414,6 @@
   .track-row:hover {
     background: var(--bg-hover);
   }
-  .track-row.playing {
-    background: var(--accent-soft);
-  }
-  .track-row.playing .track-title {
-    color: var(--accent);
-  }
-  .track-main {
-    all: unset;
-    cursor: pointer;
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-  }
-  .row-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    flex-shrink: 0;
-  }
 
   .thumb {
     width: 40px;
@@ -1359,13 +1434,6 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-  }
-  .track-num {
-    width: 28px;
-    text-align: center;
-    color: var(--text-muted);
-    font-family: var(--font-mono);
-    font-size: 0.85rem;
   }
   .track-meta {
     min-width: 0;
@@ -1399,18 +1467,7 @@
     border: 1px solid var(--border);
     color: var(--text-muted);
   }
-  .dur {
-    font-family: var(--font-mono);
-    font-size: 0.82rem;
-    color: var(--text-muted);
-    flex-shrink: 0;
-  }
 
-  .media-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-    gap: 16px;
-  }
   .media-card {
     all: unset;
     cursor: pointer;
@@ -1501,6 +1558,13 @@
     justify-content: space-between;
     gap: 16px;
   }
+  .lib-info {
+    min-width: 0;
+  }
+  .badge.unavailable {
+    color: var(--danger);
+    border-color: var(--danger-border);
+  }
   .lib-title-row {
     display: flex;
     align-items: center;
@@ -1509,6 +1573,7 @@
   }
   .lib-actions {
     display: flex;
+    flex-shrink: 0;
     gap: 8px;
   }
 
@@ -1533,6 +1598,11 @@
   }
   .ghost-btn:hover {
     background: var(--bg-hover);
+  }
+  .ghost-btn:disabled,
+  .primary-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
   }
   .ghost-btn.danger {
     color: var(--danger);
@@ -1560,9 +1630,15 @@
   .modal {
     width: 100%;
     max-width: 360px;
+    max-height: 100%;
+    overflow-y: auto;
+    outline: none;
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  .modal .banner {
+    margin: 0;
   }
   .modal h3 {
     margin: 0;
@@ -1619,9 +1695,6 @@
   .icon-btn.on {
     color: var(--accent);
   }
-  .icon-btn.fav {
-    color: #fb7185;
-  }
   .play-btn {
     all: unset;
     cursor: pointer;
@@ -1667,7 +1740,11 @@
 
   @media (max-width: 780px) {
     .shell {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+    }
+    .banners {
+      top: 104px;
     }
     .sidebar {
       position: sticky;
