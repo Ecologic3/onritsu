@@ -1,5 +1,5 @@
 use onritsu_server::analysis::spawn_analysis_worker;
-use onritsu_server::auth::LoginGuard;
+use onritsu_server::auth::{LoginGuard, spawn_session_cleanup};
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
 use onritsu_server::library::ensure_default_library;
@@ -55,6 +55,7 @@ async fn main() -> anyhow::Result<()> {
     // Watcher scans all registered libraries once on startup and watches them live.
     spawn_library_watcher(db.clone(), config.cache_dir());
     spawn_analysis_worker(db.clone());
+    spawn_session_cleanup(db.clone());
 
     let bind_addr = config.bind_addr;
     let state = AppState {

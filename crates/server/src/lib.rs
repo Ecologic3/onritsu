@@ -40,6 +40,7 @@ pub(crate) mod tests {
             default_music_dir: None,
             public_url: None,
             transcode_cache_mb: 1024,
+            trusted_proxies: config::loopback_proxies(),
         };
         let db = Database::open(&config.db_path()).unwrap();
         (
@@ -128,6 +129,37 @@ pub(crate) mod tests {
             None => Body::empty(),
         };
         app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+    }
+
+    /// Registers `username` through a fresh invite and returns (token, user id).
+    pub(crate) async fn register_member(app: &Router, admin: &str, username: &str) -> (String, String) {
+        let invite = send(
+            app,
+            "POST",
+            "/api/v1/admin/invites",
+            Some(admin),
+            None,
+            Some(serde_json::json!({ "role": "member" })),
+        )
+        .await;
+        let code = json_body(invite).await["code"].as_str().unwrap().to_string();
+        let res = send(
+            app,
+            "POST",
+            "/api/v1/auth/register",
+            None,
+            None,
+            Some(serde_json::json!({
+                "invite_code": code, "username": username, "password": "memberpassword1", "mode": "bearer"
+            })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let json = json_body(res).await;
+        (
+            json["token"].as_str().unwrap().to_string(),
+            json["user"]["id"].as_str().unwrap().to_string(),
+        )
     }
 
     #[tokio::test]
@@ -1346,13 +1378,13 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(noop_res.status(), StatusCode::OK);
 
-        // Short-lived importer callback token does not slide its expires_at and rejects once expired.
+        // Importer callback token does not slide its expires_at.
         let owner_id: String = state
             .db
             .with_conn(|c| c.query_row("SELECT id FROM users WHERE username = 'adam'", [], |r| r.get(0)))
             .unwrap();
         let (cb_tok, cb_hash) =
-            auth::create_short_lived_callback_token(&state.db, &owner_id, 60).unwrap();
+            auth::create_importer_callback_token(&state.db, &owner_id, &lib.id, 60).unwrap();
         let initial_exp: i64 = state
             .db
             .with_conn(|c| {
@@ -1374,7 +1406,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(me_cb.status(), StatusCode::OK);
+        assert_eq!(me_cb.status(), StatusCode::FORBIDDEN);
         let after_exp: i64 = state
             .db
             .with_conn(|c| {

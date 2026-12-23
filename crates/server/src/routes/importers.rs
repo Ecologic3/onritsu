@@ -1,11 +1,13 @@
 use crate::AppState;
 use crate::auth::{
-    AdminUser, AuthUser, IMPORTER_CALLBACK_TTL_SECS, create_short_lived_callback_token,
-    user_can_manage_library,
+    AdminUser, AuthUser, ClientAddr, IMPORTER_CALLBACK_TTL_SECS, create_importer_callback_token,
+    delete_session, is_secure_request, user_can_write_library,
 };
 use crate::library::now_unix;
+use crate::routes::internal_error;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::{OptionalExtension, params};
@@ -77,6 +79,23 @@ fn sidecar_client() -> anyhow::Result<reqwest::Client> {
         .build()?)
 }
 
+/// Base URL the sidecar uploads to. Falls back to the address the client itself used when the
+/// server is bound to all interfaces and `ONRITSU_PUBLIC_URL` is unset.
+fn callback_base_url(state: &AppState, headers: &HeaderMap, client: ClientAddr) -> Option<String> {
+    if let Some(url) = state.config.callback_base_url() {
+        return Some(url);
+    }
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let forwarded = if client.via_proxy { header("x-forwarded-host") } else { None };
+    let host = forwarded.or_else(|| header("host"))?.split(',').next()?.trim();
+    let authority: Authority = host.parse().ok()?;
+    if authority.host().is_empty() || authority.as_str().contains('@') {
+        return None;
+    }
+    let scheme = if is_secure_request(headers) { "https" } else { "http" };
+    Some(format!("{scheme}://{authority}"))
+}
+
 pub async fn list_importers(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     let only_enabled = !user.is_admin();
     let res = state.db.with_conn(|c| {
@@ -103,11 +122,7 @@ pub async fn list_importers(State(state): State<AppState>, user: AuthUser) -> im
 
     match res {
         Ok(importers) => (StatusCode::OK, Json(serde_json::json!({ "importers": importers }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("list_importers", err),
     }
 }
 
@@ -153,11 +168,7 @@ pub async fn create_importer(
             })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("create_importer", err),
     }
 }
 
@@ -172,11 +183,7 @@ pub async fn delete_importer(
     {
         Ok(0) => StatusCode::NOT_FOUND.into_response(),
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("delete_importer", err),
     }
 }
 
@@ -188,11 +195,12 @@ pub async fn proxy_capabilities(
     let imp = match load_importer(&state, &id) {
         Ok(Some(i)) if i.enabled => i,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("load_importer", err),
     };
 
-    let Ok(client) = sidecar_client() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let client = match sidecar_client() {
+        Ok(c) => c,
+        Err(err) => return internal_error("sidecar_client", err),
     };
     let mut req = client.get(format!("{}/capabilities", imp.base_url));
     if let Some(secret) = imp.shared_secret {
@@ -221,11 +229,12 @@ pub async fn proxy_search(
     let imp = match load_importer(&state, &id) {
         Ok(Some(i)) if i.enabled => i,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("load_importer", err),
     };
 
-    let Ok(client) = sidecar_client() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let client = match sidecar_client() {
+        Ok(c) => c,
+        Err(err) => return internal_error("sidecar_client", err),
     };
     let mut req = client
         .get(format!("{}/search", imp.base_url))
@@ -250,37 +259,53 @@ pub async fn proxy_search(
 pub async fn proxy_trigger_import(
     State(state): State<AppState>,
     user: AuthUser,
+    client_addr: ClientAddr,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<TriggerImportRequest>,
 ) -> impl IntoResponse {
-    if !user_can_manage_library(&state.db, &user, &body.library_id).unwrap_or(false) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "cannot_write_to_library" })),
-        )
-            .into_response();
+    match user_can_write_library(&state.db, &user, &body.library_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "cannot_write_to_library" })),
+            )
+                .into_response();
+        }
+        Err(err) => return internal_error("proxy_trigger_import", err),
     }
 
     let imp = match load_importer(&state, &id) {
         Ok(Some(i)) if i.enabled => i,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("load_importer", err),
     };
 
-    let Ok((callback_token, _)) =
-        create_short_lived_callback_token(&state.db, &user.id, IMPORTER_CALLBACK_TTL_SECS)
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let Some(callback_base) = callback_base_url(&state, &headers, client_addr) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "public_url_not_configured" })),
+        )
+            .into_response();
     };
-
-    let callback_base = state.config.callback_base_url();
     let callback_upload_url = format!(
         "{callback_base}/api/v1/libraries/{}/upload",
         body.library_id
     );
 
-    let Ok(client) = sidecar_client() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let client = match sidecar_client() {
+        Ok(c) => c,
+        Err(err) => return internal_error("sidecar_client", err),
+    };
+    let (callback_token, callback_hash) = match create_importer_callback_token(
+        &state.db,
+        &user.id,
+        &body.library_id,
+        IMPORTER_CALLBACK_TTL_SECS,
+    ) {
+        Ok(t) => t,
+        Err(err) => return internal_error("create_importer_callback_token", err),
     };
     let mut req = client.post(format!("{}/import", imp.base_url)).json(&serde_json::json!({
         "id": body.id,
@@ -298,11 +323,18 @@ pub async fn proxy_trigger_import(
             Ok(json) => (StatusCode::ACCEPTED, Json(json)).into_response(),
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         },
-        _ => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": "importer_trigger_failed" })),
-        )
-            .into_response(),
+        outcome => {
+            // Refused for sure: nobody needs the token. After a timeout the job may still run.
+            let refused = outcome.err().is_none_or(|err| err.is_connect());
+            if refused {
+                let _ = delete_session(&state.db, &callback_hash);
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": "importer_trigger_failed" })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -314,11 +346,12 @@ pub async fn proxy_jobs(
     let imp = match load_importer(&state, &id) {
         Ok(Some(i)) if i.enabled => i,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("load_importer", err),
     };
 
-    let Ok(client) = sidecar_client() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let client = match sidecar_client() {
+        Ok(c) => c,
+        Err(err) => return internal_error("sidecar_client", err),
     };
     let mut req = client.get(format!("{}/jobs", imp.base_url));
     if let Some(secret) = imp.shared_secret {
@@ -335,5 +368,130 @@ pub async fn proxy_jobs(
             Json(serde_json::json!({ "error": "importer_jobs_failed" })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::{json_body, register_member, setup_owner_bearer, test_state};
+    use crate::{AppState, build_app};
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode, header};
+    use axum::response::Response;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use rusqlite::params;
+    use serde_json::{Value, json};
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    /// Sidecar that answers with the request body it got.
+    async fn echo_sidecar() -> String {
+        let app = Router::new().route("/import", post(|Json(body): Json<Value>| async { Json(body) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    fn add_importer(state: &AppState, base_url: &str) {
+        state
+            .db
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO importers VALUES ('side', 'Sidecar', ?1, NULL, 1, 0)",
+                    params![base_url],
+                )?;
+                c.execute(
+                    "INSERT INTO libraries VALUES ('lib', 'Music', '/music', (SELECT id FROM users LIMIT 1), 0, 0)",
+                    [],
+                )
+            })
+            .unwrap();
+    }
+
+    async fn trigger(app: &Router, token: &str, headers: &[(&str, &str)]) -> Response {
+        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/importers/side/import")
+            .extension(ConnectInfo(peer))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let body = Body::from(json!({ "id": "1", "library_id": "lib" }).to_string());
+        app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+    }
+
+    fn callback_tokens(state: &AppState) -> i64 {
+        state
+            .db
+            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM sessions WHERE scope = 'upload'", [], |r| r.get(0)))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn callback_url_follows_the_request_when_bound_to_all_interfaces() {
+        let (_dir, mut state) = test_state();
+        state.config.bind_addr = "0.0.0.0:8080".parse().unwrap();
+        let app = build_app(state.clone());
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        add_importer(&state, &echo_sidecar().await);
+
+        for (headers, base) in [
+            (vec![("host", "192.168.1.5:8080")], "http://192.168.1.5:8080"),
+            (
+                vec![("host", "music.lan"), ("x-forwarded-proto", "https"), ("x-forwarded-host", "music.lan:8443")],
+                "https://music.lan:8443",
+            ),
+        ] {
+            let res = trigger(&app, &tok, &headers).await;
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+            let sent = json_body(res).await;
+            assert_eq!(sent["callback_upload_url"], format!("{base}/api/v1/libraries/lib/upload"));
+        }
+
+        let tokens = callback_tokens(&state);
+        for headers in [vec![], vec![("host", "user@evil.example")]] {
+            let res = trigger(&app, &tok, &headers).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(res).await["error"], "public_url_not_configured");
+        }
+        assert_eq!(callback_tokens(&state), tokens);
+    }
+
+    #[tokio::test]
+    async fn write_members_import_and_the_token_only_uploads_there() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let (member, member_id) = register_member(&app, &owner, "alice").await;
+        add_importer(&state, &echo_sidecar().await);
+
+        assert_eq!(trigger(&app, &member, &[]).await.status(), StatusCode::FORBIDDEN);
+        state
+            .db
+            .with_conn(|c| c.execute("INSERT INTO library_members VALUES ('lib', ?1, 'write')", params![member_id]))
+            .unwrap();
+        let res = trigger(&app, &member, &[]).await;
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let token = json_body(res).await["callback_token"].as_str().unwrap().to_string();
+        let me = crate::tests::send(&app, "GET", "/api/v1/auth/me", Some(&token), None, None).await;
+        assert_eq!(me.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_body(me).await["error"], "insufficient_scope");
+    }
+
+    #[tokio::test]
+    async fn unreachable_sidecar_leaves_no_token_behind() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        add_importer(&state, "http://127.0.0.1:9");
+        let res = trigger(&app, &tok, &[]).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(callback_tokens(&state), 0);
     }
 }

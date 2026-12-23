@@ -361,6 +361,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn internal_errors_do_not_leak_details() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        state
+            .db
+            .with_conn(|c| c.execute_batch("DROP TABLE importers; DROP TABLE invites; DROP TABLE play_events;"))
+            .unwrap();
+        for uri in ["/api/v1/importers", "/api/v1/importers/x/jobs", "/api/v1/admin/invites"] {
+            let res = send(&app, "GET", uri, Some(&tok), None, None).await;
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(json_body(res).await, json!({ "error": "internal_error" }), "{uri}");
+        }
+    }
+
+    #[tokio::test]
     async fn status_counts_skip_missing_tracks() {
         let (_dir, state) = test_state();
         let music = tempfile::tempdir().unwrap();

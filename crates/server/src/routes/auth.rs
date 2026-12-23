@@ -1,13 +1,16 @@
 use crate::AppState;
 use crate::auth::{
-    AdminUser, AuthUser, clear_session_cookie_header_secure, create_session, generate_token,
-    hash_password, hash_token, is_secure_request, session_cookie_header_secure, verify_password,
+    AdminUser, AuthUser, ClientAddr, DUMMY_PASSWORD_HASH, SCOPE_FULL, SCOPE_NOW_PLAYING,
+    clear_session_cookie_header_secure, create_api_key_session, create_session, delete_session,
+    generate_token, hash_password_queued, hash_token, is_secure_request,
+    session_cookie_header_secure, verify_password_queued,
 };
 use crate::db::escape_like;
 use crate::library::{create_library, now_unix, scan_library};
+use crate::routes::internal_error;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -44,12 +47,15 @@ pub struct RegisterRequest {
 #[derive(Deserialize)]
 pub struct CreateApiKeyRequest {
     pub label: String,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct ApiKeyInfo {
     pub id: String,
     pub label: String,
+    pub scope: String,
     pub created_at: i64,
     pub last_used_at: i64,
 }
@@ -110,19 +116,13 @@ fn validate_credentials(username: &str, password: &str) -> Result<String, &'stat
 pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
     let users = match state.db.user_count() {
         Ok(n) => n,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("setup_status", err),
     };
     let library_count: i64 = state
         .db
         .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get::<_, i64>(0)))
         .unwrap_or(0);
-    let default_music_dir = if library_count > 0 {
+    let default_music_dir = if library_count > 0 || users > 0 {
         None
     } else {
         state
@@ -158,13 +158,7 @@ pub async fn post_setup(
                 .into_response();
         }
         Ok(_) => {}
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("post_setup", err),
     }
 
     let username = match validate_credentials(&body.username, &body.password) {
@@ -175,22 +169,15 @@ pub async fn post_setup(
         }
     };
 
-    let password = body.password;
-    let password_hash = match tokio::task::spawn_blocking(move || hash_password(&password)).await {
-        Ok(Ok(h)) => h,
-        _ => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "password_hash_failed" })),
-            )
-                .into_response();
-        }
+    let password_hash = match hash_password_queued(body.password).await {
+        Ok(h) => h,
+        Err(err) => return internal_error("hash_password", err),
     };
 
     let user_id = Uuid::now_v7().to_string();
     let ts = now_unix();
 
-    let created = state.db.with_conn(|c| {
+    let created = state.db.with_tx(|c| {
         let count: i64 = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
         if count > 0 {
             return Ok(false);
@@ -211,13 +198,7 @@ pub async fn post_setup(
             )
                 .into_response();
         }
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("post_setup", err),
         Ok(true) => {}
     }
 
@@ -255,9 +236,9 @@ pub async fn post_setup(
 
     let mode = body.mode.as_deref().unwrap_or("cookie");
     let kind = if mode == "bearer" { "bearer" } else { "cookie" };
-    let Ok((raw_token, _)) = create_session(&state.db, &user_id, kind, Some("initial-setup"))
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let raw_token = match create_session(&state.db, &user_id, kind, Some("initial-setup")) {
+        Ok((raw, _)) => raw,
+        Err(err) => return internal_error("create_session", err),
     };
 
     let mut headers = HeaderMap::new();
@@ -276,13 +257,20 @@ pub async fn post_setup(
     (StatusCode::CREATED, headers, Json(payload)).into_response()
 }
 
-fn dummy_password_hash() -> &'static str {
-    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| hash_password("onritsu-dummy-password").unwrap_or_default())
+fn too_many_attempts(retry_after_secs: i64) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({
+            "error": "too_many_attempts",
+            "retry_after_secs": retry_after_secs
+        })),
+    )
+        .into_response()
 }
 
 pub async fn post_login(
     State(state): State<AppState>,
+    client_addr: ClientAddr,
     request_headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> impl IntoResponse {
@@ -295,16 +283,10 @@ pub async fn post_login(
             .into_response();
     }
 
-    if let Some(retry_after) = state.login_guard.check_locked(&username) {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({
-                "error": "too_many_attempts",
-                "retry_after_secs": retry_after
-            })),
-        )
-            .into_response();
-    }
+    let attempt = match state.login_guard.begin(&username, client_addr.ip) {
+        Ok(a) => a,
+        Err(retry_after) => return too_many_attempts(retry_after),
+    };
 
     let user_row: Option<(String, String, String, String, Option<i64>)> = match state.db.with_conn(|c| {
         c.query_row(
@@ -315,53 +297,29 @@ pub async fn post_login(
         .optional()
     }) {
         Ok(r) => r,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("post_login", err),
     };
 
-    let Some((user_id, actual_username, role, stored_hash, disabled_at)) = user_row else {
-        // Burn the same Argon2 work as a real account to avoid username timing enumeration.
-        let password = body.password;
-        let _ = tokio::task::spawn_blocking(move || {
-            verify_password(&password, dummy_password_hash())
-        })
-        .await;
-        state.login_guard.record_failure(&username);
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "invalid_credentials" })),
-        )
-            .into_response();
+    // Unknown usernames take the same path and the same Argon2 work as known ones.
+    let stored_hash = user_row
+        .as_ref()
+        .map_or_else(|| DUMMY_PASSWORD_HASH.to_string(), |row| row.3.clone());
+    let valid = match verify_password_queued(body.password, stored_hash).await {
+        Ok(v) => v,
+        Err(err) => return internal_error("verify_password", err),
     };
-
-    let password = body.password;
-    let valid = tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash))
-        .await
-        .unwrap_or(false);
-
-    if !valid {
-        let locked = state.login_guard.record_failure(&username);
-        if let Some(retry_after) = locked {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(serde_json::json!({
-                    "error": "too_many_attempts",
-                    "retry_after_secs": retry_after
-                })),
-            )
-                .into_response();
+    let account = user_row.filter(|_| valid);
+    let Some((user_id, actual_username, role, _, disabled_at)) = account else {
+        if let Some(retry_after) = attempt.fail() {
+            return too_many_attempts(retry_after);
         }
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "invalid_credentials" })),
         )
             .into_response();
-    }
+    };
+    attempt.succeed();
 
     if disabled_at.is_some() {
         return (
@@ -371,12 +329,11 @@ pub async fn post_login(
             .into_response();
     }
 
-    state.login_guard.record_success(&username);
-
     let mode = body.mode.as_deref().unwrap_or("cookie");
     let kind = if mode == "bearer" { "bearer" } else { "cookie" };
-    let Ok((raw_token, _)) = create_session(&state.db, &user_id, kind, None) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let raw_token = match create_session(&state.db, &user_id, kind, None) {
+        Ok((raw, _)) => raw,
+        Err(err) => return internal_error("create_session", err),
     };
 
     let mut headers = HeaderMap::new();
@@ -400,12 +357,9 @@ pub async fn post_logout(
     request_headers: HeaderMap,
     user: AuthUser,
 ) -> impl IntoResponse {
-    let _ = state.db.with_conn(|c| {
-        c.execute(
-            "DELETE FROM sessions WHERE token_hash = ?1",
-            params![user.session_hash],
-        )
-    });
+    if let Err(err) = delete_session(&state.db, &user.session_hash) {
+        return internal_error("post_logout", err);
+    }
     let mut headers = HeaderMap::new();
     if let Ok(val) = HeaderValue::from_str(&clear_session_cookie_header_secure(
         is_secure_request(&request_headers),
@@ -444,13 +398,7 @@ pub async fn post_register(
         .optional()
     }) {
         Ok(r) => r,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("post_register", err),
     };
 
     let Some((role, max_uses, uses, expires_at)) = invite else {
@@ -469,14 +417,21 @@ pub async fn post_register(
             .into_response();
     }
 
-    let password = body.password;
-    let password_hash = match tokio::task::spawn_blocking(move || hash_password(&password)).await {
-        Ok(Ok(h)) => h,
-        _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    let password_hash = match hash_password_queued(body.password).await {
+        Ok(h) => h,
+        Err(err) => return internal_error("hash_password", err),
     };
 
     let user_id = Uuid::now_v7().to_string();
-    let tx_res = state.db.with_conn(|c| {
+    let tx_res = state.db.with_tx(|c| {
+        let taken: bool = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)",
+            params![username],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Ok(Err("username_taken"));
+        }
         let updated = c.execute(
             "UPDATE invites SET uses = uses + 1
              WHERE code_hash = ?1 AND uses < max_uses
@@ -486,22 +441,12 @@ pub async fn post_register(
         if updated == 0 {
             return Ok(Err("invite_expired_or_used"));
         }
-        match c.execute(
+        c.execute(
             "INSERT INTO users (id, username, password_hash, role, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![user_id, username, password_hash, role, now],
-        ) {
-            Ok(_) => Ok(Ok(())),
-            Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("UNIQUE") => {
-                // Roll back invite use count on username collision.
-                let _ = c.execute(
-                    "UPDATE invites SET uses = MAX(0, uses - 1) WHERE code_hash = ?1",
-                    params![code_hash],
-                );
-                Ok(Err("username_taken"))
-            }
-            Err(e) => Err(e),
-        }
+        )?;
+        Ok(Ok(()))
     });
 
     match tx_res {
@@ -513,19 +458,14 @@ pub async fn post_register(
             )
                 .into_response();
         }
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("post_register", err),
     }
 
     let mode = body.mode.as_deref().unwrap_or("cookie");
     let kind = if mode == "bearer" { "bearer" } else { "cookie" };
-    let Ok((raw_token, _)) = create_session(&state.db, &user_id, kind, None) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let raw_token = match create_session(&state.db, &user_id, kind, None) {
+        Ok((raw, _)) => raw,
+        Err(err) => return internal_error("create_session", err),
     };
 
     let mut headers = HeaderMap::new();
@@ -547,7 +487,7 @@ pub async fn post_register(
 pub async fn list_api_keys(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     let res = state.db.with_conn(|c| {
         let mut stmt = c.prepare(
-            "SELECT token_hash, COALESCE(label, 'API Key'), created_at, last_used_at
+            "SELECT token_hash, COALESCE(label, 'API Key'), scope, created_at, last_used_at
              FROM sessions
              WHERE user_id = ?1 AND kind = 'api_key'
              ORDER BY created_at DESC",
@@ -557,8 +497,9 @@ pub async fn list_api_keys(State(state): State<AppState>, user: AuthUser) -> imp
             Ok(ApiKeyInfo {
                 id: full_hash.chars().take(16).collect(),
                 label: r.get(1)?,
-                created_at: r.get(2)?,
-                last_used_at: r.get(3)?,
+                scope: r.get(2)?,
+                created_at: r.get(3)?,
+                last_used_at: r.get(4)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -566,11 +507,7 @@ pub async fn list_api_keys(State(state): State<AppState>, user: AuthUser) -> imp
 
     match res {
         Ok(keys) => (StatusCode::OK, Json(serde_json::json!({ "api_keys": keys }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("list_api_keys", err),
     }
 }
 
@@ -588,21 +525,27 @@ pub async fn create_api_key(
             .into_response();
     }
 
-    match create_session(&state.db, &user.id, "api_key", Some(label)) {
+    let scope = body.scope.as_deref().unwrap_or(SCOPE_FULL);
+    if scope != SCOPE_FULL && scope != SCOPE_NOW_PLAYING {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "scope must be 'full' or 'now_playing'" })),
+        )
+            .into_response();
+    }
+
+    match create_api_key_session(&state.db, &user.id, label, scope) {
         Ok((raw_key, hash)) => (
             StatusCode::CREATED,
             Json(serde_json::json!({
                 "id": &hash[..16],
                 "label": label,
+                "scope": scope,
                 "token": raw_key,
             })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("create_api_key", err),
     }
 }
 
@@ -625,7 +568,7 @@ pub async fn revoke_api_key(
     match res {
         Ok(0) => StatusCode::NOT_FOUND.into_response(),
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => internal_error("revoke_api_key", err),
     }
 }
 
@@ -654,11 +597,7 @@ pub async fn list_invites(
 
     match res {
         Ok(invites) => (StatusCode::OK, Json(serde_json::json!({ "invites": invites }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("list_invites", err),
     }
 }
 
@@ -698,11 +637,7 @@ pub async fn create_invite(
             })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("create_invite", err),
     }
 }
 
@@ -724,7 +659,7 @@ pub async fn delete_invite(
     match res {
         Ok(0) => StatusCode::NOT_FOUND.into_response(),
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => internal_error("delete_invite", err),
     }
 }
 
@@ -750,11 +685,7 @@ pub async fn list_users(
 
     match res {
         Ok(users) => (StatusCode::OK, Json(serde_json::json!({ "users": users }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("list_users", err),
     }
 }
 
@@ -773,6 +704,7 @@ fn default_true_bool() -> bool {
 pub async fn post_change_password(
     State(state): State<AppState>,
     user: AuthUser,
+    client_addr: ClientAddr,
     Json(body): Json<ChangePasswordRequest>,
 ) -> impl IntoResponse {
     if body.new_password.len() < 8 {
@@ -783,6 +715,11 @@ pub async fn post_change_password(
             .into_response();
     }
 
+    let attempt = match state.login_guard.begin(&user.username, client_addr.ip) {
+        Ok(a) => a,
+        Err(retry_after) => return too_many_attempts(retry_after),
+    };
+
     let stored_hash: Option<String> = match state.db.with_conn(|c| {
         c.query_row(
             "SELECT password_hash FROM users WHERE id = ?1",
@@ -792,31 +729,34 @@ pub async fn post_change_password(
         .optional()
     }) {
         Ok(h) => h,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("post_change_password", err),
     };
     let Some(stored_hash) = stored_hash else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
 
-    let current = body.current_password;
-    let valid = tokio::task::spawn_blocking(move || verify_password(&current, &stored_hash))
-        .await
-        .unwrap_or(false);
+    let valid = match verify_password_queued(body.current_password, stored_hash).await {
+        Ok(v) => v,
+        Err(err) => return internal_error("verify_password", err),
+    };
     if !valid {
+        if let Some(retry_after) = attempt.fail() {
+            return too_many_attempts(retry_after);
+        }
         return (
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "invalid_current_password" })),
         )
             .into_response();
     }
+    attempt.succeed();
 
-    let next_pw = body.new_password;
-    let new_hash = match tokio::task::spawn_blocking(move || hash_password(&next_pw)).await {
-        Ok(Ok(h)) => h,
-        _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    let new_hash = match hash_password_queued(body.new_password).await {
+        Ok(h) => h,
+        Err(err) => return internal_error("hash_password", err),
     };
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.with_tx(|c| {
         c.execute(
             "UPDATE users SET password_hash = ?1 WHERE id = ?2",
             params![new_hash, user.id],
@@ -832,7 +772,7 @@ pub async fn post_change_password(
 
     match res {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => internal_error("post_change_password", err),
     }
 }
 
@@ -865,7 +805,7 @@ pub async fn patch_admin_user(
         .optional()
     }) {
         Ok(r) => r,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("patch_admin_user", err),
     };
     let Some(existing_role) = target_role else {
         return (
@@ -896,7 +836,7 @@ pub async fn patch_admin_user(
     };
 
     let now = now_unix();
-    let res = state.db.with_conn(|c| {
+    let res = state.db.with_tx(|c| {
         if let Some(role) = next_role {
             c.execute(
                 "UPDATE users SET role = ?1 WHERE id = ?2",
@@ -930,7 +870,7 @@ pub async fn patch_admin_user(
 
     match res {
         Ok(updated) => (StatusCode::OK, Json(serde_json::json!({ "user": updated }))).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => internal_error("patch_admin_user", err),
     }
 }
 
@@ -955,7 +895,7 @@ pub async fn delete_admin_user(
         .optional()
     }) {
         Ok(r) => r,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => return internal_error("delete_admin_user", err),
     };
     let Some(role) = existing_role else {
         return StatusCode::NOT_FOUND.into_response();
@@ -973,6 +913,171 @@ pub async fn delete_admin_user(
         .with_conn(|c| c.execute("DELETE FROM users WHERE id = ?1", params![target_id]))
     {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => internal_error("delete_admin_user", err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::build_app;
+    use crate::tests::{json_body, send, setup_owner_bearer, test_state};
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode, header};
+    use axum::response::Response;
+    use serde_json::json;
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    async fn login(app: &Router, client: &str, username: &str, password: &str) -> Response {
+        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .extension(ConnectInfo(peer))
+            .header("x-forwarded-for", client)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "username": username, "password": password, "mode": "bearer" }).to_string(),
+            ))
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn parallel_guesses_lock_out_the_attacker_but_not_the_owner() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        setup_owner_bearer(&app, "adam", "supersecret123").await;
+
+        let guesses: Vec<_> = (0..40)
+            .map(|_| {
+                let app = app.clone();
+                tokio::spawn(async move { login(&app, "203.0.113.7", "adam", "wrongpassword").await.status() })
+            })
+            .collect();
+        let mut checked = 0;
+        for guess in guesses {
+            match guess.await.unwrap() {
+                StatusCode::UNAUTHORIZED => checked += 1,
+                status => assert_eq!(status, StatusCode::TOO_MANY_REQUESTS),
+            }
+        }
+        // The fifth checked guess answers with the lockout itself.
+        assert_eq!(checked, 4);
+
+        let locked = login(&app, "203.0.113.7", "adam", "supersecret123").await;
+        assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = json_body(locked).await;
+        assert_eq!(body["error"], "too_many_attempts");
+        assert!(body["retry_after_secs"].as_i64().unwrap() > 200);
+
+        let owner = login(&app, "192.168.1.10", "adam", "supersecret123").await;
+        assert_eq!(owner.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn unknown_and_known_usernames_get_the_same_answers() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let mut answers = Vec::new();
+        for username in ["adam", "nobody"] {
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                let res = login(&app, "203.0.113.7", username, "wrongpassword").await;
+                seen.push((res.status(), json_body(res).await));
+            }
+            answers.push(seen);
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[1][3].0, StatusCode::UNAUTHORIZED);
+        assert_eq!(answers[1][4].0, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn wrong_current_password_is_403_limited_and_keeps_the_session() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let change = async |client: &str, current: &str| {
+            send(
+                &app,
+                "POST",
+                "/api/v1/auth/change-password",
+                Some(&tok),
+                Some(client),
+                Some(json!({ "current_password": current, "new_password": "evenbetter456" })),
+            )
+            .await
+        };
+
+        for _ in 0..4 {
+            let res = change("203.0.113.7", "wrongpassword").await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(json_body(res).await["error"], "invalid_current_password");
+        }
+        let me = send(&app, "GET", "/api/v1/auth/me", Some(&tok), None, None).await;
+        assert_eq!(me.status(), StatusCode::OK);
+
+        for current in ["wrongpassword", "supersecret123"] {
+            let res = change("203.0.113.7", current).await;
+            assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert!(json_body(res).await["retry_after_secs"].as_i64().unwrap() > 200);
+        }
+        assert_eq!(change("192.168.1.10", "supersecret123").await.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn api_keys_carry_a_scope() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let create =
+            async |body| send(&app, "POST", "/api/v1/auth/api-keys", Some(&tok), None, Some(body)).await;
+
+        let default = json_body(create(json!({ "label": "script" })).await).await;
+        assert_eq!(default["scope"], "full");
+        let discord = json_body(create(json!({ "label": "Discord", "scope": "now_playing" })).await).await;
+        assert_eq!(discord["scope"], "now_playing");
+        for scope in ["upload", "admin", ""] {
+            let res = create(json!({ "label": "x", "scope": scope })).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{scope}");
+        }
+
+        let list = json_body(send(&app, "GET", "/api/v1/auth/api-keys", Some(&tok), None, None).await).await;
+        let mut scopes: Vec<_> = list["api_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| (k["label"].as_str().unwrap(), k["scope"].as_str().unwrap()))
+            .collect();
+        scopes.sort_unstable();
+        assert_eq!(scopes, [("Discord", "now_playing"), ("script", "full")]);
+
+        let key = discord["token"].as_str().unwrap();
+        let playing = send(&app, "GET", "/api/v1/now-playing", Some(key), None, None).await;
+        assert_eq!(playing.status(), StatusCode::OK);
+        let tracks = send(&app, "GET", "/api/v1/tracks", Some(key), None, None).await;
+        assert_eq!(tracks.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn taken_username_does_not_use_up_the_invite() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let invite = send(&app, "POST", "/api/v1/admin/invites", Some(&owner), None, Some(json!({}))).await;
+        let code = json_body(invite).await["code"].as_str().unwrap().to_string();
+        let register = async |username: &str| {
+            let body = json!({ "invite_code": code, "username": username, "password": "memberpassword1" });
+            send(&app, "POST", "/api/v1/auth/register", None, None, Some(body)).await
+        };
+        let taken = register("Adam").await;
+        assert_eq!(taken.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(taken).await["error"], "username_taken");
+        assert_eq!(register("alice").await.status(), StatusCode::CREATED);
+        assert_eq!(register("bob").await.status(), StatusCode::BAD_REQUEST);
     }
 }
