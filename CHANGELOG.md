@@ -28,6 +28,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 
 - Fixed an endless request loop on the login screen and after an expired session.
 - Fixed shuffle: every song plays once before one repeats, and "Play Next" works.
+- Write access can be granted on shared libraries.
 
 ### Android
 

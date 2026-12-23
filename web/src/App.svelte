@@ -85,7 +85,7 @@
   let searchInputEl: HTMLInputElement | null = $state(null);
   let scrubTime = $state<number | null>(null);
 
-  // Add-to-playlist quick modal, tag editor, & private library member modal
+  // Add-to-playlist quick modal, tag editor, & library member modal
   let playlistPickerTracks = $state.raw<Track[] | null>(null);
   let editingTrack = $state.raw<Track | null>(null);
   let sharingLibrary = $state<LibraryRecord | null>(null);
@@ -138,7 +138,8 @@
   async function openLibrarySharing(lib: LibraryRecord) {
     sharingLibrary = lib;
     shareUsername = '';
-    sharePerm = 'read';
+    // Everyone can read a shared library, so only write access can be granted there.
+    sharePerm = lib.is_shared ? 'write' : 'read';
     shareError = null;
     libraryMembers = [];
     try {
@@ -955,7 +956,7 @@
                 </div>
                 {#if lib.can_write || lib.can_manage}
                   <div class="lib-actions">
-                    {#if lib.can_manage && !lib.is_shared}
+                    {#if lib.can_manage}
                       <button class="ghost-btn" onclick={() => openLibrarySharing(lib)}>Members</button>
                     {/if}
                     {#if lib.can_write}
@@ -998,7 +999,7 @@
             <input type="text" placeholder="Username" bind:value={shareUsername} required />
             <div class="lib-actions">
               <select bind:value={sharePerm} aria-label="Permission">
-                <option value="read">Read only</option>
+                {#if !sharingLibrary.is_shared}<option value="read">Read only</option>{/if}
                 <option value="write">Read & Write</option>
               </select>
               <button type="submit" class="primary-btn">Grant</button>
