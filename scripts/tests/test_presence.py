@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -152,6 +153,147 @@ class Bridge(unittest.TestCase):
         self.bridge.retry_at = 0
         self.bridge.step()
         self.assertEqual([a["details"] for a in self.discord.activities], ["Song", "Song"])
+
+
+    def test_the_picture_is_the_servers_link_then_a_found_cover_then_the_asset(self):
+        found = {}
+        self.bridge.covers = mock.Mock(get=lambda np: found.get(np["title"]))
+        self.server.reply = track()
+        self.bridge.step()
+        found["Song"] = "https://covers.example.com/found.jpg"
+        self.bridge.step()
+        self.bridge.step()
+        self.server.reply = track(public_cover_url="https://covers.example.com/own.jpg")
+        self.bridge.step()
+        images = [a["assets"]["large_image"] for a in self.discord.activities]
+        self.assertEqual(images, ["music", "https://covers.example.com/found.jpg", "https://covers.example.com/own.jpg"])
+
+
+def credit(name, sort_name=None):
+    return [{"name": name, "artist": {"name": name, "sort-name": sort_name or name}}]
+
+
+class FakeArchive(http.server.BaseHTTPRequestHandler):
+    """MusicBrainz, the Cover Art Archive and the image host in one."""
+
+    def answer(self, code, body=b"", **headers):
+        self.send_response(code)
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        self.server.seen.append(url.path)
+        if self.server.failures:
+            return self.answer(self.server.failures.pop())
+        self.server.queries.append(urllib.parse.parse_qs(url.query)["query"][0])
+        self.answer(200, json.dumps(self.server.answers.get(url.path, {})).encode())
+
+    def do_HEAD(self):
+        self.server.seen.append(self.path)
+        if self.path.startswith("/images/"):
+            return self.answer(200, Content_Type="image/jpeg")
+        group = self.path.split("/")[2]
+        if group in self.server.covers:
+            return self.answer(307, Location=f"/images/{group}.jpg")
+        self.answer(404)
+
+    def log_message(self, *args):
+        pass
+
+
+class CoverSearch(unittest.TestCase):
+    def setUp(self):
+        self.archive = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeArchive)
+        self.archive.seen, self.archive.queries, self.archive.failures = [], [], []
+        self.archive.answers, self.archive.covers = {}, set()
+        threading.Thread(target=self.archive.serve_forever, daemon=True).start()
+        self.addCleanup(self.archive.server_close)
+        self.addCleanup(self.archive.shutdown)
+        base = f"http://127.0.0.1:{self.archive.server_port}"
+        self.search = presence.CoverSearch()
+        self.search.MUSICBRAINZ, self.search.COVERS = f"{base}/mb/", f"{base}/caa/"
+        self.search.PAUSE_SECS, self.search.RETRY_SECS = 0, (0, 0)
+        # The fake host has no TLS, and redirects there without a host name.
+        self.search._image_link = lambda url: base + self.link(url)
+        self.link = lambda url: presence.CoverSearch._image_link(self.search, url)
+
+    def test_finds_the_album_under_other_spellings(self):
+        self.archive.covers = {"right"}
+        self.archive.answers["/mb/release-group"] = {"release-groups": [
+            {"id": "other-artist", "title": "Discovery", "artist-credit": credit("Somebody")},
+            {"id": "remix", "title": "Discovery Remixed", "artist-credit": credit("Yonezu Kenshi")},
+            {"id": "right", "title": "DISCOVERY", "artist-credit": credit("米津玄師", "Yonezu, Kenshi")},
+        ]}
+        link = self.search.album_cover("Kenshi Yonezu", "Discovery (Deluxe Edition)")
+        self.assertTrue(link.endswith("/images/right.jpg"))
+        self.assertEqual(self.archive.queries, ['releasegroup:"Discovery" AND (artist:"Kenshi Yonezu")'])
+
+    def test_prefers_the_first_official_release_of_the_same_recording(self):
+        def release(group, date, status="Official", *kinds):
+            return {"title": group, "date": date, "status": status,
+                    "release-group": {"id": group, "title": group, "secondary-types": list(kinds)}}
+
+        self.archive.covers = {"live", "hits", "bootleg", "later", "album"}
+        self.archive.answers["/mb/recording"] = {"recordings": [
+            {"title": "Song", "length": 300_000, "artist-credit": credit("Artist"), "releases": [release("live", "1990")]},
+            {"title": "Song Two", "length": 200_000, "artist-credit": credit("Artist"), "releases": [release("x", "1990")]},
+            {"title": "Song", "length": 201_000, "artist-credit": credit("Artist"), "releases": [
+                release("hits", "1991", "Official", "Compilation"), release("bootleg", "1992", "Bootleg"),
+                release("later", "1999"), release("no-cover", "1993"), release("album", "1994"),
+            ]},
+        ]}
+        self.assertTrue(self.search.song_cover("Artist", "Song", None, 200_000).endswith("/images/album.jpg"))
+        self.assertTrue(self.search.song_cover("Artist", "Song", "Later", 200_000).endswith("/images/later.jpg"))
+
+    def test_tries_again_and_tells_an_error_from_no_cover(self):
+        self.archive.failures = [503, 503]
+        self.assertIsNone(self.search.album_cover('A "B" & C', "Album"))
+        self.assertEqual(self.archive.queries, ['releasegroup:"Album" AND (artist:"A \\"B\\" & C" OR artist:"A \\"B\\"")'])
+        self.archive.failures = [503] * 3
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.search.album_cover("Artist", "Album")
+        caught.exception.close()
+
+
+class Covers(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        self.path = os.path.join(folder, "onritsu", "covers.json")
+        self.search = mock.Mock()
+        self.search.album_cover.return_value = None
+        self.search.song_cover.return_value = "https://covers.example.com/song.jpg"
+
+    def get(self, covers, np=TRACK):
+        first = covers.get(np)
+        if covers.worker:
+            covers.worker.join()
+        return first, covers.get(np)
+
+    def test_remembers_hits_and_misses(self):
+        link = "https://covers.example.com/song.jpg"
+        self.assertEqual(self.get(presence.Covers(self.path, self.search)), (None, link))
+        self.assertEqual(self.get(presence.Covers(self.path, self.search)), (link, link))
+        self.search.album_cover.assert_called_once_with("Artist", "Album")
+        self.search.song_cover.assert_called_once_with("Artist", "Song", "Album", 200_000)
+
+    def test_an_error_is_not_a_miss(self):
+        self.search.album_cover.side_effect = urllib.error.URLError("down")
+        covers = presence.Covers(self.path, self.search)
+        self.assertEqual(self.get(covers), (None, None))
+        self.assertEqual(self.search.album_cover.call_count, 1)
+        self.search.album_cover.side_effect = None
+        covers.retry_at = 0
+        self.assertEqual(self.get(covers), (None, "https://covers.example.com/song.jpg"))
+
+    def test_untagged_songs_are_not_looked_up(self):
+        covers = presence.Covers(self.path, self.search)
+        self.assertEqual(self.get(covers, {**TRACK, "artist": "Unknown Artist"}), (None, None))
+        self.assertEqual(self.search.mock_calls, [])
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
