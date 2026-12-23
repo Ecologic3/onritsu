@@ -9,7 +9,6 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
-import app.onritsu.android.BuildConfig
 import app.onritsu.android.data.db.TrackEntity
 import org.json.JSONObject
 
@@ -22,6 +21,8 @@ import org.json.JSONObject
  */
 @SuppressLint("StaticFieldLeak") // boundContext is only ever the application context.
 object DiscordPresence {
+    /** The application "Onritsu" at Discord. Public, and the same for everyone. */
+    internal const val APP_ID = 1585316865616519266L
     private const val DISCORD_PKG = "com.discord"
     private const val SVC = "com.discord.socialsdk.rpc.IDiscordRpcService"
     private const val CONN = "com.discord.socialsdk.rpc.IDiscordRpcConnection"
@@ -38,11 +39,9 @@ object DiscordPresence {
     private var boundContext: Context? = null
     private var service: IBinder? = null
     private var conn: IBinder? = null
-    private var connAppId = 0L
     private var nonce = 0
 
     internal data class Wish(
-        val appId: Long,
         val title: String,
         val artist: String,
         val album: String?,
@@ -92,24 +91,17 @@ object DiscordPresence {
         }
     }
 
-    /** Whether [show] would reach Discord. */
-    fun isAvailable(context: Context, appIdRaw: String): Boolean =
-        resolveAppId(appIdRaw, BuildConfig.DISCORD_APP_ID) != null && isInstalled(context)
-
     /** [coverUrl] must be public, because Discord's servers load it. */
     fun show(
         context: Context,
-        appIdRaw: String,
         track: TrackEntity,
         coverUrl: String?,
         positionMs: Long,
         speed: Float,
     ) {
-        val appId = resolveAppId(appIdRaw, BuildConfig.DISCORD_APP_ID) ?: return
         submit(
             context,
             Wish(
-                appId = appId,
                 title = track.title,
                 artist = track.artist,
                 album = track.album,
@@ -127,13 +119,9 @@ object DiscordPresence {
         submit(context, clearSentinel)
     }
 
-    /** The ID from Settings wins over the one built into the app. Null turns presence off. */
-    internal fun resolveAppId(override: String, builtIn: String): Long? =
-        (override.trim().ifEmpty { builtIn.trim() }).toLongOrNull()
-
     private fun serviceIntent() = Intent(SVC).setPackage(DISCORD_PKG)
 
-    private fun isInstalled(context: Context) = context.packageManager.resolveService(serviceIntent(), 0) != null
+    fun isInstalled(context: Context) = context.packageManager.resolveService(serviceIntent(), 0) != null
 
     private fun submit(context: Context, wish: Any) {
         val appCtx = context.applicationContext
@@ -175,14 +163,14 @@ object DiscordPresence {
             return
         }
         val w = wish as Wish
-        val c = ensureConnection(appCtx, w.appId) ?: return
+        val c = ensureConnection(appCtx) ?: return
         sendFrame(c, buildFrame(buildActivity(w)))
     }
 
-    private fun ensureConnection(appCtx: Context, appId: Long): IBinder? {
+    private fun ensureConnection(appCtx: Context): IBinder? {
         val svc: IBinder? = synchronized(lock) {
             val existing = conn
-            if (existing != null && existing.isBinderAlive && connAppId == appId) return existing
+            if (existing != null && existing.isBinderAlive) return existing
             conn = null
             if (!bound) {
                 if (!isInstalled(appCtx)) return null
@@ -202,16 +190,13 @@ object DiscordPresence {
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(SVC)
-            data.writeLong(appId)
+            data.writeLong(APP_ID)
             data.writeString("1")
             data.writeStrongBinder(callback)
             svc.transact(1, data, reply, 0)
             reply.readException()
             val c = reply.readStrongBinder()
-            synchronized(lock) {
-                conn = c
-                connAppId = appId
-            }
+            synchronized(lock) { conn = c }
             c
         } finally {
             data.recycle()

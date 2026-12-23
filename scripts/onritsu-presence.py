@@ -7,19 +7,19 @@ cleared when nothing plays or the server cannot be reached. Playback on Android 
 skipped, because the Android app sets its own status.
 
 The picture is the public cover link the server has for the track, then a cover from
-MusicBrainz if that is turned on, then the image asset of your Discord application.
+MusicBrainz if that is turned on, then the image asset of the Discord application.
 
 Usage:
   ONRITSU_URL=https://music.example.com \
   ONRITSU_API_KEY=onr_key_... \
-  DISCORD_APP_ID=1234567890123456789 \
   python3 scripts/onritsu-presence.py
 
 ONRITSU_API_KEY    key with the scope "now_playing", it can read nothing else
 ONRITSU_CA_FILE    PEM file of a private certificate authority, for a home CA
 ONRITSU_POLL_SECS  seconds between two requests (default 5)
 ONRITSU_MUSICBRAINZ  1 looks up covers on musicbrainz.org and coverartarchive.org (default 0)
-DISCORD_ART_ASSET  name of the image asset in your Discord application (default "music")
+DISCORD_APP_ID     another Discord application (default: Onritsu)
+DISCORD_ART_ASSET  name of the image asset in that application (default "music")
 """
 import http.client
 import json
@@ -40,6 +40,7 @@ import urllib.request
 import uuid
 from email.utils import parsedate_to_datetime
 
+ONRITSU_APP_ID = "1585316865616519266"  # Public, and the same for everyone.
 OP_HANDSHAKE, OP_FRAME, OP_CLOSE, OP_PING, OP_PONG = range(5)
 MAX_FAILS = 3
 RECONNECT_SECS = 15
@@ -485,16 +486,16 @@ class Bridge:
 
 def main():
     env = os.environ.get
-    url, api_key, app_id = env("ONRITSU_URL", ""), env("ONRITSU_API_KEY", "").strip(), env("DISCORD_APP_ID", "").strip()
-    if not url or not api_key or not app_id:
-        sys.exit("Set ONRITSU_URL, ONRITSU_API_KEY, and DISCORD_APP_ID in the environment.")
+    url, api_key = env("ONRITSU_URL", ""), env("ONRITSU_API_KEY", "").strip()
+    if not url or not api_key:
+        sys.exit("Set ONRITSU_URL and ONRITSU_API_KEY in the environment.")
     try:
         server = Server(url, api_key, env("ONRITSU_CA_FILE"))
     except OSError as err:
         sys.exit(f"ONRITSU_CA_FILE: {err}")
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    ipc = DiscordIpc(app_id)
+    ipc = DiscordIpc(env("DISCORD_APP_ID", "").strip() or ONRITSU_APP_ID)
     covers = None
     if env("ONRITSU_MUSICBRAINZ") == "1":
         cache = env("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")

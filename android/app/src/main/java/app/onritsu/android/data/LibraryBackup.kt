@@ -76,7 +76,6 @@ data class BackupSettings(
     @SerialName("eq_bands_mb") val eqBandsMb: List<Int>? = null,
     @SerialName("allow_lrclib") val allowLrclib: Boolean? = null,
     @SerialName("discord_enabled") val discordEnabled: Boolean? = null,
-    @SerialName("discord_app_id") val discordAppId: String? = null,
     @SerialName("discord_covers") val discordCovers: Boolean? = null,
     @SerialName("theme_mode") val themeMode: String? = null,
 )
@@ -274,7 +273,6 @@ class LibraryBackup(
         eqBandsMb = prefs.eqBandLevelsMb,
         allowLrclib = prefs.allowLrclib,
         discordEnabled = prefs.discordRpcEnabled,
-        discordAppId = prefs.discordAppId,
         discordCovers = prefs.discordCovers,
         themeMode = prefs.themeMode,
     )
@@ -292,7 +290,6 @@ class LibraryBackup(
         settings.eqBandsMb?.let { prefs.eqBandLevelsMb = it }
         settings.allowLrclib?.let { prefs.allowLrclib = it }
         settings.discordEnabled?.let { prefs.discordRpcEnabled = it }
-        settings.discordAppId?.let { prefs.discordAppId = it }
         settings.discordCovers?.let { prefs.discordCovers = it }
         settings.themeMode?.let { prefs.themeMode = it }
     }

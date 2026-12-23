@@ -23,11 +23,6 @@ android {
         targetSdk = 36
         versionCode = buildSetting("ONRITSU_VERSION_CODE")?.toInt() ?: 1
         versionName = buildSetting("ONRITSU_VERSION_NAME") ?: "0.1.0"
-        buildConfigField(
-            "String",
-            "DISCORD_APP_ID",
-            "\"${buildSetting("ONRITSU_DISCORD_APP_ID").orEmpty()}\"",
-        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

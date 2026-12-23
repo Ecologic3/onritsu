@@ -458,7 +458,6 @@ private fun DiscordCard(model: MainViewModel) {
     val prefs = model.repository.prefs
     var enabled by remember(model.importedSettings) { mutableStateOf(prefs.discordRpcEnabled) }
     var covers by remember(model.importedSettings) { mutableStateOf(prefs.discordCovers) }
-    var appId by remember(model.importedSettings) { mutableStateOf(prefs.discordAppId) }
     SectionCard(null) {
         SwitchRow(
             label = "Discord Rich Presence",
@@ -479,18 +478,6 @@ private fun DiscordCard(model: MainViewModel) {
                 prefs.discordCovers = it
                 model.playback.onDiscordRpcSettingsChanged()
             },
-        )
-        OutlinedTextField(
-            value = appId,
-            onValueChange = {
-                appId = it.filter(Char::isDigit)
-                prefs.discordAppId = appId
-                model.playback.onDiscordRpcSettingsChanged()
-            },
-            label = { Text("Discord Application ID") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

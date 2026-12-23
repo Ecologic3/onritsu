@@ -123,10 +123,6 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("discord_covers", false)
         set(value) = sp.edit().putBoolean("discord_covers", value).apply()
 
-    var discordAppId: String
-        get() = sp.getString("discord_app_id", "") ?: ""
-        set(value) = sp.edit().putString("discord_app_id", value.trim()).apply()
-
     var localFolderUris: Set<String>
         get() = sp.getStringSet("local_folder_uris", emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet("local_folder_uris", value).apply()

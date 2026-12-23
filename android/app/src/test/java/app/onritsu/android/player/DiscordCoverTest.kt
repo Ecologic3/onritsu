@@ -8,6 +8,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import app.onritsu.android.data.db.CoverCacheEntity
+import app.onritsu.android.rpc.DiscordPresence
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -31,7 +32,7 @@ class DiscordCoverTest : PlayerHarness() {
     private inner class Discord : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             data.enforceInterface(SERVICE)
-            assertEquals(42L, data.readLong())
+            assertEquals(DiscordPresence.APP_ID, data.readLong())
             reply!!.writeNoException()
             reply.writeStrongBinder(Connection() as IBinder)
             return true
@@ -53,10 +54,7 @@ class DiscordCoverTest : PlayerHarness() {
     @Test
     fun discordGetsTheServersLinkOrTheFoundCoverOrTheAsset() {
         installDiscord()
-        app.repository.prefs.run {
-            discordRpcEnabled = true
-            discordAppId = "42"
-        }
+        app.repository.prefs.discordRpcEnabled = true
         val (own, found) = songs("own", "found")
         val foundLink = "https://covers.example.com/found.jpg"
         runBlocking { app.repository.dao.cacheCover(CoverCacheEntity("song\n${found.artist}\n${found.title}\n", foundLink, 0L)) }

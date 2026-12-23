@@ -656,7 +656,7 @@ class PlaybackManager(
             return
         }
         val cover = track.publicCoverUrl ?: foundCover.takeIf { prefs.discordCovers && coverTrackId == track.id }
-        DiscordPresence.show(context, prefs.discordAppId, track, cover, playerPositionMs(), cur.speed)
+        DiscordPresence.show(context, track, cover, playerPositionMs(), cur.speed)
         if (cover == null && prefs.discordCovers) findCover(track)
     }
 
@@ -665,7 +665,7 @@ class PlaybackManager(
         coverJob?.cancel()
         coverTrackId = track.id
         foundCover = null
-        if (!DiscordPresence.isAvailable(context, repository.prefs.discordAppId)) return
+        if (!DiscordPresence.isInstalled(context)) return
         coverJob = scope.launch {
             foundCover = repository.findPublicCover(track) ?: return@launch
             showOnDiscord()

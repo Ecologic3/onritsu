@@ -31,7 +31,7 @@ Both apps use the same library, playlists, favorites and stats. They are not ide
 | Users, invites, library members, API keys | Yes | No |
 | Add and remove server libraries, delete tracks on the server | Yes | No |
 | Home screen widget | No | 3x1 |
-| Discord status | With `scripts/onritsu-presence.py` on the desktop | Through the Discord app. Needs a Discord application ID, from the build (`ONRITSU_DISCORD_APP_ID`) or in Settings |
+| Discord status | With `scripts/onritsu-presence.py` on the desktop | Through the Discord app on the phone |
 | Covers in the Discord status | Links from an importer, or MusicBrainz with `ONRITSU_MUSICBRAINZ=1` | Links from an importer, or MusicBrainz when turned on |
 
 ## Repository Layout
@@ -69,16 +69,15 @@ cargo run --release -p onritsu-server -- migrate-legacy /path/to/music.db <usern
 
 ### Discord status on the desktop
 
-Create an API key with the scope `now_playing` in Settings and an application on the Discord developer portal:
+Create an API key with the scope `now_playing` in Settings:
 
 ```bash
 ONRITSU_URL=https://music.example.com \
 ONRITSU_API_KEY=onr_key_... \
-DISCORD_APP_ID=1234567890123456789 \
 python3 scripts/onritsu-presence.py
 ```
 
-Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority, and `ONRITSU_MUSICBRAINZ=1` to look up covers on MusicBrainz. Without a cover, Discord shows the art asset `music` of your application.
+Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority, and `ONRITSU_MUSICBRAINZ=1` to look up covers on MusicBrainz. Without a cover, Discord shows the Onritsu logo.
 
 ## Support
 
