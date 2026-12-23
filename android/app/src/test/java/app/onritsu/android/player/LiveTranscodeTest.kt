@@ -135,8 +135,10 @@ class LiveTranscodeTest : PlayerHarness() {
         assertFalse(player!!.isCurrentMediaItemSeekable)
         assertEquals(12_000L, playback.position.value.positionMs)
         encoded.countDown()
-        waitFor("the saved position") { player!!.isPlaying && player!!.currentPosition >= 12_000L }
-        assertTrue(player!!.isCurrentMediaItemSeekable)
+        // The position alone would not do, the unseekable stream gets there by playing.
+        waitFor("the saved position") {
+            player!!.isPlaying && player!!.isCurrentMediaItemSeekable && player!!.currentPosition >= 12_000L
+        }
         assertEquals("a", playback.state.value.currentTrack?.id)
     }
 

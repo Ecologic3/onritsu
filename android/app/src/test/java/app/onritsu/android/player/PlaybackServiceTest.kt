@@ -99,7 +99,7 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun aHeadsetOrTheSystemControlsResumeTheSavedQueue() {
-        playback.playList(songs("a", "b", "c"), startIndex = 1)
+        playback.playList(songs("a", "b", "c", seconds = 300), startIndex = 1)
         waitFor("playback") { player?.isPlaying == true }
         playback.seekTo(9_000L)
         waitFor("saved queue") { PlaybackStore(app).hasQueue }
@@ -245,11 +245,12 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun repeatOnePlaysCountAsCompleted() {
-        // The simulated speaker swallows audio faster than real time.
+        // The simulated speaker swallows audio faster than real time. On a slow machine the song
+        // would end before the clock has counted it as heard.
         playback.playList(songs("a", seconds = 300))
         playback.cycleRepeat()
         playback.cycleRepeat()
-        waitFor("a counted play") { plays().isNotEmpty() }
+        waitFor("a counted play", clockLead = 10L) { plays().isNotEmpty() }
         val play = plays().first()
         assertTrue(play.completed)
         assertFalse(play.skipped)

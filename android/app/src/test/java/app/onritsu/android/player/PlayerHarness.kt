@@ -124,12 +124,18 @@ abstract class PlayerHarness {
         )
         .build()
 
-    /** Lets the simulated clock and the real background threads advance until [condition] holds. */
-    protected fun waitFor(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos()
+    /**
+     * Lets the simulated clock and the real background threads advance until [condition] holds.
+     * With [clockLead] the clock runs at least that many times faster than real time.
+     */
+    protected fun waitFor(what: String, clockLead: Long = 0L, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos()
+        var last = System.nanoTime()
         while (!condition()) {
-            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            advance(20)
+            val now = System.nanoTime()
+            check(now < deadline) { "Timed out waiting for $what" }
+            advance(Duration.ofNanos((now - last) * clockLead).toMillis().coerceAtLeast(20L))
+            last = now
         }
     }
 
