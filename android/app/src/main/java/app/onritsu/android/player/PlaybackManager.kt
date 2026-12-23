@@ -1063,6 +1063,17 @@ class PlaybackManager(
         saveBands()
     }
 
+    /** Applies the sound settings an imported backup has written to the preferences. */
+    fun onSettingsImported() {
+        val prefs = repository.prefs
+        effects.restoreLevels(prefs.eqBandLevelsMb)
+        _state.update { it.copy(eqBands = effects.bands) }
+        setEvenVolume(prefs.evenVolume)
+        setSpeed(prefs.playbackSpeed)
+        setEqEnabled(prefs.eqEnabled)
+        publishPresence()
+    }
+
     private fun saveBands() {
         val bands = effects.bands
         // No bands means no equalizer was seen yet, not that every level is gone.

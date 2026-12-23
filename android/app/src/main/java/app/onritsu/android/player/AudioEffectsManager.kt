@@ -57,6 +57,13 @@ class AudioEffectsManager(private var savedLevelsMb: List<Int>, private var eqEn
 
     fun applyPreset(name: String) = updateBands(EqModel.preset(bands, name))
 
+    /** Takes over levels that were saved for this or another device. */
+    fun restoreLevels(levelsMb: List<Int>) {
+        savedLevelsMb = levelsMb
+        bands = EqModel.withLevels(bands, levelsMb)
+        pushBands()
+    }
+
     private fun updateBands(next: List<EqBandInfo>) {
         if (next.isEmpty()) return
         bands = next

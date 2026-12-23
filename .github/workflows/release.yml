@@ -119,6 +119,7 @@ jobs:
     env:
       ONRITSU_VERSION_NAME: ${{ needs.preflight.outputs.version }}
       ONRITSU_VERSION_CODE: ${{ needs.preflight.outputs.version_code }}
+      ONRITSU_DISCORD_APP_ID: ${{ vars.ONRITSU_DISCORD_APP_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

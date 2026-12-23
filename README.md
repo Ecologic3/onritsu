@@ -31,7 +31,7 @@ Both apps use the same library, playlists, favorites and stats. They are not ide
 | Users, invites, library members, API keys | Yes | No |
 | Add and remove server libraries, delete tracks on the server | Yes | No |
 | Home screen widget | No | 3x1 |
-| Discord status | With `scripts/onritsu-presence.py` on the desktop | Through the Discord app, needs your own Discord application ID |
+| Discord status | With `scripts/onritsu-presence.py` on the desktop | Through the Discord app. Needs a Discord application ID, from the build (`ONRITSU_DISCORD_APP_ID`) or in Settings |
 
 ## Repository Layout
 

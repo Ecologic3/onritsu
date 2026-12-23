@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -75,6 +76,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var reconnectError by mutableStateOf<String?>(null)
         private set
+    /** Changes when an imported backup replaced the settings, so screens read them again. */
+    var importedSettings by mutableIntStateOf(0)
+        private set
+
     var localFolders by mutableStateOf(repository.prefs.localFolderUris.sorted())
         private set
     var scanning by mutableStateOf(false)
@@ -227,7 +232,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importData(source: Uri) = launch {
         repository.importLibraryData(source)
-            .onSuccess { show("Imported ${entryCount(it)}") }
+            .onSuccess {
+                importedSettings++
+                playback.onSettingsImported()
+                show("Imported ${entryCount(it)}")
+            }
             .onFailure { show("Import failed: ${errorText(it)}") }
     }
 

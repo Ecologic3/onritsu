@@ -101,7 +101,7 @@ abstract class PlayerHarness {
 
     protected fun songs(vararg ids: String, seconds: Int = 30): List<TrackEntity> {
         val songs = ids.map { track(it, Uri.fromFile(wav(it, seconds)).toString(), seconds * 1_000L) }
-        runBlocking { app.repository.dao.upsertTracks(songs) }
+        runBlocking { app.repository.dao.insertTracks(songs) }
         return songs
     }
 

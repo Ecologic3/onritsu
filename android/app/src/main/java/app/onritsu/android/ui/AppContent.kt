@@ -103,7 +103,7 @@ fun AppContent(model: MainViewModel) {
     val currentTrack by model.currentTrack.collectAsStateWithLifecycle()
     var nav by rememberSaveable(stateSaver = NavStateSaver) { mutableStateOf(NavState()) }
     var accentColor by remember { mutableStateOf(OnritsuDefaultAccent) }
-    var darkTheme by remember { mutableStateOf(model.repository.prefs.themeMode != "light") }
+    var darkTheme by remember(model.importedSettings) { mutableStateOf(model.repository.prefs.themeMode != "light") }
     val snackbar = remember { SnackbarHostState() }
     val surfaces = rememberSaveableStateHolder()
 

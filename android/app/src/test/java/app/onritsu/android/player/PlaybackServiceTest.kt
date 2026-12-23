@@ -53,6 +53,25 @@ class PlaybackServiceTest : PlayerHarness() {
     }
 
     @Test
+    fun importedSoundSettingsApplyAtOnce() {
+        playback.playList(songs("a"))
+        waitFor("playback") { player?.isPlaying == true }
+        app.repository.prefs.run {
+            playbackSpeed = 1.5f
+            evenVolume = false
+            eqEnabled = true
+            eqBandLevelsMb = listOf(300, 0, 0, 0, 0)
+        }
+        playback.onSettingsImported()
+        val state = playback.state.value
+        assertEquals(1.5f, state.speed)
+        assertFalse(state.evenVolume)
+        assertTrue(state.eqEnabled)
+        waitFor("speed") { player?.playbackParameters?.speed == 1.5f }
+        assertEquals(listOf(300, 0, 0, 0, 0), app.repository.prefs.eqBandLevelsMb)
+    }
+
+    @Test
     fun theQueueSurvivesProcessDeath() {
         playback.playShuffled(songs("a", "b", "c", "d"))
         waitFor("playback") { player?.isPlaying == true }

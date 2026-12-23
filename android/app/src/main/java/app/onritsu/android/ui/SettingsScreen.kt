@@ -58,7 +58,7 @@ fun SettingsScreen(
     onOpenImport: () -> Unit,
 ) {
     val prefs = model.repository.prefs
-    var quality by remember { mutableStateOf(prefs.streamQuality) }
+    var quality by remember(model.importedSettings) { mutableStateOf(prefs.streamQuality) }
 
     Column(
         modifier = Modifier
@@ -369,8 +369,8 @@ fun ReconnectDialog(model: MainViewModel) {
 @Composable
 private fun SignInForm(model: MainViewModel) {
     val prefs = model.repository.prefs
-    var serverUrl by rememberSaveable { mutableStateOf(prefs.serverUrl) }
-    var username by rememberSaveable { mutableStateOf(prefs.username.orEmpty()) }
+    var serverUrl by rememberSaveable(model.importedSettings) { mutableStateOf(prefs.serverUrl) }
+    var username by rememberSaveable(model.importedSettings) { mutableStateOf(prefs.username.orEmpty()) }
     var inviteCode by rememberSaveable { mutableStateOf("") }
     var registerMode by rememberSaveable { mutableStateOf(false) }
     // Not saveable: a password must not end up in the saved instance state.
@@ -456,8 +456,8 @@ private fun BackupCard(model: MainViewModel) {
 @Composable
 private fun DiscordCard(model: MainViewModel) {
     val prefs = model.repository.prefs
-    var enabled by remember { mutableStateOf(prefs.discordRpcEnabled) }
-    var appId by remember { mutableStateOf(prefs.discordAppId) }
+    var enabled by remember(model.importedSettings) { mutableStateOf(prefs.discordRpcEnabled) }
+    var appId by remember(model.importedSettings) { mutableStateOf(prefs.discordAppId) }
     SectionCard(null) {
         SwitchRow(
             label = "Discord Rich Presence",

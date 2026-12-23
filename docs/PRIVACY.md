@@ -1,6 +1,6 @@
 # Onritsu Privacy Policy
 
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 Onritsu is an open-source, local-first music player for Android with an optional self-hosted music server and web app. The same policy is published at `site/privacy.html`.
 
@@ -31,8 +31,10 @@ Lookup through [LRCLIB](https://lrclib.net) is **off by default**. When it is on
 ## Android Permissions
 
 - `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE`: find and play audio files on your device.
-- `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and `POST_NOTIFICATIONS`: background playback and lock-screen controls.
-- `INTERNET`: your self-hosted server and online lyrics.
+- `WRITE_EXTERNAL_STORAGE` (Android 9 and older): save the tags you edit into your audio files.
+- `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and `WAKE_LOCK`: background playback and lock-screen controls.
+- `INTERNET` and `ACCESS_NETWORK_STATE`: your self-hosted server and online lyrics.
+- `RECEIVE_BOOT_COMPLETED`: the home screen widget after a restart.
 
 ## Website
 

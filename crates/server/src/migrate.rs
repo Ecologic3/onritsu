@@ -365,7 +365,7 @@ mod tests {
         let lib = create_library(&target_db, "Music", &music_dir, Some("u1"), true).unwrap();
         scan_library(&target_db, &dir.path().join("cache"), &lib.id).unwrap();
 
-        // Create mock legacy music.db matching schema
+        // Create mock legacy music.db with the old schema
         let legacy_path = dir.path().join("legacy.db");
         let legacy = Connection::open(&legacy_path).unwrap();
         legacy

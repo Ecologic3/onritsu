@@ -178,7 +178,7 @@ class LiveTranscodeTest : PlayerHarness() {
 
     private fun remote(vararg ids: String): List<TrackEntity> {
         val tracks = ids.map { track(it, durationMs = 30_000L).copy(source = "remote", remoteId = it) }
-        runBlocking { app.repository.dao.upsertTracks(tracks) }
+        runBlocking { app.repository.dao.insertTracks(tracks) }
         return tracks
     }
 
