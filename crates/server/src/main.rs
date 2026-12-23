@@ -6,9 +6,16 @@ use onritsu_server::library::ensure_default_library;
 use onritsu_server::migrate::migrate_legacy_db;
 use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
+
+/// How long open connections (audio streams can last for minutes) may finish after a stop signal.
+/// Docker kills the process 10 s after SIGTERM.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -39,8 +46,10 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if let Some(ref music_dir) = config.default_music_dir {
-        let _ = ensure_default_library(&db, music_dir);
+    if let Some(ref music_dir) = config.default_music_dir
+        && let Err(err) = ensure_default_library(&db, music_dir)
+    {
+        tracing::warn!("Could not register ONRITSU_MUSIC_DIR '{}': {err}", music_dir.display());
     }
 
     // Watcher scans all registered libraries once on startup and watches them live.
@@ -50,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
     let bind_addr = config.bind_addr;
     let state = AppState {
         config,
-        db,
+        db: db.clone(),
         login_guard: LoginGuard::default(),
     };
 
@@ -58,11 +67,29 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(bind_addr).await?;
     tracing::info!("onritsu-server listening on http://{bind_addr}");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let (stopping_tx, stopping_rx) = oneshot::channel::<()>();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = stopping_tx.send(());
+    });
+    let grace_over = async {
+        let _ = stopping_rx.await;
+        tokio::time::sleep(SHUTDOWN_GRACE).await;
+    };
+    tokio::select! {
+        res = async { server.await } => res?,
+        () = grace_over => tracing::info!("closing connections that are still open"),
+    }
 
-    Ok(())
+    if let Err(err) = db.checkpoint() {
+        tracing::warn!("WAL checkpoint failed: {err}");
+    }
+    // Scans and transcodes on blocking threads would keep the runtime alive past the grace period.
+    std::process::exit(0);
 }
 
 async fn shutdown_signal() {
