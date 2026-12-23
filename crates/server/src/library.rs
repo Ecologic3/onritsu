@@ -258,13 +258,7 @@ pub fn ensure_default_library(db: &Database, music_dir: &Path) -> anyhow::Result
         .filter(|s| !s.is_empty())
         .unwrap_or("Music");
 
-    let lib = match create_library(db, name, &canonical, None, true) {
-        Ok(lib) => lib,
-        Err(err) => {
-            tracing::warn!("Could not register ONRITSU_MUSIC_DIR: {err}");
-            return Err(err);
-        }
-    };
+    let lib = create_library(db, name, &canonical, None, true)?;
     tracing::info!("Registered default library '{}' at {}", lib.name, lib.root_path);
     Ok(Some(lib))
 }
@@ -347,7 +341,7 @@ fn load_known_tracks(db: &Database, library_id: &str) -> rusqlite::Result<Vec<Kn
 /// Rewrites everything read from the file. Analysis results stay, see [`reset_analysis`].
 fn update_track(tx: &Transaction<'_>, id: &str, read: &ReadFile, ts: i64) -> rusqlite::Result<()> {
     let ReadFile { file, meta, cover_hash } = read;
-    tx.prepare_cached(
+    tx.execute(
         "UPDATE tracks SET
             rel_path = ?1, file_size = ?2, mtime = ?3, format = ?4, duration_ms = ?5,
             bitrate_kbps = ?6, sample_rate = ?7, channels = ?8,
@@ -355,38 +349,38 @@ fn update_track(tx: &Transaction<'_>, id: &str, read: &ReadFile, ts: i64) -> rus
             track_number = ?13, disc_number = ?14, year = ?15, genre = ?16,
             cover_hash = ?17, updated_at = ?18, missing_since = NULL
          WHERE id = ?19",
-    )?
-    .execute(params![
-        file.rel_path,
-        file.file_size as i64,
-        file.mtime,
-        meta.format.as_str(),
-        meta.duration_ms as i64,
-        meta.bitrate_kbps.map(i64::from),
-        meta.sample_rate.map(i64::from),
-        meta.channels.map(i64::from),
-        meta.title,
-        meta.artist,
-        meta.album_artist,
-        meta.album,
-        meta.track_number.map(i64::from),
-        meta.disc_number.map(i64::from),
-        meta.year.map(i64::from),
-        meta.genre,
-        cover_hash,
-        ts,
-        id,
-    ])?;
+        params![
+            file.rel_path,
+            file.file_size as i64,
+            file.mtime,
+            meta.format.as_str(),
+            meta.duration_ms as i64,
+            meta.bitrate_kbps.map(i64::from),
+            meta.sample_rate.map(i64::from),
+            meta.channels.map(i64::from),
+            meta.title,
+            meta.artist,
+            meta.album_artist,
+            meta.album,
+            meta.track_number.map(i64::from),
+            meta.disc_number.map(i64::from),
+            meta.year.map(i64::from),
+            meta.genre,
+            cover_hash,
+            ts,
+            id,
+        ],
+    )?;
     Ok(())
 }
 
 fn reset_analysis(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
-    tx.prepare_cached(
+    tx.execute(
         "UPDATE tracks SET lufs = NULL, true_peak_db = NULL, replay_gain_db = NULL,
                 waveform_blob = NULL, loudness_failed_at = NULL, waveform_failed_at = NULL
          WHERE id = ?1",
-    )?
-    .execute(params![id])?;
+        params![id],
+    )?;
     Ok(())
 }
 
@@ -397,7 +391,7 @@ fn insert_track(
     ts: i64,
 ) -> rusqlite::Result<()> {
     let ReadFile { file, meta, cover_hash } = read;
-    tx.prepare_cached(
+    tx.execute(
         "INSERT INTO tracks (
             id, library_id, rel_path, file_size, mtime, format, duration_ms,
             bitrate_kbps, sample_rate, channels, title, artist, album_artist, album,
@@ -407,29 +401,29 @@ fn insert_track(
             ?8, ?9, ?10, ?11, ?12, ?13, ?14,
             ?15, ?16, ?17, ?18, ?19, ?20, ?20
         )",
-    )?
-    .execute(params![
-        Uuid::now_v7().to_string(),
-        library_id,
-        file.rel_path,
-        file.file_size as i64,
-        file.mtime,
-        meta.format.as_str(),
-        meta.duration_ms as i64,
-        meta.bitrate_kbps.map(i64::from),
-        meta.sample_rate.map(i64::from),
-        meta.channels.map(i64::from),
-        meta.title,
-        meta.artist,
-        meta.album_artist,
-        meta.album,
-        meta.track_number.map(i64::from),
-        meta.disc_number.map(i64::from),
-        meta.year.map(i64::from),
-        meta.genre,
-        cover_hash,
-        ts,
-    ])?;
+        params![
+            Uuid::now_v7().to_string(),
+            library_id,
+            file.rel_path,
+            file.file_size as i64,
+            file.mtime,
+            meta.format.as_str(),
+            meta.duration_ms as i64,
+            meta.bitrate_kbps.map(i64::from),
+            meta.sample_rate.map(i64::from),
+            meta.channels.map(i64::from),
+            meta.title,
+            meta.artist,
+            meta.album_artist,
+            meta.album,
+            meta.track_number.map(i64::from),
+            meta.disc_number.map(i64::from),
+            meta.year.map(i64::from),
+            meta.genre,
+            cover_hash,
+            ts,
+        ],
+    )?;
     Ok(())
 }
 
@@ -465,20 +459,22 @@ impl ScanWriter<'_> {
                     }
                     TrackWrite::Move { id, read } => update_track(tx, id, read, self.ts)?,
                     TrackWrite::Restore { id } => {
-                        tx.prepare_cached("UPDATE tracks SET missing_since = NULL WHERE id = ?1")?
-                            .execute(params![id])?;
+                        tx.execute(
+                            "UPDATE tracks SET missing_since = NULL WHERE id = ?1",
+                            params![id],
+                        )?;
                     }
                     TrackWrite::Hide { id } => {
-                        tx.prepare_cached(
+                        tx.execute(
                             "UPDATE tracks SET missing_since = ?1 WHERE id = ?2 AND missing_since IS NULL",
-                        )?
-                        .execute(params![self.ts, id])?;
+                            params![self.ts, id],
+                        )?;
                     }
                     TrackWrite::Purge { id } => {
-                        tx.prepare_cached(
+                        tx.execute(
                             "DELETE FROM tracks WHERE id = ?1 AND missing_since IS NOT NULL",
-                        )?
-                        .execute(params![id])?;
+                            params![id],
+                        )?;
                     }
                 }
             }

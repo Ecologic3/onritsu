@@ -2,8 +2,8 @@ use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_write_library};
 use crate::db::{Database, escape_like};
 use crate::library::{cleanup_orphaned_cover, cover_lock, library_available, now_unix, persist_cover};
-use crate::routes::library::{internal_error, library_unavailable};
-use axum::body::{Body, to_bytes};
+use crate::routes::internal_error;
+use crate::routes::library::library_unavailable;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -15,11 +15,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::time::UNIX_EPOCH;
-
-/// Largest accepted tag edit, cover included.
-const MAX_PATCH_BYTES: usize = 12 * 1024 * 1024;
-/// Read this much before giving up, so that clients get to see the 413 instead of a reset.
-const MAX_PATCH_READ_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TrackDto {
@@ -350,19 +345,6 @@ fn bad_request(error: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response()
 }
 
-async fn read_patch_body(body: Body) -> Result<PatchTrackRequest, Response> {
-    match to_bytes(body, MAX_PATCH_READ_BYTES).await {
-        Ok(bytes) if bytes.len() <= MAX_PATCH_BYTES => {
-            serde_json::from_slice(&bytes).map_err(|_| bad_request("invalid_json"))
-        }
-        _ => Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({ "error": "payload_too_large" })),
-        )
-            .into_response()),
-    }
-}
-
 fn decode_cover(b64: &str) -> Result<(Vec<u8>, String), Response> {
     let stripped = b64.split_once(',').map(|(_, d)| d).unwrap_or(b64);
     let bytes = base64::engine::general_purpose::STANDARD
@@ -385,14 +367,10 @@ pub async fn patch_track(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-    body: Body,
+    Json(body): Json<PatchTrackRequest>,
 ) -> Response {
     let target = match find_edit_target(&state, &user, &id).await {
         Ok(t) => t,
-        Err(res) => return res,
-    };
-    let body = match read_patch_body(body).await {
-        Ok(b) => b,
         Err(res) => return res,
     };
 

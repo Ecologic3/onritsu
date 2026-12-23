@@ -5,6 +5,7 @@ use crate::library::{
     LibraryRecord, ScanError, UPLOAD_STAGING_PREFIX, create_library, delete_library,
     library_available, list_libraries_for_user, prune_unused_covers, scan_library,
 };
+use crate::routes::internal_error;
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
@@ -44,16 +45,6 @@ impl LibraryDto {
             library,
         })
     }
-}
-
-/// Logs an unexpected error and hides its text from the client.
-pub(crate) fn internal_error(context: &str, err: impl std::fmt::Display) -> Response {
-    tracing::error!("{context} failed: {err}");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "error": "internal_error" })),
-    )
-        .into_response()
 }
 
 pub(crate) fn library_unavailable() -> Response {
