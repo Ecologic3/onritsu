@@ -1,20 +1,33 @@
 use crate::db::Database;
+use crate::library::{library_available, now_unix};
 use onritsu_core::compute_even_volume_gain;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const WAVEFORM_BUCKETS: usize = 120;
+/// Shortest limit for one ffmpeg run, long recordings get more.
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(90);
+/// ffmpeg runs at the same time, background analysis and requests together.
+const MAX_PARALLEL_JOBS: usize = 2;
+const JOB_SLOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Pause before a file that could not be analyzed is tried again.
+const RETRY_FAILED_SECS: i64 = 86_400;
+/// How long the tracks of an unavailable library are left alone.
+const OFFLINE_RECHECK: Duration = Duration::from_secs(60);
 const MAX_STDERR_BYTES: usize = 256 * 1024;
 const MAX_MICRO_WINDOWS: usize = 4800;
 
 #[derive(Debug)]
 pub enum AnalysisError {
     FfmpegNotFound,
-    Timeout,
+    Timeout(Duration),
+    /// Too many other jobs are running.
+    Busy,
     Failed(String),
 }
 
@@ -22,13 +35,46 @@ impl std::fmt::Display for AnalysisError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AnalysisError::FfmpegNotFound => write!(f, "ffmpeg executable not found in PATH"),
-            AnalysisError::Timeout => write!(f, "ffmpeg timed out after {}s", FFMPEG_TIMEOUT.as_secs()),
+            AnalysisError::Timeout(limit) => write!(f, "ffmpeg timed out after {}s", limit.as_secs()),
+            AnalysisError::Busy => write!(f, "too many analysis jobs are running"),
             AnalysisError::Failed(msg) => write!(f, "{msg}"),
         }
     }
 }
 
 impl std::error::Error for AnalysisError {}
+
+static RUNNING_JOBS: Mutex<usize> = Mutex::new(0);
+static JOB_FINISHED: Condvar = Condvar::new();
+
+/// Permission to run one ffmpeg process, given back on drop.
+struct JobSlot;
+
+impl JobSlot {
+    fn acquire(timeout: Duration) -> Result<Self, AnalysisError> {
+        let running = RUNNING_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut running, _) = JOB_FINISHED
+            .wait_timeout_while(running, timeout, |n| *n >= MAX_PARALLEL_JOBS)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *running >= MAX_PARALLEL_JOBS {
+            return Err(AnalysisError::Busy);
+        }
+        *running += 1;
+        Ok(Self)
+    }
+}
+
+impl Drop for JobSlot {
+    fn drop(&mut self) {
+        *RUNNING_JOBS.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        JOB_FINISHED.notify_one();
+    }
+}
+
+/// ffmpeg decodes far faster than ten times real time, even on small machines.
+fn timeout_for(duration_ms: i64) -> Duration {
+    FFMPEG_TIMEOUT.max(Duration::from_millis(duration_ms.max(0) as u64 / 10))
+}
 
 fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<std::process::ExitStatus, AnalysisError> {
     let start = Instant::now();
@@ -39,7 +85,7 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<std::proces
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(AnalysisError::Timeout);
+                    return Err(AnalysisError::Timeout(timeout));
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
@@ -74,10 +120,18 @@ fn read_tail_limited<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
 
 /// Measures EBU R128 integrated loudness (LUFS) and true peak (dBFS) using external `ffmpeg`.
 pub fn measure_loudness_ffmpeg(path: &Path) -> Result<(f64, f64, f64), AnalysisError> {
+    measure_loudness_with_timeout(path, FFMPEG_TIMEOUT)
+}
+
+fn measure_loudness_with_timeout(
+    path: &Path,
+    timeout: Duration,
+) -> Result<(f64, f64, f64), AnalysisError> {
+    let _slot = JobSlot::acquire(JOB_SLOT_TIMEOUT)?;
     let mut child = Command::new("ffmpeg")
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(path)
-        .args(["-map", "0:a", "-af", "ebur128=peak=true", "-f", "null", "-"])
+        .args(["-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -97,7 +151,7 @@ pub fn measure_loudness_ffmpeg(path: &Path) -> Result<(f64, f64, f64), AnalysisE
             .unwrap_or_default()
     });
 
-    let wait_res = wait_with_timeout(&mut child, FFMPEG_TIMEOUT);
+    let wait_res = wait_with_timeout(&mut child, timeout);
     let stderr_bytes = stderr_handle.join().unwrap_or_default();
     let status = wait_res?;
 
@@ -110,9 +164,18 @@ pub fn measure_loudness_ffmpeg(path: &Path) -> Result<(f64, f64, f64), AnalysisE
     let stderr = String::from_utf8_lossy(&stderr_bytes);
     let (lufs, true_peak) = parse_ebur128_summary(&stderr)
         .ok_or_else(|| AnalysisError::Failed("could not parse ffmpeg ebur128 output".into()))?;
-    let gain = compute_even_volume_gain(lufs, true_peak);
+    // Silence has no level to correct.
+    let gain = if lufs <= SILENCE_LUFS {
+        0.0
+    } else {
+        compute_even_volume_gain(lufs, true_peak)
+    };
     Ok((lufs, true_peak, gain))
 }
+
+/// Absolute gate of EBU R128, reported when nothing in the file is louder.
+const SILENCE_LUFS: f64 = -70.0;
+const SILENCE_PEAK_DB: f64 = -120.0;
 
 pub fn parse_ebur128_summary(stderr: &str) -> Option<(f64, f64)> {
     // Take the Summary block at the end of ffmpeg's ebur128 stderr output.
@@ -137,6 +200,9 @@ pub fn parse_ebur128_summary(stderr: &str) -> Option<(f64, f64)> {
 
     match (integrated, true_peak) {
         (Some(i), Some(p)) if i.is_finite() && p.is_finite() => Some((i, p)),
+        (Some(i), Some(f64::NEG_INFINITY)) if i.is_nan() || i <= SILENCE_LUFS => {
+            Some((SILENCE_LUFS, SILENCE_PEAK_DB))
+        }
         (Some(i), None) if i.is_finite() => Some((i, -1.0)),
         _ => None,
     }
@@ -167,6 +233,10 @@ impl StreamingWaveformAccumulator {
             cur_count: 0,
             leftover_byte: None,
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty() && self.cur_count == 0
     }
 
     pub fn push_bytes(&mut self, mut bytes: &[u8]) {
@@ -271,10 +341,15 @@ fn normalize_waveform_rms(raw: Vec<f64>) -> Vec<u8> {
 
 /// Computes 120 stretched RMS waveform peaks (0..255) via streaming external `ffmpeg` mono PCM decode.
 pub fn compute_waveform_ffmpeg(path: &Path) -> Result<Vec<u8>, AnalysisError> {
+    compute_waveform_with_timeout(path, FFMPEG_TIMEOUT)
+}
+
+fn compute_waveform_with_timeout(path: &Path, timeout: Duration) -> Result<Vec<u8>, AnalysisError> {
+    let _slot = JobSlot::acquire(JOB_SLOT_TIMEOUT)?;
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args(["-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+        .args(["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -301,7 +376,7 @@ pub fn compute_waveform_ffmpeg(path: &Path) -> Result<Vec<u8>, AnalysisError> {
                 acc.push_bytes(&buf[..n]);
             }
         }
-        acc.finish()
+        (!acc.is_empty()).then(|| acc.finish())
     });
 
     let stderr_handle = std::thread::spawn(move || {
@@ -310,10 +385,8 @@ pub fn compute_waveform_ffmpeg(path: &Path) -> Result<Vec<u8>, AnalysisError> {
             .unwrap_or_default()
     });
 
-    let wait_res = wait_with_timeout(&mut child, FFMPEG_TIMEOUT);
-    let peaks = stdout_handle
-        .join()
-        .unwrap_or_else(|_| vec![32u8; WAVEFORM_BUCKETS]);
+    let wait_res = wait_with_timeout(&mut child, timeout);
+    let peaks = stdout_handle.join().ok().flatten();
     let _ = stderr_handle.join();
     let status = wait_res?;
 
@@ -323,7 +396,7 @@ pub fn compute_waveform_ffmpeg(path: &Path) -> Result<Vec<u8>, AnalysisError> {
         )));
     }
 
-    Ok(peaks)
+    peaks.ok_or_else(|| AnalysisError::Failed("no audio samples".into()))
 }
 
 /// Computes stretched RMS peaks (`0..255`, length [`WAVEFORM_BUCKETS`]) from mono 16-bit LE PCM.
@@ -356,124 +429,178 @@ pub fn blob_to_peaks(blob: &[u8]) -> Vec<f32> {
     blob.iter().map(|&b| (b as f32) / 255.0).collect()
 }
 
+struct AnalysisJob {
+    track_id: String,
+    library_id: String,
+    root: PathBuf,
+    path: PathBuf,
+    file_size: i64,
+    mtime: i64,
+    duration_ms: i64,
+    need_loudness: bool,
+    need_waveform: bool,
+}
+
+/// Finds the newest visible track that lacks a result and did not fail recently.
+fn next_job(db: &Database, now: i64, offline: &HashSet<String>) -> rusqlite::Result<Option<AnalysisJob>> {
+    let retry_before = now - RETRY_FAILED_SECS;
+    db.with_conn(|c| {
+        let sql = format!(
+            "SELECT t.id, t.library_id, l.root_path, t.rel_path, t.file_size, t.mtime, t.duration_ms,
+                    t.replay_gain_db IS NULL AND COALESCE(t.loudness_failed_at, 0) <= {retry_before}
+                        AS need_loudness,
+                    t.waveform_blob IS NULL AND COALESCE(t.waveform_failed_at, 0) <= {retry_before}
+                        AS need_waveform
+             FROM tracks t
+             JOIN libraries l ON l.id = t.library_id
+             WHERE t.missing_since IS NULL
+               AND t.library_id NOT IN ({})
+               AND (need_loudness OR need_waveform)
+             ORDER BY t.created_at DESC
+             LIMIT 1",
+            vec!["?"; offline.len()].join(", ")
+        );
+        c.query_row(&sql, params_from_iter(offline), |r| {
+            let root = PathBuf::from(r.get::<_, String>(2)?);
+            Ok(AnalysisJob {
+                track_id: r.get(0)?,
+                library_id: r.get(1)?,
+                path: root.join(r.get::<_, String>(3)?),
+                root,
+                file_size: r.get(4)?,
+                mtime: r.get(5)?,
+                duration_ms: r.get(6)?,
+                need_loudness: r.get(7)?,
+                need_waveform: r.get(8)?,
+            })
+        })
+        .optional()
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum JobOutcome {
+    Done,
+    /// The library folder is away. Its tracks are neither analyzed nor marked as failed.
+    LibraryOffline,
+    FfmpegMissing,
+}
+
+/// Runs what a track needs and stores the results, or when it failed.
+fn run_job(db: &Database, job: &AnalysisJob, now: i64) -> rusqlite::Result<JobOutcome> {
+    let timeout = timeout_for(job.duration_ms);
+    // A result only counts for the file it was measured from.
+    let store = |set: &str, values: &[&dyn ToSql]| {
+        let mut all: Vec<&dyn ToSql> = values.to_vec();
+        all.extend([&job.track_id as &dyn ToSql, &job.file_size, &job.mtime]);
+        db.with_conn(|c| {
+            c.execute(
+                &format!("UPDATE tracks SET {set} WHERE id = ? AND file_size = ? AND mtime = ?"),
+                all.as_slice(),
+            )
+        })
+    };
+    let failure = |err: AnalysisError, what: &str| {
+        if matches!(err, AnalysisError::FfmpegNotFound) {
+            return Some(JobOutcome::FfmpegMissing);
+        }
+        if !library_available(db, &job.library_id, &job.root) {
+            return Some(JobOutcome::LibraryOffline);
+        }
+        tracing::debug!("{what} analysis of '{}' failed: {err}", job.path.display());
+        None
+    };
+
+    if job.need_loudness {
+        match measure_loudness_with_timeout(&job.path, timeout) {
+            Ok((lufs, peak, gain)) => {
+                store(
+                    "lufs = ?, true_peak_db = ?, replay_gain_db = ?, loudness_failed_at = NULL",
+                    &[&lufs, &peak, &gain],
+                )?;
+            }
+            Err(err) => {
+                if let Some(outcome) = failure(err, "Loudness") {
+                    return Ok(outcome);
+                }
+                store("loudness_failed_at = ?", &[&now])?;
+            }
+        }
+    }
+    if job.need_waveform {
+        match compute_waveform_with_timeout(&job.path, timeout) {
+            Ok(blob) => {
+                store("waveform_blob = ?, waveform_failed_at = NULL", &[&blob])?;
+            }
+            Err(err) => {
+                if let Some(outcome) = failure(err, "Waveform") {
+                    return Ok(outcome);
+                }
+                store("waveform_failed_at = ?", &[&now])?;
+            }
+        }
+    }
+    Ok(JobOutcome::Done)
+}
+
+/// Older versions stored made-up values for tracks they could not analyze: a gain of zero without
+/// a loudness, and flat waveforms. No real measurement looks like that.
+fn forget_placeholder_results(db: &Database) -> rusqlite::Result<usize> {
+    db.with_tx(|tx| {
+        let loudness = tx.execute(
+            "UPDATE tracks SET replay_gain_db = NULL WHERE replay_gain_db = 0 AND lufs IS NULL",
+            [],
+        )?;
+        let waveforms = tx.execute(
+            "UPDATE tracks SET waveform_blob = NULL WHERE waveform_blob IN (?1, ?2)",
+            params![[32u8; WAVEFORM_BUCKETS], [64u8; WAVEFORM_BUCKETS]],
+        )?;
+        Ok(loudness + waveforms)
+    })
+}
+
 /// Spawns a background worker that gradually measures EBU R128 loudness and waveforms
 /// for newly indexed tracks without blocking HTTP requests.
 pub fn spawn_analysis_worker(db: Database) {
     std::thread::Builder::new()
         .name("onritsu-analysis".into())
         .spawn(move || {
+            match forget_placeholder_results(&db) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("Discarded {n} placeholder results, analyzing those tracks again"),
+                Err(err) => tracing::warn!("Could not clear placeholder results: {err}"),
+            }
             let mut warned_missing_ffmpeg = false;
+            let mut offline: HashSet<String> = HashSet::new();
+            let mut offline_since = Instant::now();
             loop {
-                let next: Option<(String, String, String, bool, bool)> = db
-                    .with_conn(|c| {
-                        let mut stmt = c.prepare(
-                            "SELECT t.id, l.root_path, t.rel_path,
-                                    t.replay_gain_db IS NULL,
-                                    t.waveform_blob IS NULL
-                             FROM tracks t
-                             JOIN libraries l ON l.id = t.library_id
-                             WHERE t.replay_gain_db IS NULL OR t.waveform_blob IS NULL
-                             ORDER BY t.created_at DESC
-                             LIMIT 1",
-                        )?;
-                        let mut rows = stmt.query([])?;
-                        if let Some(r) = rows.next()? {
-                            Ok(Some((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                            )))
-                        } else {
-                            Ok(None)
-                        }
-                    })
-                    .unwrap_or(None);
-
-                let Some((track_id, root, rel, need_loudness, need_wave)) = next else {
-                    std::thread::sleep(Duration::from_secs(6));
-                    continue;
-                };
-
-                let abs_path = PathBuf::from(root).join(rel);
-                if !abs_path.is_file() {
-                    // Mark fallbacks so one missing file does not block analysis of every other track.
-                    let fallback = vec![64u8; WAVEFORM_BUCKETS];
-                    let _ = db.with_conn(|c| {
-                        c.execute(
-                            "UPDATE tracks SET replay_gain_db = COALESCE(replay_gain_db, 0.0), waveform_blob = COALESCE(waveform_blob, ?1) WHERE id = ?2",
-                            params![fallback, track_id],
-                        )
-                    });
-                    continue;
+                if offline_since.elapsed() >= OFFLINE_RECHECK {
+                    offline.clear();
                 }
-
-                if need_loudness {
-                    match measure_loudness_ffmpeg(&abs_path) {
-                        Ok((lufs, peak, gain)) => {
-                            warned_missing_ffmpeg = false;
-                            let _ = db.with_conn(|c| {
-                                c.execute(
-                                    "UPDATE tracks SET lufs = ?1, true_peak_db = ?2, replay_gain_db = ?3 WHERE id = ?4",
-                                    params![lufs, peak, gain, track_id],
-                                )
-                            });
+                let now = now_unix();
+                let outcome = next_job(&db, now, &offline)
+                    .and_then(|job| job.map(|j| Ok((run_job(&db, &j, now)?, j))).transpose());
+                match outcome {
+                    Ok(Some((JobOutcome::Done, _))) => warned_missing_ffmpeg = false,
+                    Ok(Some((JobOutcome::LibraryOffline, job))) => {
+                        if offline.is_empty() {
+                            offline_since = Instant::now();
                         }
-                        Err(AnalysisError::FfmpegNotFound) => {
-                            if !warned_missing_ffmpeg {
-                                tracing::warn!(
-                                    "ffmpeg not found in PATH; deferring loudness/waveform analysis"
-                                );
-                                warned_missing_ffmpeg = true;
-                            }
-                            std::thread::sleep(Duration::from_secs(60));
-                            continue;
-                        }
-                        Err(err) => {
-                            tracing::debug!("Loudness analysis skipped for {track_id}: {err}");
-                            // Mark 0.0 so we don't infinite-loop on an unreadable or corrupt file.
-                            let _ = db.with_conn(|c| {
-                                c.execute(
-                                    "UPDATE tracks SET replay_gain_db = 0.0 WHERE id = ?1 AND replay_gain_db IS NULL",
-                                    params![track_id],
-                                )
-                            });
-                        }
+                        offline.insert(job.library_id);
                     }
-                }
-
-                if need_wave {
-                    match compute_waveform_ffmpeg(&abs_path) {
-                        Ok(blob) => {
-                            warned_missing_ffmpeg = false;
-                            let _ = db.with_conn(|c| {
-                                c.execute(
-                                    "UPDATE tracks SET waveform_blob = ?1 WHERE id = ?2",
-                                    params![blob, track_id],
-                                )
-                            });
+                    Ok(Some((JobOutcome::FfmpegMissing, _))) => {
+                        if !warned_missing_ffmpeg {
+                            tracing::warn!(
+                                "ffmpeg not found in PATH; deferring loudness/waveform analysis"
+                            );
+                            warned_missing_ffmpeg = true;
                         }
-                        Err(AnalysisError::FfmpegNotFound) => {
-                            if !warned_missing_ffmpeg {
-                                tracing::warn!(
-                                    "ffmpeg not found in PATH; deferring loudness/waveform analysis"
-                                );
-                                warned_missing_ffmpeg = true;
-                            }
-                            std::thread::sleep(Duration::from_secs(60));
-                            continue;
-                        }
-                        Err(err) => {
-                            tracing::debug!("Waveform analysis skipped for {track_id}: {err}");
-                            let fallback = vec![64u8; WAVEFORM_BUCKETS];
-                            let _ = db.with_conn(|c| {
-                                c.execute(
-                                    "UPDATE tracks SET waveform_blob = ?1 WHERE id = ?2 AND waveform_blob IS NULL",
-                                    params![fallback, track_id],
-                                )
-                            });
-                        }
+                        std::thread::sleep(Duration::from_secs(60));
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_secs(6)),
+                    Err(err) => {
+                        tracing::warn!("Track analysis failed: {err}");
+                        std::thread::sleep(Duration::from_secs(60));
                     }
                 }
             }
@@ -484,6 +611,158 @@ pub fn spawn_analysis_worker(db: Database) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::{create_library, scan_library};
+    use crate::tests::test_state;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::tempdir;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures").join(name)
+    }
+
+    #[test]
+    fn failed_analysis_is_retried_and_never_stored_as_a_result() {
+        let (_data, state) = test_state();
+        let root = tempdir().unwrap();
+        std::fs::copy(fixture("tagged.flac"), root.path().join("song.flac")).unwrap();
+        let lib = create_library(&state.db, "Music", root.path(), None, true).unwrap().id;
+        scan_library(&state.db, &state.config.cache_dir(), &lib).unwrap();
+        let results = || -> (Option<f64>, Option<Vec<u8>>, Option<i64>, Option<i64>) {
+            state
+                .db
+                .with_conn(|c| {
+                    c.query_row(
+                        "SELECT replay_gain_db, waveform_blob, loudness_failed_at, waveform_failed_at
+                         FROM tracks",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                })
+                .unwrap()
+        };
+        let next = |now| next_job(&state.db, now, &HashSet::new()).unwrap();
+        let day = 1_800_000_000;
+
+        // Unreadable content behind an unchanged row.
+        let intact = std::fs::read(root.path().join("song.flac")).unwrap();
+        std::fs::write(root.path().join("song.flac"), b"broken").unwrap();
+        let job = next(day).unwrap();
+        assert!(job.need_loudness && job.need_waveform);
+        assert_eq!(run_job(&state.db, &job, day).unwrap(), JobOutcome::Done);
+        assert_eq!(results(), (None, None, Some(day), Some(day)));
+        assert!(next(day + 3600).is_none(), "retried at once");
+
+        std::fs::write(root.path().join("song.flac"), intact).unwrap();
+        let job = next(day + RETRY_FAILED_SECS).unwrap();
+        assert_eq!(run_job(&state.db, &job, day).unwrap(), JobOutcome::Done);
+        let (gain, wave, loudness_failed, waveform_failed) = results();
+        assert!(gain.is_some());
+        assert_eq!(wave.unwrap().len(), WAVEFORM_BUCKETS);
+        assert_eq!((loudness_failed, waveform_failed), (None, None));
+        assert!(next(day * 2).is_none());
+
+        // A result measured from a file that was replaced meanwhile is dropped.
+        state
+            .db
+            .with_conn(|c| c.execute("UPDATE tracks SET replay_gain_db = NULL, mtime = 1", []))
+            .unwrap();
+        run_job(&state.db, &AnalysisJob { need_loudness: true, ..job }, day).unwrap();
+        assert_eq!(results().0, None);
+    }
+
+    #[test]
+    fn offline_library_is_skipped_without_marking_tracks_as_failed() {
+        let (_data, state) = test_state();
+        let parent = tempdir().unwrap();
+        let root = parent.path().join("music");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::copy(fixture("tagged.flac"), root.join("song.flac")).unwrap();
+        let lib = create_library(&state.db, "Music", &root, None, true).unwrap().id;
+        scan_library(&state.db, &state.config.cache_dir(), &lib).unwrap();
+        std::fs::rename(&root, parent.path().join("away")).unwrap();
+
+        let next = |offline: &HashSet<String>| next_job(&state.db, 1_800_000_000, offline).unwrap();
+        let job = next(&HashSet::new()).unwrap();
+        assert_eq!(run_job(&state.db, &job, 5).unwrap(), JobOutcome::LibraryOffline);
+        assert!(next(&HashSet::from([lib])).is_none());
+        assert!(next(&HashSet::new()).is_some());
+
+        state
+            .db
+            .with_conn(|c| c.execute("UPDATE tracks SET missing_since = 1", []))
+            .unwrap();
+        assert!(next(&HashSet::new()).is_none());
+    }
+
+    #[test]
+    fn placeholder_results_of_older_versions_are_forgotten() {
+        let (_data, state) = test_state();
+        let blob = |v: u8| vec![v; WAVEFORM_BUCKETS];
+        state
+            .db
+            .with_conn(|c| {
+                c.execute("INSERT INTO libraries VALUES ('l', 'Music', '/music', NULL, 1, 0)", [])?;
+                for (id, lufs, gain, wave) in [
+                    ("fake", None, 0.0, blob(64)),
+                    ("silent", Some(-70.0), 0.0, blob(26)),
+                    ("real", Some(-9.0), -5.0, blob(200)),
+                ] {
+                    c.execute(
+                        "INSERT INTO tracks (id, library_id, rel_path, file_size, mtime, format,
+                                             duration_ms, title, artist, lufs, replay_gain_db,
+                                             waveform_blob, created_at, updated_at)
+                         VALUES (?1, 'l', ?1, 1, 1, 'mp3', 1, 'T', 'A', ?2, ?3, ?4, 0, 0)",
+                        params![id, lufs, gain, wave],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(forget_placeholder_results(&state.db).unwrap(), 2);
+        assert_eq!(forget_placeholder_results(&state.db).unwrap(), 0);
+        let job = next_job(&state.db, 1_800_000_000, &HashSet::new()).unwrap().unwrap();
+        assert_eq!(job.track_id, "fake");
+    }
+
+    #[test]
+    fn silence_is_a_result_and_files_without_audio_are_not() {
+        let dir = tempdir().unwrap();
+        let silent = dir.path().join("silent.wav");
+        std::fs::write(&silent, crate::tests::minimal_wav_bytes()).unwrap();
+        let (lufs, peak, gain) = measure_loudness_ffmpeg(&silent).unwrap();
+        assert!(lufs <= -70.0 && peak <= -100.0);
+        assert_eq!(gain, 0.0);
+        assert_eq!(compute_waveform_ffmpeg(&silent).unwrap().len(), WAVEFORM_BUCKETS);
+
+        let text = dir.path().join("text.wav");
+        std::fs::write(&text, b"not audio").unwrap();
+        assert!(measure_loudness_ffmpeg(&text).is_err());
+        assert!(compute_waveform_ffmpeg(&text).is_err());
+    }
+
+    #[test]
+    fn jobs_are_limited_and_time_out() {
+        let running = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let _slot = JobSlot::acquire(Duration::from_secs(60)).unwrap();
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(most.load(Ordering::SeqCst) <= MAX_PARALLEL_JOBS);
+
+        assert_eq!(timeout_for(3 * 60_000), FFMPEG_TIMEOUT);
+        assert_eq!(timeout_for(10 * 3_600_000), Duration::from_secs(3600));
+        assert!(matches!(
+            compute_waveform_with_timeout(&fixture("tagged.flac"), Duration::ZERO),
+            Err(AnalysisError::Timeout(_))
+        ));
+    }
 
     #[test]
     fn parses_ebur128_summary_output() {
