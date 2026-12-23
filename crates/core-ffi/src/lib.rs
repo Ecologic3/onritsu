@@ -1,11 +1,7 @@
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::{jint, jstring};
-use lofty::config::WriteOptions;
-use lofty::file::TaggedFileExt;
-use lofty::probe::Probe;
-use lofty::tag::{Accessor, TagExt};
-use onritsu_core::{TagUpdate, write_track_tags};
+use onritsu_core::{MetadataError, TagField, TagUpdate, write_track_tags};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -23,50 +19,32 @@ pub struct TagFields {
 }
 
 pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
-    let clear_year = fields.year == Some(0);
-    let clear_track = fields.track_number == Some(0);
-    let clear_disc = fields.disc_number == Some(0);
+    let numbers = [
+        (TagField::Year, fields.year),
+        (TagField::TrackNumber, fields.track_number),
+        (TagField::DiscNumber, fields.disc_number),
+    ];
     let update = TagUpdate {
         title: fields.title.filter(|s| !s.trim().is_empty()),
         artist: fields.artist.filter(|s| !s.trim().is_empty()),
         album: fields.album,
         album_artist: fields.album_artist,
         genre: fields.genre,
-        year: fields.year.filter(|v| *v > 0),
-        track_number: fields.track_number.filter(|v| *v > 0),
-        disc_number: fields.disc_number.filter(|v| *v > 0),
+        year: fields.year,
+        track_number: fields.track_number,
+        disc_number: fields.disc_number,
+        clear: numbers
+            .into_iter()
+            .filter(|(_, value)| *value == Some(0))
+            .map(|(field, _)| field)
+            .collect(),
         ..Default::default()
     };
-    write_track_tags(path, &update).map_err(|e| e.to_string())?;
-    if clear_year || clear_track || clear_disc {
-        clear_number_fields(path, clear_year, clear_track, clear_disc)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-fn clear_number_fields(
-    path: &Path,
-    year: bool,
-    track: bool,
-    disc: bool,
-) -> Result<(), lofty::error::LoftyError> {
-    let mut tagged_file = Probe::open(path)?.read()?;
-    let Some(tag) = tagged_file.primary_tag_mut() else {
-        return Ok(());
-    };
-    if year {
-        tag.remove_year();
-    }
-    if track {
-        tag.remove_track();
-        tag.remove_track_total();
-    }
-    if disc {
-        tag.remove_disk();
-        tag.remove_disk_total();
-    }
-    tag.save_to_path(path, WriteOptions::default())
+    write_track_tags(path, &update).map_err(|err| match err {
+        // The full text names the path of the app's private copy.
+        MetadataError::UnsupportedFormat(_) => "This format cannot hold tags".to_string(),
+        other => other.to_string(),
+    })
 }
 
 fn read_opt_jstring(env: &mut JNIEnv<'_>, s: JString<'_>) -> Option<String> {
@@ -244,5 +222,11 @@ mod tests {
         let path = dir.path().join("broken.flac");
         std::fs::write(&path, b"not audio").unwrap();
         assert!(apply_tag_update(&path, full_fields()).is_err());
+        let webm = dir.path().join("song.webm");
+        std::fs::write(&webm, b"not audio").unwrap();
+        assert_eq!(
+            apply_tag_update(&webm, full_fields()).unwrap_err(),
+            "This format cannot hold tags"
+        );
     }
 }
