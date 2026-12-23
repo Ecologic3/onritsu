@@ -37,6 +37,7 @@ pub struct TrackDto {
     pub genre: Option<String>,
     pub has_cover: bool,
     pub cover_hash: Option<String>,
+    pub public_cover_url: Option<String>,
     pub replay_gain_db: Option<f64>,
     pub created_at: i64,
     pub is_favorite: bool,
@@ -117,6 +118,7 @@ pub fn row_to_track_with_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDt
         created_at: r.get(19)?,
         is_favorite: r.get::<_, i64>(20)? != 0,
         play_count: r.get(21)?,
+        public_cover_url: r.get(22)?,
     })
 }
 
@@ -126,7 +128,8 @@ const TRACK_SELECT_USER: &str = "
            t.album, t.track_number, t.disc_number, t.year, t.genre, t.cover_hash,
            t.replay_gain_db, t.created_at,
            EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = ? AND f.track_id = t.id) AS is_favorite,
-           (SELECT COUNT(*) FROM play_events pe WHERE pe.user_id = ? AND pe.track_id = t.id AND pe.skipped = 0) AS play_count
+           (SELECT COUNT(*) FROM play_events pe WHERE pe.user_id = ? AND pe.track_id = t.id AND pe.skipped = 0) AS play_count,
+           t.public_cover_url
     FROM tracks t
 ";
 
@@ -484,7 +487,9 @@ fn apply_tag_edit(
             "UPDATE tracks SET
                 file_size = ?1, mtime = ?2, title = ?3, artist = ?4,
                 album_artist = ?5, album = ?6, track_number = ?7, disc_number = ?8,
-                year = ?9, genre = ?10, cover_hash = ?11, updated_at = ?12
+                year = ?9, genre = ?10,
+                public_cover_url = CASE WHEN cover_hash IS ?11 THEN public_cover_url END,
+                cover_hash = ?11, updated_at = ?12
              WHERE id = ?13",
             params![
                 fs_meta.len() as i64,

@@ -335,7 +335,8 @@ fn load_known_tracks(db: &Database, library_id: &str) -> rusqlite::Result<Vec<Kn
     })
 }
 
-/// Rewrites everything read from the file. Analysis results stay, see [`reset_analysis`].
+/// Rewrites everything read from the file. Analysis results stay, see [`reset_analysis`]. The public
+/// cover link belongs to the old cover, so it goes with it.
 fn update_track(tx: &Transaction<'_>, id: &str, read: &ReadFile, ts: i64) -> rusqlite::Result<()> {
     let ReadFile { file, meta, cover_hash } = read;
     tx.execute(
@@ -344,6 +345,7 @@ fn update_track(tx: &Transaction<'_>, id: &str, read: &ReadFile, ts: i64) -> rus
             bitrate_kbps = ?6, sample_rate = ?7, channels = ?8,
             title = ?9, artist = ?10, album_artist = ?11, album = ?12,
             track_number = ?13, disc_number = ?14, year = ?15, genre = ?16,
+            public_cover_url = CASE WHEN cover_hash IS ?17 THEN public_cover_url END,
             cover_hash = ?17, updated_at = ?18, missing_since = NULL
          WHERE id = ?19",
         params![

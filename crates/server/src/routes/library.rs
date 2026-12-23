@@ -207,6 +207,32 @@ fn sanitize_subpath(raw: &str) -> Option<PathBuf> {
     Some(clean)
 }
 
+/// Discord takes no longer image links.
+const MAX_COVER_URL_LEN: usize = 256;
+
+/// A link that others may be sent to: HTTPS, and no sign-in in it.
+fn sanitize_cover_url(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    let is_public = url.scheme() == "https"
+        && url.domain().is_some_and(|host| host.contains('.'))
+        && url.username().is_empty()
+        && url.password().is_none();
+    let url = url.to_string();
+    (is_public && url.len() <= MAX_COVER_URL_LEN).then_some(url)
+}
+
+fn store_cover_url(db: &Database, library_id: &str, outcome: &UploadOutcome, url: &str) -> rusqlite::Result<()> {
+    db.with_tx(|tx| {
+        for rel_path in outcome.uploaded.iter().chain(&outcome.duplicates) {
+            tx.execute(
+                "UPDATE tracks SET public_cover_url = ?1 WHERE library_id = ?2 AND rel_path = ?3",
+                params![url, library_id, rel_path],
+            )?;
+        }
+        Ok(())
+    })
+}
+
 /// Bare file name of an upload, or `None` when the scanner would ignore it.
 fn sanitize_file_name(raw: &str) -> Option<String> {
     let name = raw.replace('\\', "/");
@@ -425,6 +451,7 @@ pub async fn upload_to_library(
     let _cleanup = StagingCleanup(staging_dir.clone());
 
     let mut subfolder = PathBuf::new();
+    let mut cover_url: Option<String> = None;
     let mut staged: Vec<StagedFile> = Vec::new();
     let mut outcome = UploadOutcome::default();
 
@@ -447,6 +474,17 @@ pub async fn upload_to_library(
                     )
                         .into_response();
                 }
+            }
+            continue;
+        }
+        if field.name() == Some("public_cover_url") {
+            cover_url = field.text().await.ok().as_deref().and_then(sanitize_cover_url);
+            if cover_url.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid_public_cover_url" })),
+                )
+                    .into_response();
             }
             continue;
         }
@@ -487,6 +525,11 @@ pub async fn upload_to_library(
                 .inspect_err(|err| tracing::warn!("Scan after upload failed: {err}"))
                 .ok()
         };
+        if let Some(url) = cover_url
+            && let Err(err) = store_cover_url(&db, &id, &outcome, &url)
+        {
+            tracing::error!("Could not store the cover link of an upload: {err}");
+        }
         (outcome, scan)
     })
     .await;
@@ -792,6 +835,42 @@ mod tests {
             .upload(&[("subfolder", None, b"New"), ("file", Some("x.wav"), &a), ("file", Some("x.wav"), &b)])
             .await;
         assert_eq!(json["uploaded"], json!(["New/x.wav", "New/x (2).wav"]));
+    }
+
+    #[tokio::test]
+    async fn an_upload_can_bring_a_public_cover_link() {
+        const LINK: &str = "https://covers.example.com/a%20b.jpg";
+        let s = server().await;
+        let cover_url = async || {
+            let (_, json) = s.call(&s.token, "GET", "/tracks", None).await;
+            json["tracks"][0]["public_cover_url"].clone()
+        };
+        let song = wav(1);
+        let file: Part<'_> = ("file", Some("a.wav"), &song);
+        assert_eq!(s.upload(&[file]).await.0, StatusCode::CREATED);
+        assert_eq!(cover_url().await, Value::Null);
+
+        let too_long = format!("https://covers.example.com/{}", "a".repeat(MAX_COVER_URL_LEN));
+        for bad in ["", "a.jpg", "http://covers.example.com/a.jpg", "https://u:p@example.com/a.jpg", "https://nas/a.jpg", "https://10.0.0.1/a.jpg", &too_long] {
+            let (status, json) = s.upload(&[("public_cover_url", None, bad.as_bytes()), file]).await;
+            assert_eq!((status, &json["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_public_cover_url")), "{bad}");
+        }
+
+        // A file that is already there gets the link too.
+        assert_eq!(s.upload(&[file, ("public_cover_url", None, LINK.as_bytes())]).await.0, StatusCode::OK);
+        assert_eq!(cover_url().await, LINK);
+        let id = s.call(&s.token, "GET", "/tracks", None).await.1["tracks"][0]["id"].clone();
+        let report = json!({ "track_id": id, "position_ms": 0, "playing": true });
+        s.call(&s.token, "POST", "/now-playing", Some(report)).await;
+        assert_eq!(s.call(&s.token, "GET", "/now-playing", None).await.1["public_cover_url"], LINK);
+
+        // Other tags keep it, another cover drops it.
+        let patch = format!("/tracks/{}", id.as_str().unwrap());
+        s.call(&s.token, "PATCH", &patch, Some(json!({ "title": "New" }))).await;
+        assert_eq!(cover_url().await, LINK);
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let (status, _) = s.call(&s.token, "PATCH", &patch, Some(json!({ "cover_base64": png, "cover_mime": "image/png" }))).await;
+        assert_eq!((status, cover_url().await), (StatusCode::OK, Value::Null));
     }
 
     #[tokio::test]

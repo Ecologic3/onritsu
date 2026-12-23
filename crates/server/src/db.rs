@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS importers (
 );
 "#;
 
-const CURRENT_SCHEMA_VERSION: i64 = 3;
+const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_V2: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at DESC);
@@ -190,7 +190,13 @@ ALTER TABLE sessions ADD COLUMN scope_library_id TEXT REFERENCES libraries(id) O
 CREATE INDEX IF NOT EXISTS idx_tracks_missing ON tracks(library_id, missing_since);
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_V2), (3, MIGRATION_V3)];
+/// - `tracks.public_cover_url`: the cover on the public internet, for services that cannot reach
+///   this server, such as Discord. Set by importers.
+const MIGRATION_V4: &str = r#"
+ALTER TABLE tracks ADD COLUMN public_cover_url TEXT;
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_V2), (3, MIGRATION_V3), (4, MIGRATION_V4)];
 
 impl Database {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -332,6 +338,7 @@ mod tests {
             assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
             assert_eq!(db.track_count().unwrap(), 1);
             assert!(columns(&db, "tracks").contains(&"missing_since".to_string()));
+            assert!(columns(&db, "tracks").contains(&"public_cover_url".to_string()));
             assert!(columns(&db, "sessions").contains(&"scope".to_string()));
         }
     }

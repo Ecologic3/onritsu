@@ -25,7 +25,8 @@ const TRACK_COLUMNS: &str = "t.id, t.library_id, t.rel_path, t.file_size, t.form
     t.replay_gain_db, t.created_at,
     EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = ?1 AND f.track_id = t.id) AS is_favorite,
     (SELECT COUNT(*) FROM play_events pe
-     WHERE pe.user_id = ?1 AND pe.track_id = t.id AND pe.skipped = 0) AS play_count";
+     WHERE pe.user_id = ?1 AND pe.track_id = t.id AND pe.skipped = 0) AS play_count,
+    t.public_cover_url";
 
 /// At most this many unmatched `.m3u8` entries are listed in the import response.
 const MAX_UNMATCHED_LISTED: usize = 200;

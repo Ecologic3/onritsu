@@ -428,11 +428,12 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
             artist: Option<String>,
             album: Option<String>,
             duration_ms: Option<i64>,
+            public_cover_url: Option<String>,
         }
         let row: Option<Row> = c
             .query_row(
                 "SELECT np.track_id, np.position_ms, np.speed, np.playing, np.source, np.updated_at,
-                        t.title, t.artist, t.album, t.duration_ms
+                        t.title, t.artist, t.album, t.duration_ms, t.public_cover_url
                  FROM now_playing np
                  LEFT JOIN tracks t ON t.id = np.track_id
                  WHERE np.user_id = ?1",
@@ -449,6 +450,7 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
                         artist: r.get(7)?,
                         album: r.get(8)?,
                         duration_ms: r.get(9)?,
+                        public_cover_url: r.get(10)?,
                     })
                 },
             )
@@ -480,6 +482,7 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
             "artist": r.artist,
             "album": r.album,
             "duration_ms": r.duration_ms,
+            "public_cover_url": r.public_cover_url,
             "position_ms": position_ms,
             "speed": r.speed,
             "playing": playing,

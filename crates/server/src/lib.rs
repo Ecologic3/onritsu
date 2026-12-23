@@ -1507,7 +1507,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn account_management_library_member_sharing_and_status_endpoint() {
         let (_data_dir, state) = test_state();
-        assert_eq!(state.db.schema_version().unwrap(), 3);
+        assert_eq!(state.db.schema_version().unwrap(), 4);
 
         let priv_dir = tempdir().unwrap();
         std::fs::write(priv_dir.path().join("private_song.wav"), minimal_wav_bytes()).unwrap();
@@ -1729,7 +1729,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(status_res.status(), StatusCode::OK);
         let st = json_body(status_res).await;
-        assert_eq!(st["schema_version"], 3);
+        assert_eq!(st["schema_version"], 4);
         assert_eq!(st["total_tracks"], 1);
         assert_eq!(st["user_count"], 2);
 

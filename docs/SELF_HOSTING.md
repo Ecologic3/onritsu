@@ -150,3 +150,5 @@ Onritsu contains no media downloaders. Admins can register an external HTTP serv
 - `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "..."}]}`
 
 The importer sends finished files as multipart `POST` to `callback_upload_url` with `Authorization: Bearer <callback_token>`. The token can only upload, only to that library, and expires after 24 hours. The upload never overwrites: a file that already exists with the same content is listed in `duplicates`, one with other content is stored as `name (2).ext`. Treat both as success.
+
+Two more form fields are optional: `subfolder`, a path inside the library, and `public_cover_url`, a link to the cover of the uploaded files that anyone can open (`https`, at most 256 characters). Onritsu does not load that link. It is only shown as the picture in the Discord status, because Discord cannot reach a private server.

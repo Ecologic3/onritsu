@@ -19,14 +19,14 @@ Library, playlists, favorites, plays and tag edits work the same in both apps. I
 
 ## 2. Database Schema
 
-SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 3.
+SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 4.
 
 - `users (id, username, password_hash, role, created_at, disabled_at)`: roles `owner`, `admin`, `member`
 - `sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at, scope, scope_library_id)`: kinds `cookie`, `bearer`, `api_key`; scopes `full`, `now_playing`, `upload` (bound to one library)
 - `invites (code_hash, created_by, role, max_uses, uses, expires_at, created_at)`
 - `libraries (id, name, root_path, owner_user_id, is_shared, created_at)`
 - `library_members (library_id, user_id, permission)`: `read` or `write`
-- `tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms, bitrate_kbps, sample_rate, channels, title, artist, album_artist, album, track_number, disc_number, year, genre, cover_hash, lufs, true_peak_db, replay_gain_db, waveform_blob, created_at, updated_at, missing_since, loudness_failed_at, waveform_failed_at)`
+- `tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms, bitrate_kbps, sample_rate, channels, title, artist, album_artist, album, track_number, disc_number, year, genre, cover_hash, lufs, true_peak_db, replay_gain_db, waveform_blob, created_at, updated_at, missing_since, loudness_failed_at, waveform_failed_at, public_cover_url)`: `public_cover_url` is a link to the cover that anyone can open, for services that cannot reach the server, such as Discord. An importer sets it, and another cover in the file clears it
 - `playlists (id, user_id, name, is_system, system_kind, sort_order, created_at, updated_at)`
 - `playlist_tracks (playlist_id, track_id, position, added_at)`
 - `favorites (user_id, track_id, created_at)`
@@ -105,7 +105,7 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `POST /plays`: batches, safe to send twice
 - `GET /stats?range=week|month|year|all&tz_offset_minutes=60`: daily buckets use the given offset, in minutes east of UTC. Skipped plays do not count as plays and are returned as `skipped_plays`.
 - `GET /stats/tracks/{id}`
-- `GET/POST /now-playing`: `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
+- `GET/POST /now-playing`: includes `public_cover_url`. `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
 
 ### HTTP Sidecar Importer protocol
 
