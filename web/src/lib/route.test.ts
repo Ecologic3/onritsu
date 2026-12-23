@@ -11,6 +11,8 @@ it('round-trips every kind of view', () => {
     { tab: 'albums', album: { artist: 'Aoi', name: 'Sun/rise' } },
     { tab: 'albums', album: { artist: 'Aoi', name: null } },
     { tab: 'folders', folder: 'Rock & Pop/100%/Live' },
+    { tab: 'playlists' },
+    { tab: 'playlists', playlist: 'most-played' },
     { tab: 'settings' },
   ];
   for (const route of routes) expect(parseRoute(formatRoute(route))).toEqual(route);

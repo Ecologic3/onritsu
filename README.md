@@ -79,6 +79,10 @@ python3 scripts/onritsu-presence.py
 
 Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority.
 
+## Support
+
+[support@onritsu.app](mailto:support@onritsu.app), or an issue in this repository.
+
 ## Checks
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

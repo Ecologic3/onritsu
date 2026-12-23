@@ -37,7 +37,7 @@ SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of mor
 
 ### Missing, moved and unavailable files
 
-A scan does not delete a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). After 30 days, a scan that finds the library folder in order removes the row for good. A file that was renamed or moved inside the library keeps its track ID (`moved`).
+A scan does not delete a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). A file that was renamed or moved inside the library keeps its track ID (`moved`).
 
 If the root folder of a library is missing, empty after it had tracks, or unreadable, nothing in the database changes, and the library reports `available: false`.
 
@@ -88,10 +88,10 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET /folders`
 - `GET /tracks/{id}`, `DELETE /tracks/{id}` (deletes the file)
 - `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. Errors: 400 `invalid_clear_field`, 404 `audio_file_missing`, 409 `audio_file_read_only`, 422 `tags_not_supported_for_format` (WebM).
-- `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus
+- `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus in WebM. A transcode that takes longer than about 4 seconds is sent while it is written, as 200 with `Accept-Ranges: none`. A request for any other range waits for the finished file, so `Range: bytes=0-0` tells a client when it can seek. 500 `transcode_failed` if there is no playable fallback.
 - `GET /tracks/{id}/file`: original file for offline copies
 - `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated
-- `GET /tracks/{id}/waveform`: 120 values from 0 to 1
+- `GET /tracks/{id}/waveform`: 120 values from 0 to 1. 404 `waveform_unavailable` if the file has none, 503 `waveform_busy` with `Retry-After` while other files are analyzed.
 - `GET /tracks/{id}/lyrics?allow_lrclib=true|false`: local `.lrc` or `.txt`, then LRCLIB if the client allows it
 
 ### Playlists, stats and presence

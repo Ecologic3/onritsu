@@ -16,8 +16,6 @@ use uuid::Uuid;
 
 /// Tracks written per transaction, so other requests get the database in between.
 const SCAN_BATCH: usize = 200;
-/// How long a track whose file is gone stays in the database, hidden.
-const MISSING_GRACE_SECS: i64 = 30 * 86_400;
 /// A track indexed this recently may be the new copy of a file that was moved by copy and delete.
 const FRESH_COPY_SECS: i64 = 86_400;
 /// Folder in the library root that receives uploads until they are complete.
@@ -308,7 +306,6 @@ enum TrackWrite {
     Move { id: String, read: ReadFile },
     Restore { id: String },
     Hide { id: String },
-    Purge { id: String },
 }
 
 fn load_known_tracks(db: &Database, library_id: &str) -> rusqlite::Result<Vec<KnownTrack>> {
@@ -468,12 +465,6 @@ impl ScanWriter<'_> {
                         tx.execute(
                             "UPDATE tracks SET missing_since = ?1 WHERE id = ?2 AND missing_since IS NULL",
                             params![self.ts, id],
-                        )?;
-                    }
-                    TrackWrite::Purge { id } => {
-                        tx.execute(
-                            "DELETE FROM tracks WHERE id = ?1 AND missing_since IS NOT NULL",
-                            params![id],
                         )?;
                     }
                 }
@@ -833,7 +824,6 @@ fn scan_root(
     }
     report.errors = report.unreadable.len();
 
-    let found_audio = !scan.files.is_empty();
     let seen: HashSet<&str> = scan.files.iter().map(|f| f.rel_path.as_str()).collect();
     let by_path: HashMap<&str, &KnownTrack> =
         known.iter().map(|t| (t.rel_path.as_str(), t)).collect();
@@ -1046,26 +1036,11 @@ fn scan_root(
         }
     }
 
-    let mut purged = 0usize;
-    for track in gone.iter().filter(|t| !found.contains(t.id.as_str())) {
-        match track.missing_since {
-            None => {
-                writer.push(TrackWrite::Hide { id: track.id.clone() })?;
-                report.removed += 1;
-            }
-            // Without a single audio file left, this may still be the wrong folder.
-            Some(since) if found_audio && writer.ts - since > MISSING_GRACE_SECS => {
-                writer.push(TrackWrite::Purge { id: track.id.clone() })?;
-                purged += 1;
-            }
-            Some(_) => {}
-        }
+    for track in vanished.iter().filter(|t| !found.contains(t.id.as_str())) {
+        writer.push(TrackWrite::Hide { id: track.id.clone() })?;
+        report.removed += 1;
     }
     writer.flush()?;
-    if purged > 0 {
-        covers_changed = true;
-        tracing::info!("Removed {purged} tracks missing for more than 30 days from {library_id}");
-    }
 
     Ok((report, covers_changed))
 }
@@ -1490,40 +1465,28 @@ mod tests {
     }
 
     #[test]
-    fn missing_tracks_are_purged_after_the_grace_period_by_a_healthy_scan() {
+    fn missing_tracks_are_kept_however_long_they_are_gone() {
         let f = Fixture::new();
         add_song(&f.path("a.wav"), "A", 800, 1000);
         add_song(&f.path("b.wav"), "B", 900, 1000);
         f.scan();
+        f.refer_to_all_tracks();
+        let id = f.id_of("a.wav");
+        let song = fs::read(f.path("a.wav")).unwrap();
         fs::remove_file(f.path("a.wav")).unwrap();
         f.scan();
-        let age = |days: i64| {
-            f.db.with_conn(|c| {
-                c.execute(
-                    "UPDATE tracks SET missing_since = ?1 WHERE missing_since IS NOT NULL",
-                    params![now_unix() - days * 86_400],
-                )
-            })
-            .unwrap();
-        };
+        f.db.with_conn(|c| {
+            c.execute("UPDATE tracks SET missing_since = 1 WHERE missing_since IS NOT NULL", [])
+        })
+        .unwrap();
 
-        age(29);
         f.scan();
-        assert_eq!(f.count("tracks"), 2);
+        assert_eq!((f.count("tracks"), f.visible().len()), (2, 1));
+        assert_eq!(f.references(), [2, 2, 2]);
 
-        // Something else is mounted here: not a single audio file.
-        age(31);
-        let song = fs::read(f.path("b.wav")).unwrap();
-        fs::remove_file(f.path("b.wav")).unwrap();
-        fs::write(f.path("readme.txt"), "x").unwrap();
-        f.scan();
-        assert_eq!(f.count("tracks"), 2);
-
-        fs::write(f.path("b.wav"), song).unwrap();
-        age(31);
-        f.scan();
-        assert_eq!(f.count("tracks"), 1);
-        assert_eq!(f.visible()[0].0, "b.wav");
+        fs::write(f.path("a.wav"), song).unwrap();
+        assert_eq!(f.scan().restored, 1);
+        assert_eq!(f.id_of("a.wav"), id);
     }
 
     #[test]
