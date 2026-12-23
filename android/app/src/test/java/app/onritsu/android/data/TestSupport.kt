@@ -74,6 +74,9 @@ class FakeServer : Interceptor {
     var token: String? = "token"
     var reachable = true
 
+    @Volatile
+    var uploads = 0
+
     /** Ids that exist but are left out of the listing. */
     val unlisted = HashSet<String>()
 
@@ -84,12 +87,14 @@ class FakeServer : Interceptor {
     var answer: (String) -> Pair<Int, String>? = { null }
     private var nextPlaylist = 1
 
+    val clientBuilder: OkHttpClient.Builder get() = OkHttpClient.Builder().addInterceptor(this)
+
     var unauthorized = 0
     val api = OnritsuApiClient(
         serverUrlProvider = { "http://server" },
         tokenProvider = { token },
         onUnauthorized = { unauthorized++ },
-        clientBuilder = OkHttpClient.Builder().addInterceptor(this),
+        clientBuilder = clientBuilder,
     )
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -116,6 +121,12 @@ class FakeServer : Interceptor {
             ?.split(',')?.map { it.trim('"') }?.filter { it.isNotEmpty() }.orEmpty()
         val name = Regex(""""name":"(.*?)"""").find(body)?.groupValues?.get(1).orEmpty()
         return when {
+            path == "/auth/login" -> {
+                val user = Regex(""""username":"(.*?)"""").find(body)!!.groupValues[1]
+                200 to """{"user":{"id":"u","username":"$user","role":"admin"},"token":"ons_$user"}"""
+            }
+            parts[0] == "auth" -> 200 to "{}"
+            parts.last() == "upload" -> upload(Regex("""filename="(.*?)"""").find(body)!!.groupValues[1])
             path == "/libraries" -> 200 to """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true}]}"""
             path == "/tracks" -> {
                 val offset = request.url.queryParameter("offset")!!.toInt()
@@ -144,6 +155,17 @@ class FakeServer : Interceptor {
             }
             parts[0] == "playlists" -> playlistRequest(request.method, parts, ids, name)
             else -> 404 to """{"error":"no fake for $path"}"""
+        }
+    }
+
+    @Synchronized
+    private fun upload(name: String): Pair<Int, String> = when {
+        name.startsWith("known") -> 200 to """{"uploaded":[],"duplicates":["$name"],"failed":[]}"""
+        name.startsWith("bad") -> 422 to """{"error":"no_valid_audio","uploaded":[],"duplicates":[],"failed":["$name"],
+            "failed_details":[{"name":"$name","error":"unreadable_audio"}]}"""
+        else -> {
+            uploads++
+            201 to """{"uploaded":["$name"],"duplicates":[],"failed":[]}"""
         }
     }
 

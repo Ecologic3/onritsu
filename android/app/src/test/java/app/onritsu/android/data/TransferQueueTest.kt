@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class TransferQueueTest {
@@ -60,7 +61,8 @@ class TransferQueueTest {
 
     @Test
     fun retriesNetworkErrorsOnly() {
-        val attempts = Collections.synchronizedList(mutableListOf<String>())
+        // Counted while other workers add to it.
+        val attempts = CopyOnWriteArrayList<String>()
         val queue = queue {
             attempts += it
             if (it == "flaky" && attempts.count { a -> a == it } < 3) throw IOException("reset")

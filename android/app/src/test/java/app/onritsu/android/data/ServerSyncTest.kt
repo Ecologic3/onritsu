@@ -98,12 +98,13 @@ class ServerSyncTest : AndroidDataTest() {
         sync.sync()
         offline.download(dao.getTrackById("remote_b")!!)
         val row = dao.getTrackById("remote_b")!!
-        assertTrue(File(row.offlinePath!!).isFile && File(row.coverPath!!).isFile)
+        val files = listOfNotNull(row.offlinePath, row.coverPath).map { File(it) }
+        assertEquals(2, files.count { it.isFile })
 
         server.tracks.remove("b")
         sync.sync()
         assertNull(dao.getTrackById("remote_b"))
-        assertFalse(File(row.offlinePath!!).exists() || File(row.coverPath!!).exists())
+        assertTrue(files.none { it.exists() })
     }
 
     @Test

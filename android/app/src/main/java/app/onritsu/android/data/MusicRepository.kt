@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -59,9 +60,12 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MusicRepository(private val context: Context) {
+class MusicRepository(
+    private val context: Context,
+    val db: OnritsuDatabase = OnritsuDatabase.get(context),
+    clientBuilder: OkHttpClient.Builder = OkHttpClient.Builder(),
+) {
     val prefs = Prefs(context)
-    val db = OnritsuDatabase.get(context)
     val dao = db.dao()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -81,6 +85,7 @@ class MusicRepository(private val context: Context) {
         serverUrlProvider = { prefs.serverUrl },
         tokenProvider = { prefs.bearerToken },
         onUnauthorized = { if (isServerConnected()) _sessionExpired.value = true },
+        clientBuilder = clientBuilder,
     )
 
     private val offline = OfflineStore(context, api, dao)
