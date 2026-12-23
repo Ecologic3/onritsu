@@ -4,52 +4,136 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_NDK_VERSION: "4.1.2"
+  NDK_VERSION: "29.0.14206865"
 
 jobs:
-  firewall-check:
-    runs-on: ubuntu-latest
+  repo-checks:
+    name: Firewall, site and scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify zero platform ripper code in Onritsu core
-        run: |
-          if grep -rnE "yt-dlp|yt_dlp|ytmusicapi|i\.ytimg\.com" crates/ web/src/ android/app/src/ docker/; then
-            echo "ERROR: Prohibited downloader/platform scraper reference detected in core!"
-            exit 1
-          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Legal firewall
+        run: ./scripts/check-firewall.sh
+      - name: Site links and third-party requests
+        run: python3 scripts/check-site.py
+      - name: Script tests
+        run: python3 -m unittest discover -s scripts/tests
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh docker/*.sh
 
-  web-and-rust:
-    runs-on: ubuntu-latest
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Install, type-check, and build Svelte 5 PWA
-        run: |
-          npm --prefix web ci
-          npm --prefix web run check
-          npm --prefix web run build
-      - uses: dtolnay/rust-toolchain@stable
+      - run: npm --prefix web ci
+      - run: npm --prefix web run check
+      - run: npm --prefix web test
+      - run: npm --prefix web run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          components: clippy
-      - name: Install ffmpeg for audio analysis tests
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  rust:
+    name: Rust
+    needs: web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: web/dist
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install ffmpeg for the audio tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Clippy and Rust workspace tests
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   android:
-    runs-on: ubuntu-latest
+    name: Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Unit test and assemble Android debug APK
+          cache: gradle
+      - name: Install NDK and Rust targets
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal \
+            --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+      - name: Build the JNI library
+        run: ./scripts/build-android-ffi.sh
+      - name: Lint, unit tests, debug build and release build with R8
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+        run: ./gradlew :app:lintRelease :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
+      - name: Release APK contains the JNI library
+        run: |
+          unzip -l android/app/build/outputs/apk/release/app-release-unsigned.apk > apk.txt
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -q "lib/$abi/libonritsu_core_ffi.so" apk.txt || { echo "::error::no JNI library for $abi"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: android-reports
+          path: android/app/build/reports
+          if-no-files-found: ignore
+          retention-days: 7
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: onritsu:ci
+          cache-from: type=gha,scope=docker-amd64
+          cache-to: type=gha,scope=docker-amd64,mode=max
+      - run: ./docker/smoke-test.sh onritsu:ci
