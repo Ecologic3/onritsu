@@ -13,8 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistEntity::class,
         PlaylistTrackEntity::class,
         PlayEventEntity::class,
+        PendingPlaylistEditEntity::class,
+        LyricsCacheEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class OnritsuDatabase : RoomDatabase() {
@@ -32,6 +34,41 @@ abstract class OnritsuDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN coverHash TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN fileSize INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN fileModifiedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN offlineServerSize INTEGER")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN favoritedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN missingSince INTEGER")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lyricsUri TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN loudnessFailures INTEGER NOT NULL DEFAULT 0")
+                // Favorites were ordered by updatedAt so far.
+                db.execSQL("UPDATE tracks SET favoritedAt = updatedAt * 1000 WHERE isFavorite = 1")
+                // Skipped plays no longer count.
+                db.execSQL(
+                    "UPDATE tracks SET playCount = (SELECT COUNT(*) FROM play_events e " +
+                        "WHERE e.trackId = tracks.id AND e.skipped = 0) WHERE source = 'local'",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pending_playlist_edits` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `playlistId` TEXT NOT NULL, " +
+                        "`remoteId` TEXT, `kind` TEXT NOT NULL, `name` TEXT, `trackIds` TEXT NOT NULL, " +
+                        "`attempts` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pending_playlist_edits_playlistId` " +
+                        "ON `pending_playlist_edits` (`playlistId`)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `lyrics_cache` (`trackId` TEXT NOT NULL, " +
+                        "`source` TEXT NOT NULL, `found` INTEGER NOT NULL, `instrumental` INTEGER NOT NULL, " +
+                        "`syncedJson` TEXT, `plain` TEXT, `fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`trackId`))",
+                )
+            }
+        }
+
         fun get(context: Context): OnritsuDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -39,7 +76,7 @@ abstract class OnritsuDatabase : RoomDatabase() {
                     OnritsuDatabase::class.java,
                     "onritsu_android.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

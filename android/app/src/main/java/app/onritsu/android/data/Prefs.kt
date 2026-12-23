@@ -19,44 +19,62 @@ class Prefs(context: Context) {
         get() = sp.getString("server_url", "") ?: ""
         set(value) = sp.edit().putString("server_url", value.trim().trimEnd('/')).apply()
 
+    private val tokenLock = Any()
+
+    @Volatile
+    private var tokenLoaded = false
+
+    @Volatile
+    private var cachedToken: String? = null
+
+    /** Kept in memory after the first read, because the Keystore is far too slow for every request. */
     var bearerToken: String?
         get() {
-            val enc = sp.getString("bearer_token_enc", null)
-            if (!enc.isNullOrBlank()) {
-                return decryptToken(enc)
-            }
-            // Migrate any legacy plaintext token into Android Keystore encryption.
-            val legacy = sp.getString("bearer_token", null)
-            if (!legacy.isNullOrBlank()) {
-                val encrypted = encryptToken(legacy)
-                if (encrypted != null) {
-                    sp.edit()
-                        .putString("bearer_token_enc", encrypted)
-                        .remove("bearer_token")
-                        .apply()
+            if (tokenLoaded) return cachedToken
+            return synchronized(tokenLock) {
+                if (!tokenLoaded) {
+                    cachedToken = loadToken()
+                    tokenLoaded = true
                 }
-                return legacy
-            }
-            return null
-        }
-        set(value) {
-            if (value.isNullOrBlank()) {
-                sp.edit().remove("bearer_token_enc").remove("bearer_token").apply()
-                return
-            }
-            val encrypted = encryptToken(value)
-            if (encrypted != null) {
-                sp.edit()
-                    .putString("bearer_token_enc", encrypted)
-                    .remove("bearer_token")
-                    .apply()
-            } else {
-                sp.edit()
-                    .putString("bearer_token", value)
-                    .remove("bearer_token_enc")
-                    .apply()
+                cachedToken
             }
         }
+        set(value) = synchronized(tokenLock) {
+            storeToken(value)
+            cachedToken = value?.takeIf { it.isNotBlank() }
+            tokenLoaded = true
+        }
+
+    private fun loadToken(): String? {
+        val enc = sp.getString("bearer_token_enc", null)
+        if (!enc.isNullOrBlank()) {
+            return decryptToken(enc)
+        }
+        // Migrate any legacy plaintext token into Android Keystore encryption.
+        val legacy = sp.getString("bearer_token", null)
+        if (legacy.isNullOrBlank()) return null
+        storeToken(legacy)
+        return legacy
+    }
+
+    private fun storeToken(value: String?) {
+        if (value.isNullOrBlank()) {
+            sp.edit().remove("bearer_token_enc").remove("bearer_token").apply()
+            return
+        }
+        val encrypted = encryptToken(value)
+        if (encrypted != null) {
+            sp.edit()
+                .putString("bearer_token_enc", encrypted)
+                .remove("bearer_token")
+                .apply()
+        } else {
+            sp.edit()
+                .putString("bearer_token", value)
+                .remove("bearer_token_enc")
+                .apply()
+        }
+    }
 
     var username: String?
         get() = sp.getString("username", null)
@@ -66,13 +84,18 @@ class Prefs(context: Context) {
         get() = sp.getString("user_role", null)
         set(value) = sp.edit().putString("user_role", value).apply()
 
+    /** Server and user of the last sign-in. Stays after a disconnect to recognise the same account. */
+    var lastAccount: String?
+        get() = sp.getString("last_account", null)
+        set(value) = sp.edit().putString("last_account", value).apply()
+
     var streamQuality: String
         get() = sp.getString("stream_quality", "original") ?: "original"
         set(value) = sp.edit().putString("stream_quality", value).apply()
 
     var evenVolume: Boolean
-        get() = sp.getBoolean("even_volume", true)
-        set(value) = sp.edit().putBoolean("even_volume", value).apply()
+        get() = sp.getBoolean(KEY_EVEN_VOLUME, true)
+        set(value) = sp.edit().putBoolean(KEY_EVEN_VOLUME, value).apply()
 
     var playbackSpeed: Float
         get() = sp.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
@@ -108,10 +131,13 @@ class Prefs(context: Context) {
         get() = sp.getString("theme_mode", "dark") ?: "dark"
         set(value) = sp.edit().putString("theme_mode", if (value == "light") "light" else "dark").apply()
 
+    /** [listener] is held weakly by Android, so the caller must keep a reference to it. */
+    fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        sp.registerOnSharedPreferenceChangeListener(listener)
+
     fun clearServerSession() {
+        bearerToken = null
         sp.edit()
-            .remove("bearer_token")
-            .remove("bearer_token_enc")
             .remove("username")
             .remove("user_role")
             .apply()
@@ -158,6 +184,7 @@ class Prefs(context: Context) {
     }.getOrNull()
 
     companion object {
+        const val KEY_EVEN_VOLUME = "even_volume"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "onritsu_bearer_token_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

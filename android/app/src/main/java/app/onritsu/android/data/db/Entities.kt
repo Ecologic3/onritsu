@@ -40,6 +40,19 @@ data class TrackEntity(
     val playCount: Int = 0,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val coverHash: String? = null,
+    val fileSize: Long = 0L,
+    /** Last modified time of an on-device file in epoch ms, compared on every scan. */
+    val fileModifiedAt: Long = 0L,
+    /** Server file size at the time [offlinePath] was downloaded, null for older downloads. */
+    val offlineServerSize: Long? = null,
+    /** Epoch ms, newest first in Favorites. */
+    val favoritedAt: Long = 0L,
+    /** Set while the file cannot be found. Such rows stay in the database but in no list. */
+    val missingSince: Long? = null,
+    /** Lyrics file found next to an on-device song. */
+    val lyricsUri: String? = null,
+    val loudnessFailures: Int = 0,
 ) {
     val isAvailableOffline: Boolean
         get() = source == "local" || !offlinePath.isNullOrBlank()
@@ -81,4 +94,97 @@ data class PlayEventEntity(
     val completed: Boolean,
     val skipped: Boolean,
     val synced: Boolean = false,
+)
+
+/** Playlist change that still has to reach the server. Replayed in [id] order. */
+@Entity(
+    tableName = "pending_playlist_edits",
+    indices = [Index("playlistId")],
+)
+data class PendingPlaylistEditEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val playlistId: String,
+    /** Server id of a deleted playlist, whose own row is already gone. */
+    val remoteId: String? = null,
+    val kind: String, // "create" | "rename" | "add" | "remove" | "reorder" | "delete"
+    val name: String? = null,
+    val trackIds: String = "", // comma separated server track ids
+    val attempts: Int = 0,
+)
+
+@Entity(tableName = "lyrics_cache")
+data class LyricsCacheEntity(
+    @PrimaryKey val trackId: String,
+    val source: String,
+    val found: Boolean,
+    val instrumental: Boolean = false,
+    val syncedJson: String? = null,
+    val plain: String? = null,
+    val fetchedAt: Long,
+)
+
+/** Columns of a track that belong to the server; everything else on the row is local state. */
+data class RemoteTrackUpdate(
+    val id: String,
+    val remoteId: String?,
+    val libraryId: String?,
+    val relPath: String,
+    val format: String,
+    val durationMs: Long,
+    val bitrateKbps: Int?,
+    val title: String,
+    val artist: String,
+    val albumArtist: String?,
+    val album: String?,
+    val trackNumber: Int?,
+    val discNumber: Int?,
+    val year: Int?,
+    val genre: String?,
+    val hasCover: Boolean,
+    val coverHash: String?,
+    val replayGainDb: Double?,
+    val fileSize: Long,
+    val createdAt: Long,
+    val missingSince: Long?,
+)
+
+/** Columns of an on-device track that come from the file. */
+data class LocalFileUpdate(
+    val id: String,
+    val localUri: String?,
+    val offlinePath: String?,
+    val relPath: String,
+    val format: String,
+    val durationMs: Long,
+    val title: String,
+    val artist: String,
+    val albumArtist: String?,
+    val album: String?,
+    val trackNumber: Int?,
+    val discNumber: Int?,
+    val year: Int?,
+    val genre: String?,
+    val hasCover: Boolean,
+    val coverPath: String?,
+    val replayGainDb: Double?,
+    val loudnessFailures: Int,
+    val fileSize: Long,
+    val fileModifiedAt: Long,
+    val lyricsUri: String?,
+    val missingSince: Long?,
+    val updatedAt: Long,
+)
+
+/** Tags of an on-device track after an edit. */
+data class TagUpdate(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val albumArtist: String?,
+    val album: String?,
+    val trackNumber: Int?,
+    val discNumber: Int?,
+    val year: Int?,
+    val genre: String?,
+    val updatedAt: Long,
 )

@@ -1,37 +1,46 @@
 package app.onritsu.android.data
 
 import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
-import android.provider.OpenableColumns
+import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
 import app.onritsu.android.data.api.ImporterJobDto
 import app.onritsu.android.data.api.ImporterSearchItemDto
 import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.api.LibraryRecordDto
+import app.onritsu.android.data.api.LoginResponseDto
 import app.onritsu.android.data.api.LyricsResponseDto
 import app.onritsu.android.data.api.NowPlayingBodyDto
 import app.onritsu.android.data.api.OnritsuApiClient
-import app.onritsu.android.data.api.PlayEventUploadDto
-import app.onritsu.android.data.api.RemoteTrackDto
 import app.onritsu.android.data.api.ScanReportDto
 import app.onritsu.android.data.api.ServerStatusDto
 import app.onritsu.android.data.api.StatsResponseDto
-import app.onritsu.android.data.api.TopArtistStatDto
-import app.onritsu.android.data.api.TopTrackStatDto
 import app.onritsu.android.data.api.TrackPatchDto
+import app.onritsu.android.data.api.UploadFailureDto
 import app.onritsu.android.data.api.UploadResponseDto
+import app.onritsu.android.data.db.MAX_SQL_IDS
 import app.onritsu.android.data.db.OnritsuDatabase
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.PlaylistEntity
-import app.onritsu.android.data.db.PlaylistTrackEntity
+import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.data.db.TrackEntity
-import app.onritsu.android.data.local.CoreTagBridge
+import app.onritsu.android.data.local.ImportedFiles
+import app.onritsu.android.data.local.LocalLibrary
+import app.onritsu.android.data.local.LocalLoudnessAnalyzer
 import app.onritsu.android.data.local.LocalScanner
 import app.onritsu.android.data.local.LocalTagEdit
 import app.onritsu.android.data.local.LocalTagWriter
 import app.onritsu.android.data.local.LocalWaveformGenerator
+import app.onritsu.android.data.local.LoudnessBackfill
 import app.onritsu.android.data.local.TagWriteResult
+import androidx.room.withTransaction
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,14 +48,35 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
-class MusicRepository(private val context: Context) {
+class MusicRepository(
+    private val context: Context,
+    val db: OnritsuDatabase = OnritsuDatabase.get(context),
+    clientBuilder: OkHttpClient.Builder = OkHttpClient.Builder(),
+) {
     val prefs = Prefs(context)
-    val db = OnritsuDatabase.get(context)
     val dao = db.dao()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /** Results and errors of background work, shown by whichever screen is open. */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    /** Outlives every screen. */
+    private val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> report(e.readableMessage()) },
+    )
 
     private val _sessionExpired = MutableStateFlow(false)
     val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
@@ -54,25 +84,77 @@ class MusicRepository(private val context: Context) {
     val api = OnritsuApiClient(
         serverUrlProvider = { prefs.serverUrl },
         tokenProvider = { prefs.bearerToken },
-        onUnauthorized = { _sessionExpired.value = true },
+        onUnauthorized = { if (isServerConnected()) _sessionExpired.value = true },
+        clientBuilder = clientBuilder,
     )
+
+    private val offline = OfflineStore(context, api, dao)
+    private val playlistEdits = PlaylistEdits(db) { api.isConfigured() }
+    private val sync = ServerSync(db, api, offline, playlistEdits, ::report)
+    private val backup = LibraryBackup(db, prefs, playlistEdits)
+    private val lyrics = LyricsSource(context, dao, api, prefs)
+
     private val scanner = LocalScanner(context)
+    private val importedFiles = ImportedFiles(context, scanner.importedDir)
     private val localWaveforms = LocalWaveformGenerator(context)
-    private val offlineDir = File(context.filesDir, "offline_audio").apply { mkdirs() }
-    private val offlineCoversDir = File(context.filesDir, "offline_covers").apply { mkdirs() }
-
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
-
-    /** Results and errors of background work, shown by whichever screen is open. */
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
-
-    private val _downloads = MutableStateFlow(TransferState())
-    val downloads: StateFlow<TransferState> = _downloads.asStateFlow()
-
-    private val _uploads = MutableStateFlow(TransferState())
-    val uploads: StateFlow<TransferState> = _uploads.asStateFlow()
-
+    private val localLibrary = LocalLibrary(db, scanner) { trackId, oldCover ->
+        localWaveforms.forget(trackId)
+        oldCover?.let { scanner.deleteCover(it) }
+    }
+    private val loudness = LoudnessBackfill(context, dao, appScope, LocalLoudnessAnalyzer(context)) { prefs.evenVolume }
     val tagWriter = LocalTagWriter(context)
+
+    private val evenVolumeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Prefs.KEY_EVEN_VOLUME) loudness.start()
+    }
+
+    private class DownloadItem(val track: TrackEntity)
+
+    private val downloadsRequested = AtomicBoolean(false)
+
+    @Volatile
+    private var downloadError: Throwable? = null
+    private val downloadQueue = TransferQueue<DownloadItem>(
+        scope = appScope,
+        parallelism = 3,
+        keyOf = { it.track.id },
+        onBatchStart = { downloadError = null },
+        onItemFailed = { _, error -> downloadError = downloadError ?: error },
+        onBatchDone = { result ->
+            // Refreshing outdated copies after a sync is nobody's request, so it stays quiet.
+            if (downloadsRequested.getAndSet(false)) {
+                reportBatch("Saved ${result.done} offline", result.failed, downloadError?.readableMessage())
+            }
+        },
+        transfer = { offline.download(it.track) },
+    )
+    val downloads: StateFlow<TransferState> = downloadQueue.state
+
+    private val uploadResult = MutableStateFlow(UploadResponseDto())
+    private val _lastUpload = MutableStateFlow<UploadResponseDto?>(null)
+
+    /** Merged result of the last upload batch, null while the first one or a new one is running. */
+    val lastUpload: StateFlow<UploadResponseDto?> = _lastUpload.asStateFlow()
+
+    private val uploadQueue = TransferQueue<UploadItem>(
+        scope = appScope,
+        parallelism = 2,
+        keyOf = { "${it.libraryId}|${it.subfolder}|${it.uri}" },
+        onBatchStart = {
+            uploadResult.value = UploadResponseDto()
+            _lastUpload.value = null
+        },
+        onItemFailed = { item, error ->
+            addUploadResult(uploadFailure(item.uri, error))
+            context.releaseReadAccess(item.uri)
+        },
+        onBatchDone = { finishUploads() },
+        transfer = { item ->
+            addUploadResult(upload(item))
+            context.releaseReadAccess(item.uri)
+        },
+    )
+    val uploads: StateFlow<TransferState> = uploadQueue.state
 
     val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
     val offlineTracks: Flow<List<TrackEntity>> = dao.observeOfflineTracks()
@@ -82,8 +164,33 @@ class MusicRepository(private val context: Context) {
     val neverPlayedTracks: Flow<List<TrackEntity>> = dao.observeNeverPlayedTracks()
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
 
+    /** Recently played and random songs, in an order that does not change while a screen shows it. */
+    val quickPlayTracks: Flow<List<TrackEntity>> = QuickPlayMix(dao).tracks
+
+    private val startupDone = AtomicBoolean(false)
+
+    init {
+        prefs.registerListener(evenVolumeListener)
+        // The first read goes through the Keystore, which must not happen on the main thread later.
+        appScope.launch(Dispatchers.IO) { prefs.bearerToken }
+    }
+
     fun observePlaylistTracks(playlistId: String): Flow<List<TrackEntity>> =
         dao.observePlaylistTracks(playlistId)
+
+    private fun report(message: String) {
+        _messages.tryEmit(message)
+    }
+
+    private fun reportBatch(done: String, failed: Int, reason: String?) {
+        val failure = if (failed > 0) " ($failed failed${reason?.let { ": $it" }.orEmpty()})" else ""
+        report(done + failure)
+    }
+
+    /** Lets [block] finish even when the screen that asked for it goes away. */
+    private suspend fun <T> toTheEnd(block: suspend () -> T): T = appScope.async { block() }.await()
+
+    // Server session
 
     fun isServerConnected(): Boolean = api.isConfigured()
 
@@ -92,501 +199,465 @@ class MusicRepository(private val context: Context) {
     }
 
     suspend fun loginServer(serverUrl: String, username: String, password: String): Result<String> =
-        runCatching {
-            val res = api.login(serverUrl, username, password)
-            val tok = res.token ?: error("Server did not return a Bearer token")
-            prefs.serverUrl = serverUrl
-            prefs.bearerToken = tok
-            prefs.username = res.user.username
-            prefs.userRole = res.user.role
-            _sessionExpired.value = false
-            syncFromServer().getOrThrow()
-            res.user.username
-        }
+        resultOf { startSession(serverUrl, api.login(serverUrl, username, password)) }
 
     suspend fun registerServer(
         serverUrl: String,
         inviteCode: String,
         username: String,
         password: String,
-    ): Result<String> = runCatching {
-        val res = api.register(serverUrl, inviteCode, username, password)
-        val tok = res.token ?: error("Server did not return a Bearer token")
-        prefs.serverUrl = serverUrl
-        prefs.bearerToken = tok
-        prefs.username = res.user.username
-        prefs.userRole = res.user.role
-        _sessionExpired.value = false
-        syncFromServer().getOrThrow()
-        res.user.username
-    }
+    ): Result<String> =
+        resultOf { startSession(serverUrl, api.register(serverUrl, inviteCode, username, password)) }
 
     /** Signs in again as the same user on the same server, keeping offline downloads. */
     suspend fun reconnectServer(password: String): Result<String> =
         loginServer(prefs.serverUrl, prefs.username.orEmpty(), password)
 
-    /** Downloads in app scope, so leaving the screen does not cancel the batch. */
-    fun enqueueDownloads(tracks: List<TrackEntity>) = Unit
+    private suspend fun startSession(serverUrl: String, res: LoginResponseDto): String {
+        val token = res.token ?: throw UserMessageException("Server did not return a token")
+        val account = "${serverUrl.trim().trimEnd('/').lowercase()}|${res.user.username.lowercase()}"
+        if (prefs.lastAccount != null && prefs.lastAccount != account) forgetServerPlaylists()
+        prefs.serverUrl = serverUrl
+        prefs.bearerToken = token
+        prefs.username = res.user.username
+        prefs.userRole = res.user.role
+        prefs.lastAccount = account
+        _sessionExpired.value = false
+        syncFromServer().onFailure { report("Sync failed: ${it.readableMessage()}") }
+        return res.user.username
+    }
 
-    fun cancelDownloads() = Unit
-
-    /** Uploads in app scope, so leaving the screen does not cancel the batch. */
-    fun enqueueUploads(libraryId: String, uris: List<Uri>, subfolder: String = "") = Unit
-
-    /** Runs the startup scan and server sync once per process, not once per activity. */
-    fun startupRefresh() = Unit
-
-    suspend fun addLocalFolder(uri: Uri): Result<Int> = runCatching { 0 }
-
-    suspend fun removeLocalFolder(uri: String): Result<Unit> = runCatching { }
-
-    /** Writes playlists, favorites and play history to [target]; returns the number of entries. */
-    suspend fun exportLibraryData(target: Uri): Result<Int> = runCatching { 0 }
-
-    suspend fun importLibraryData(source: Uri): Result<Int> = runCatching { 0 }
-
-    /** Edits tags inside an on-device file and updates its row on success. */
-    suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit): TagWriteResult =
-        tagWriter.write(track, edit)
-
-    suspend fun disconnectServer() {
+    /**
+     * With [keepDownloads] the saved tracks and the playlists they are in stay playable, and signing
+     * in to the same server again takes them over without another download.
+     */
+    suspend fun disconnectServer(keepDownloads: Boolean = false) {
+        downloadQueue.cancel()
+        cancelUploads()
         if (api.isConfigured()) {
-            runCatching { api.logout() }
+            withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { resultOf { api.logout() } }
         }
         prefs.clearServerSession()
         _sessionExpired.value = false
+        if (keepDownloads) {
+            db.withTransaction {
+                dao.deleteRemoteTracksWithoutFile()
+                dao.deleteRemotePlaylistsWithoutTracks()
+                dao.deleteOrphanPlaylistTracks()
+                dao.deleteOrphanPlaylistEdits()
+            }
+        } else {
+            forgetServerPlaylists()
+            dao.deleteAllRemoteTracks()
+            withContext(Dispatchers.IO) { offline.deleteAllFiles() }
+        }
+    }
+
+    /** Playlists that never reached the server were made on this device, so they stay. */
+    private suspend fun forgetServerPlaylists() = db.withTransaction {
+        dao.deleteAllPlaylistEdits()
+        dao.keepUnsyncedPlaylistsAsLocal()
+        dao.deleteAllRemotePlaylists()
+        dao.deleteOrphanPlaylistTracks()
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = resultOf {
+        try {
+            api.changePassword(currentPassword, newPassword)
+        } catch (e: ApiHttpException) {
+            if (e.message == "invalid_current_password") throw UserMessageException("Current password is wrong")
+            throw e
+        }
+    }
+
+    // Startup, scan and sync
+
+    /** Runs the startup scan and server sync once per process, not once per activity. */
+    fun startupRefresh() {
+        if (!startupDone.compareAndSet(false, true)) return
+        appScope.launch {
+            resultOf { withContext(Dispatchers.IO) { offline.deleteLeftovers() } }
+            withContext(Dispatchers.IO) { importedFiles.deleteLeftovers() }
+            scanLocalLibrary()
+            // Starting without a connection is normal, so only other problems are worth a message.
+            syncFromServer().onFailure {
+                if (it is ApiHttpException && it.statusCode != 401) report("Sync failed: ${it.readableMessage()}")
+            }
+        }
+    }
+
+    suspend fun scanLocalLibrary(): Int = toTheEnd {
+        resultOf { localLibrary.scan(prefs.localFolderUris) }
+            .onSuccess { loudness.start() }
+            .getOrElse {
+                report("Scan failed: ${it.readableMessage()}")
+                0
+            }
+    }
+
+    suspend fun syncFromServer(): Result<Int> = resultOf {
+        if (!api.isConfigured()) return@resultOf 0
+        val outcome = toTheEnd { sync.sync() }
+        downloadQueue.enqueue(outcome.toRefresh.map { DownloadItem(it) })
+        outcome.trackCount
+    }
+
+    /** Sends stored changes now. What cannot be sent stays stored for the next sync. */
+    private fun pushInBackground(push: suspend () -> Unit) {
+        if (api.isConfigured()) appScope.launch { resultOf { push() } }
+    }
+
+    // On-device folders
+
+    /** Returns the number of songs in the folder. */
+    suspend fun addLocalFolder(uri: Uri): Result<Int> = resultOf {
+        val resolver = context.contentResolver
+        val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            resolver.takePersistableUriPermission(uri, readWrite)
+        } catch (_: SecurityException) {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        prefs.localFolderUris += uri.toString()
+        scanLocalLibrary()
+        dao.getTracksBySource("local").count { it.localUri.orEmpty().startsWith("$uri/document/") }
+    }
+
+    /** The songs leave the library, but their favorites and plays return with the folder. */
+    suspend fun removeLocalFolder(uri: String): Result<Unit> = resultOf {
+        prefs.localFolderUris -= uri
+        runCatching {
+            val resolver = context.contentResolver
+            val held = resolver.persistedUriPermissions.firstOrNull { it.uri.toString() == uri }
+            var flags = 0
+            if (held?.isReadPermission == true) flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            if (held?.isWritePermission == true) flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            if (held != null) resolver.releasePersistableUriPermission(held.uri, flags)
+        }
+        scanLocalLibrary()
+    }
+
+    suspend fun importSharedAudioUris(uris: List<Uri>): Int = toTheEnd {
+        var imported = 0
+        var failure: Throwable? = null
         withContext(Dispatchers.IO) {
-            offlineDir.listFiles()?.forEach { runCatching { it.delete() } }
-            offlineCoversDir.listFiles()?.forEach { runCatching { it.delete() } }
-        }
-        dao.deleteAllRemoteTracks()
-        dao.deleteAllRemotePlaylists()
-    }
-
-    suspend fun scanLocalLibrary(): Int {
-        val existingLocal = dao.getTracksBySource("local").associateBy { it.id }
-        val result = scanner.scanAll(prefs.localFolderUris)
-        val scanned = result.tracks.map { t ->
-            val prev = existingLocal[t.id]
-            if (prev != null) {
-                t.copy(
-                    isFavorite = prev.isFavorite,
-                    playCount = prev.playCount,
-                    replayGainDb = prev.replayGainDb,
-                )
-            } else {
-                t
+            for (uri in uris) {
+                resultOf { importedFiles.import(uri) }
+                    .onSuccess { imported++ }
+                    .onFailure { failure = it }
             }
         }
-        val scannedIds = scanned.map { it.id }.toSet()
-
-        // Only prune stale rows belonging to sub-sources whose scan actually ran & succeeded,
-        // so missing permissions or transient SAF unmount never wipes existing local tracks.
-        val staleIds = existingLocal.keys.filter { id ->
-            if (id in scannedIds) return@filter false
-            when {
-                id.startsWith(LocalScanner.PREFIX_IMPORTED) -> result.importedScanned
-                id.startsWith(LocalScanner.PREFIX_SAF) -> result.safScanned
-                id.startsWith(LocalScanner.PREFIX_MEDIASTORE) -> result.mediaStoreScanned
-                else -> result.importedScanned && result.safScanned && result.mediaStoreScanned
-            }
-        }
-        if (staleIds.isNotEmpty()) dao.deleteTracksByIds(staleIds)
-        if (scanned.isNotEmpty()) dao.upsertTracks(scanned)
-        return scanned.size
+        if (imported > 0) scanLocalLibrary()
+        failure?.let { report("${uris.size - imported} not imported: ${it.readableMessage()}") }
+        imported
     }
 
-    suspend fun syncFromServer(): Result<Int> = runCatching {
-        if (!api.isConfigured()) return@runCatching 0
+    // Backup
 
-        // 1. Flush offline play events and offline favorite toggles queued while disconnected.
-        flushPendingPlays()
-        flushPendingFavorites()
-
-        // 2. Paginate through all remote tracks so libraries > 5000 tracks sync completely.
-        val allDtos = mutableListOf<RemoteTrackDto>()
-        val pageSize = 1000
-        var offset = 0
-        while (true) {
-            val page = api.tracks(limit = pageSize, offset = offset).tracks
-            allDtos += page
-            if (page.size < pageSize) break
-            offset += page.size
-        }
-
-        val existingRemote = dao.getTracksBySource("remote").associateBy { it.id }
-        val remoteTracks = allDtos.map { dto ->
-            val id = "remote_${dto.id}"
-            val prev = existingRemote[id]
-            val validOffline = prev?.offlinePath?.takeIf { File(it).isFile }
-            val validCover = prev?.coverPath?.takeIf { File(it).isFile }
-            val keepPendingFav = prev?.pendingFavoriteSync == true
-            TrackEntity(
-                id = id,
-                source = "remote",
-                remoteId = dto.id,
-                libraryId = dto.libraryId,
-                offlinePath = validOffline,
-                relPath = dto.relPath,
-                format = dto.format,
-                durationMs = dto.durationMs,
-                bitrateKbps = dto.bitrateKbps,
-                title = dto.title,
-                artist = dto.artist,
-                albumArtist = dto.albumArtist,
-                album = dto.album,
-                trackNumber = dto.trackNumber,
-                discNumber = dto.discNumber,
-                year = dto.year,
-                genre = dto.genre,
-                hasCover = dto.hasCover,
-                coverPath = validCover,
-                replayGainDb = dto.replayGainDb,
-                isFavorite = if (keepPendingFav) prev!!.isFavorite else dto.isFavorite,
-                pendingFavoriteSync = keepPendingFav,
-                playCount = maxOf(dto.playCount, prev?.playCount ?: 0),
-                createdAt = dto.createdAt,
-                updatedAt = System.currentTimeMillis() / 1000L,
-            )
-        }
-
-        val remoteIds = remoteTracks.map { it.id }.toSet()
-        val stale = existingRemote.keys.filter { it !in remoteIds }
-        if (stale.isNotEmpty()) dao.deleteTracksByIds(stale)
-        if (remoteTracks.isNotEmpty()) dao.upsertTracks(remoteTracks)
-
-        // 3. Sync remote playlists & track membership (preserving local playlists untouched).
-        val remotePls = api.playlists().playlists
-        dao.deleteAllRemotePlaylists()
-        val plEntities = remotePls.map { p ->
-            PlaylistEntity(
-                id = "remote_pl_${p.id}",
-                source = "remote",
-                remoteId = p.id,
-                name = p.name,
-                sortOrder = p.sortOrder,
-                updatedAt = p.updatedAt,
-            )
-        }
-        dao.upsertPlaylists(plEntities)
-        for (p in remotePls) {
-            runCatching {
-                val detail = api.getPlaylist(p.id)
-                val plLocalId = "remote_pl_${p.id}"
-                dao.clearPlaylistTracks(plLocalId)
-                val now = System.currentTimeMillis() / 1000L
-                val entries = detail.tracks.mapIndexed { idx, t ->
-                    PlaylistTrackEntity(
-                        playlistId = plLocalId,
-                        trackId = "remote_${t.id}",
-                        position = idx,
-                        addedAt = now,
-                    )
-                }
-                if (entries.isNotEmpty()) dao.upsertPlaylistTracks(entries)
+    /** Writes playlists, favorites, play history and settings to [target]; returns the number of entries. */
+    suspend fun exportLibraryData(target: Uri): Result<Int> = resultOf {
+        toTheEnd {
+            val data = backup.export()
+            withContext(Dispatchers.IO) {
+                val out = context.contentResolver.openOutputStream(target, "wt") ?: throw FileNotFoundException()
+                out.use { it.write(LibraryBackup.encode(data).toByteArray()) }
             }
+            data.entryCount
         }
-
-        remoteTracks.size
     }
 
-    suspend fun fetchServerLibraries(): Result<List<LibraryRecordDto>> = runCatching {
-        if (!api.isConfigured()) return@runCatching emptyList()
+    suspend fun importLibraryData(source: Uri): Result<Int> = resultOf {
+        toTheEnd {
+            val text = withContext(Dispatchers.IO) {
+                val input = context.contentResolver.openInputStream(source) ?: throw FileNotFoundException()
+                input.use { it.readBytes().decodeToString() }
+            }
+            val count = backup.import(LibraryBackup.decode(text))
+            // Finds the files of songs the backup knew under another address.
+            scanLocalLibrary()
+            pushInBackground {
+                sync.pushFavorites()
+                sync.pushPlays()
+                sync.pushPlaylistEdits()
+            }
+            count
+        }
+    }
+
+    // Server administration
+
+    suspend fun fetchServerLibraries(): Result<List<LibraryRecordDto>> = resultOf {
+        if (!api.isConfigured()) return@resultOf emptyList()
         api.libraries().libraries
     }
 
-    suspend fun fetchServerStatus(): Result<ServerStatusDto> = runCatching {
-        api.status()
-    }
+    suspend fun fetchServerStatus(): Result<ServerStatusDto> = resultOf { api.status() }
 
-    suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = runCatching {
-        api.changePassword(currentPassword, newPassword)
-    }
-
-    suspend fun fetchImporters(): Result<List<ImporterSummaryDto>> = runCatching {
-        if (!api.isConfigured()) return@runCatching emptyList()
+    suspend fun fetchImporters(): Result<List<ImporterSummaryDto>> = resultOf {
+        if (!api.isConfigured()) return@resultOf emptyList()
         api.importers().importers
     }
 
     suspend fun createImporter(name: String, baseUrl: String, sharedSecret: String?): Result<ImporterSummaryDto> =
-        runCatching { api.createImporter(name, baseUrl, sharedSecret) }
+        resultOf { api.createImporter(name, baseUrl, sharedSecret) }
 
     suspend fun deleteImporter(id: String): Result<Unit> =
-        runCatching { api.deleteImporter(id) }
+        resultOf { api.deleteImporter(id) }
 
     suspend fun searchImporter(importerId: String, query: String): Result<List<ImporterSearchItemDto>> =
-        runCatching { api.importerSearch(importerId, query).items }
+        resultOf { api.importerSearch(importerId, query).items }
 
     suspend fun triggerImporter(
         importerId: String,
         libraryId: String,
         itemId: String? = null,
         url: String? = null,
-    ): Result<String?> = runCatching {
+    ): Result<String?> = resultOf {
         api.importerTrigger(importerId, libraryId, itemId, url).jobId
     }
 
     suspend fun fetchImporterJobs(importerId: String): Result<List<ImporterJobDto>> =
-        runCatching { api.importerJobs(importerId).jobs }
+        resultOf { api.importerJobs(importerId).jobs }
+
+    suspend fun scanServerLibrary(libraryId: String): Result<ScanReportDto> = resultOf {
+        val report = api.scanLibrary(libraryId)
+        syncFromServer()
+        report
+    }
+
+    // Uploads
+
+    /** Uploads in app scope, so leaving the screen does not cancel the batch. */
+    fun enqueueUploads(libraryId: String, uris: List<Uri>, subfolder: String = "") {
+        context.holdReadAccess(uris)
+        uploadQueue.enqueue(uris.map { UploadItem(libraryId, it, subfolder) })
+    }
+
+    /** Stops the running batch. What was uploaded so far is in [lastUpload]. */
+    fun cancelUploads() {
+        if (!uploads.value.isActive) return
+        uploadQueue.cancel()
+        appScope.launch { finishUploads(cancelled = true) }
+    }
+
+    private suspend fun upload(item: UploadItem): UploadResponseDto {
+        val body = UriRequestBody(context.contentResolver, item.uri)
+        val name = importedFiles.nameOf(item.uri)
+        val res = api.uploadFile(item.libraryId, name, body, item.subfolder)
+        // Servers before the duplicate check answer 200 with only a failed name.
+        if (res.uploaded.isEmpty() && res.duplicates.isEmpty() && res.failed.isNotEmpty()) {
+            val reason = res.failedDetails.firstOrNull()?.let { serverErrorText(it.error) }
+            throw UserMessageException(reason ?: "Upload failed")
+        }
+        return res
+    }
+
+    private fun uploadFailure(uri: Uri, error: Throwable): UploadResponseDto {
+        val refused = (error as? ApiHttpException)?.let { OnritsuApiClient.parseUploadError(it.body) }
+        if (refused != null && refused.failedDetails.isNotEmpty()) return refused
+        val name = importedFiles.nameOf(uri)
+        return UploadResponseDto(
+            failed = listOf(name),
+            failedDetails = listOf(UploadFailureDto(name, error.readableMessage())),
+        )
+    }
+
+    private fun addUploadResult(res: UploadResponseDto) = uploadResult.update {
+        UploadResponseDto(
+            uploaded = it.uploaded + res.uploaded,
+            duplicates = it.duplicates + res.duplicates,
+            failed = it.failed + res.failed,
+            failedDetails = it.failedDetails + res.failedDetails,
+        )
+    }
+
+    private suspend fun finishUploads(cancelled: Boolean = false) {
+        val result = uploadResult.value
+        _lastUpload.value = result
+        if (!cancelled) {
+            val known = if (result.duplicates.isEmpty()) "" else ", ${result.duplicates.size} already there"
+            reportBatch(
+                "Uploaded ${result.uploaded.size}$known",
+                result.failed.size,
+                result.failedDetails.firstOrNull()?.let { serverErrorText(it.error) },
+            )
+        }
+        if (result.uploaded.isNotEmpty()) syncFromServer()
+    }
 
     suspend fun uploadAudioUrisToServer(
         libraryId: String,
         uris: List<Uri>,
         subfolder: String = "",
-    ): Result<UploadResponseDto> = runCatching {
-        val staged = withContext(Dispatchers.IO) {
-            val tmpDir = File(context.cacheDir, "upload_${UUID.randomUUID()}").apply { mkdirs() }
-            val pairs = mutableListOf<Pair<String, File>>()
-            for (uri in uris) {
-                val rawName = queryFileName(uri) ?: "upload_${System.currentTimeMillis()}.opus"
-                val safeName = rawName.replace(Regex("""[/\\:*?"<>|]"""), "_")
-                val tmpFile = File(tmpDir, safeName)
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tmpFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                if (tmpFile.isFile && tmpFile.length() > 0L) {
-                    pairs += safeName to tmpFile
-                }
-            }
-            tmpDir to pairs
+    ): Result<UploadResponseDto> = resultOf {
+        uploadResult.value = UploadResponseDto()
+        for (uri in uris) {
+            resultOf { upload(UploadItem(libraryId, uri, subfolder)) }
+                .onSuccess { addUploadResult(it) }
+                .onFailure { addUploadResult(uploadFailure(uri, it)) }
         }
-        try {
-            require(staged.second.isNotEmpty()) { "No readable audio files selected" }
-            val res = api.uploadFilesToLibrary(libraryId, staged.second, subfolder)
-            syncFromServer()
-            res
-        } finally {
-            withContext(Dispatchers.IO) { runCatching { staged.first.deleteRecursively() } }
-        }
+        val result = uploadResult.value
+        if (result.uploaded.isNotEmpty()) syncFromServer()
+        result
     }
 
-    suspend fun scanServerLibrary(libraryId: String): Result<ScanReportDto> = runCatching {
-        val rep = api.scanLibrary(libraryId)
-        syncFromServer()
-        rep
+    // Offline copies
+
+    /** Downloads in app scope, so leaving the screen does not cancel the batch. */
+    fun enqueueDownloads(tracks: List<TrackEntity>) {
+        val wanted = tracks.filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+        if (wanted.isEmpty()) return
+        downloadsRequested.set(true)
+        downloadQueue.enqueue(wanted.map { DownloadItem(it) })
+    }
+
+    fun cancelDownloads() {
+        downloadsRequested.set(false)
+        downloadQueue.cancel()
     }
 
     suspend fun downloadTracksOffline(tracks: List<TrackEntity>): Pair<Int, Int> {
-        var downloaded = 0
-        var failed = 0
-        for (t in tracks) {
-            if (t.remoteId == null || !t.offlinePath.isNullOrBlank()) continue
-            if (downloadTrackOffline(t).isSuccess) downloaded++ else failed++
-        }
-        return downloaded to failed
+        val results = tracks.filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+            .map { downloadTrackOffline(it).isSuccess }
+        return results.count { it } to results.count { !it }
     }
 
-    suspend fun downloadTrackOffline(track: TrackEntity): Result<File> = runCatching {
-        val remoteId = track.remoteId ?: error("Track is already local")
-        val ext = track.format.ifBlank { "opus" }
-        val dest = File(offlineDir, "$remoteId.$ext")
-        api.downloadFile(api.fileUrl(remoteId), dest)
-        var coverPath = track.coverPath
-        if (track.hasCover) {
-            val coverFile = File(offlineCoversDir, "$remoteId.jpg")
-            runCatching {
-                api.downloadFile(api.coverUrl(remoteId, 512), coverFile)
-                coverPath = coverFile.absolutePath
-            }
-        }
-        dao.upsertTrack(track.copy(offlinePath = dest.absolutePath, coverPath = coverPath))
-        dest
-    }
+    suspend fun downloadTrackOffline(track: TrackEntity): Result<File> =
+        resultOf { offline.download(track) }
 
-    suspend fun removeOfflineCopy(track: TrackEntity) {
-        track.offlinePath?.let { runCatching { File(it).delete() } }
-        dao.setOfflinePath(track.id, null)
-    }
+    suspend fun removeOfflineCopy(track: TrackEntity) = offline.remove(track)
 
-    suspend fun importSharedAudioUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
-        var imported = 0
-        for (uri in uris) {
-            val ok = runCatching {
-                val name = queryFileName(uri) ?: "shared_${System.currentTimeMillis()}.opus"
-                val safe = name.replace(Regex("""[/\\:*?"<>|]"""), "_")
-                val target = File(scanner.importedDir, safe)
-                val input = context.contentResolver.openInputStream(uri) ?: return@runCatching false
-                input.use { stream ->
-                    target.outputStream().use { output ->
-                        val copied = stream.copyTo(output)
-                        copied > 0L
-                    }
-                }
-            }.getOrDefault(false)
-            if (ok) imported++
-        }
-        if (imported > 0) scanLocalLibrary()
-        imported
-    }
+    // Favorites
 
-    private fun queryFileName(uri: Uri): String? {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { c ->
-                if (c.moveToFirst()) return c.getString(0)
-            }
-        return uri.lastPathSegment?.substringAfterLast('/')
-    }
-
-    suspend fun toggleFavorite(track: TrackEntity) {
+    suspend fun toggleFavorite(track: TrackEntity): Result<Unit> = resultOf {
         val next = !track.isFavorite
-        val needsRemoteSync = track.remoteId != null
-        dao.setFavorite(track.id, next, pendingSync = needsRemoteSync)
-        if (needsRemoteSync && api.isConfigured()) {
-            val synced = runCatching { api.setFavorite(track.remoteId!!, next) }.isSuccess
-            if (synced) {
-                dao.clearPendingFavoriteSync(track.id)
-            }
-        }
-    }
-
-    private suspend fun flushPendingFavorites() {
-        if (!api.isConfigured()) return
-        val pending = dao.getPendingFavoriteTracks()
-        for (t in pending) {
-            val rid = t.remoteId ?: continue
-            val ok = runCatching { api.setFavorite(rid, t.isFavorite) }.isSuccess
-            if (ok) {
-                dao.clearPendingFavoriteSync(t.id)
-            }
-        }
-    }
-
-    suspend fun createPlaylist(name: String): PlaylistEntity {
-        val clean = name.trim()
-        val now = System.currentTimeMillis() / 1000L
-        if (api.isConfigured()) {
-            val created = runCatching { api.createPlaylist(clean) }.getOrNull()
-            if (created != null) {
-                val ent = PlaylistEntity(
-                    id = "remote_pl_${created.id}",
-                    source = "remote",
-                    remoteId = created.id,
-                    name = created.name,
-                    sortOrder = created.sortOrder,
-                    updatedAt = created.updatedAt,
-                )
-                dao.upsertPlaylist(ent)
-                return ent
-            }
-        }
-        val ent = PlaylistEntity(
-            id = "local_pl_${UUID.randomUUID()}",
-            source = "local",
-            name = clean,
-            updatedAt = now,
+        val changed = dao.setFavorite(
+            trackId = track.id,
+            favorite = next,
+            favoritedAt = if (next) System.currentTimeMillis() else 0L,
+            pendingSync = track.remoteId != null,
         )
-        dao.upsertPlaylist(ent)
-        return ent
+        if (changed == 0) throw UserMessageException("Track is no longer in the library")
+        if (track.remoteId != null) pushInBackground { sync.pushFavorites() }
     }
 
-    suspend fun findTrack(trackId: String): TrackEntity? =
-        dao.getTrackById(trackId) ?: dao.getTrackById("remote_$trackId")
+    // Playlists. Changes apply here at once and are stored for the server until it has them.
+
+    /** The result has a [PlaylistEntity.remoteId] when the server took the playlist right away. */
+    suspend fun createPlaylist(name: String): PlaylistEntity = createPlaylistOf(name, emptyList())
 
     suspend fun createPlaylistWithTracks(name: String, tracks: List<TrackEntity>): Result<PlaylistEntity> =
-        runCatching {
-            val clean = name.trim()
-            require(clean.isNotEmpty()) { "Playlist name cannot be empty" }
-            val created = createPlaylist(clean)
-            if (tracks.isNotEmpty()) {
-                reorderPlaylistTracks(created, tracks)
-            }
-            created
-        }
+        resultOf { createPlaylistOf(name, tracks.map { it.id }) }
 
-    suspend fun renamePlaylist(playlist: PlaylistEntity, newName: String): Result<Unit> = runCatching {
-        val clean = newName.trim()
-        require(clean.isNotEmpty()) { "Playlist name cannot be empty" }
-        val now = System.currentTimeMillis() / 1000L
-        if (playlist.remoteId != null && api.isConfigured()) {
-            api.renamePlaylist(playlist.remoteId, clean)
+    private suspend fun createPlaylistOf(name: String, trackIds: List<String>): PlaylistEntity {
+        val playlist = db.withTransaction {
+            playlistEdits.create(name).also { playlistEdits.add(it.id, trackIds) }
         }
-        dao.renamePlaylist(playlist.id, clean, now)
+        if (!api.isConfigured()) return playlist
+        val push = appScope.async { resultOf { sync.pushPlaylistEdits() } }
+        withTimeoutOrNull(CREATE_TIMEOUT_MS) { push.await() }
+        return dao.getPlaylistById(playlist.id) ?: playlist
     }
 
-    suspend fun importM3u8(name: String, content: String): Result<ImportM3u8ResponseDto> = runCatching {
-        val clean = name.trim()
-        require(clean.isNotEmpty() && content.isNotBlank()) { "Playlist name and M3U8 content are required" }
-        if (api.isConfigured()) {
-            val res = api.importM3u8(clean, content)
-            syncFromServer()
-            return@runCatching res
-        }
-        // Offline local M3U8 matcher
-        val allLocal = dao.getTracksBySource("local")
-        val byRel = allLocal.associateBy { it.relPath.lowercase() }
-        val byBase = allLocal.associateBy { it.relPath.substringAfterLast('/').lowercase() }
-        val matched = mutableListOf<TrackEntity>()
-        var unmatched = 0
-        for (rawLine in content.lines()) {
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            val norm = line.replace('\\', '/').trimStart('/').lowercase()
-            val base = norm.substringAfterLast('/')
-            val hit = byRel[norm] ?: byBase[base]
-            if (hit != null && matched.none { it.id == hit.id }) {
-                matched += hit
-            } else if (hit == null) {
-                unmatched++
+    suspend fun renamePlaylist(playlist: PlaylistEntity, newName: String): Result<Unit> =
+        changePlaylist { playlistEdits.rename(playlist.id, newName) }
+
+    /** On-device songs stay in a server playlist as entries of this device. */
+    suspend fun addTrackToPlaylist(playlist: PlaylistEntity, track: TrackEntity): Result<Unit> =
+        changePlaylist {
+            if (playlistEdits.add(playlist.id, listOf(track.id)) == 0) {
+                throw UserMessageException("Already in ${playlist.name}")
             }
         }
-        val created = createPlaylist(clean)
-        val now = System.currentTimeMillis() / 1000L
-        if (matched.isNotEmpty()) {
-            dao.upsertPlaylistTracks(
-                matched.mapIndexed { idx, t ->
-                    PlaylistTrackEntity(created.id, t.id, idx, now)
-                },
+
+    suspend fun removeTrackFromPlaylist(playlist: PlaylistEntity, track: TrackEntity): Result<Unit> =
+        changePlaylist { playlistEdits.remove(playlist.id, track.id) }
+
+    suspend fun reorderPlaylistTracks(playlist: PlaylistEntity, orderedTracks: List<TrackEntity>): Result<Unit> =
+        changePlaylist { playlistEdits.reorder(playlist.id, orderedTracks.map { it.id }) }
+
+    suspend fun deletePlaylist(playlist: PlaylistEntity): Result<Unit> =
+        changePlaylist { playlistEdits.delete(playlist.id) }
+
+    private suspend fun changePlaylist(change: suspend () -> Unit): Result<Unit> = resultOf {
+        change()
+        pushInBackground { sync.pushPlaylistEdits() }
+    }
+
+    suspend fun importM3u8(name: String, content: String): Result<ImportM3u8ResponseDto> = resultOf {
+        val clean = name.trim()
+        if (clean.isEmpty()) throw UserMessageException("Playlist name cannot be empty")
+        if (content.isBlank()) throw UserMessageException("Playlist file is empty")
+        if (api.isConfigured()) {
+            try {
+                val res = api.importM3u8(clean, content)
+                syncFromServer()
+                return@resultOf res
+            } catch (e: ApiHttpException) {
+                throw e
+            } catch (_: IOException) {
+                // Out of reach: match on this device and create the playlist later.
+            }
+        }
+        val library = (dao.getTracksBySource("remote") + dao.getTracksBySource("local"))
+        val match = withContext(Dispatchers.Default) { M3u8Matcher(library).match(content) }
+        val created = createPlaylistOf(clean, match.trackIds)
+        ImportM3u8ResponseDto(
+            playlistId = created.id,
+            name = created.name,
+            matched = match.trackIds.size,
+            unmatched = match.unmatched.size,
+            unmatchedEntries = match.unmatched.take(MAX_UNMATCHED_LISTED),
+        )
+    }
+
+    // Tags
+
+    /** Edits tags inside an on-device file and updates its row on success. Null clears a field. */
+    suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit): TagWriteResult {
+        val clean = edit.normalized()
+        val result = tagWriter.write(track, clean)
+        if (result == TagWriteResult.Done) {
+            dao.updateTags(
+                TagUpdate(
+                    id = track.id,
+                    title = clean.title,
+                    artist = clean.artist,
+                    albumArtist = clean.albumArtist,
+                    album = clean.album,
+                    trackNumber = clean.trackNumber,
+                    discNumber = clean.discNumber,
+                    year = clean.year,
+                    genre = clean.genre,
+                    updatedAt = System.currentTimeMillis() / 1000L,
+                ),
             )
         }
-        ImportM3u8ResponseDto(created.id, clean, matched.size, unmatched)
+        return result
     }
 
-    suspend fun addTrackToPlaylist(playlist: PlaylistEntity, track: TrackEntity) {
-        val pos = dao.getPlaylistTrackCount(playlist.id)
-        dao.upsertPlaylistTracks(
-            listOf(
-                PlaylistTrackEntity(
-                    playlistId = playlist.id,
-                    trackId = track.id,
-                    position = pos,
-                    addedAt = System.currentTimeMillis() / 1000L,
-                ),
+    /** Edits a server track. Null in [edit] clears the field. */
+    suspend fun editServerTags(
+        track: TrackEntity,
+        edit: LocalTagEdit,
+        coverBase64: String?,
+        coverMime: String?,
+        clearCover: Boolean,
+    ): Result<TrackEntity> = resultOf {
+        val remoteId = track.remoteId ?: throw UserMessageException("Not a server track")
+        if (!api.isConfigured()) throw UserMessageException("Not connected to a server")
+        val updated = api.patchTrack(
+            remoteId,
+            tagPatch(track, edit.normalized()).copy(
+                coverBase64 = coverBase64,
+                coverMime = coverMime,
+                clearCover = clearCover,
             ),
         )
-        if (playlist.remoteId != null && track.remoteId != null && api.isConfigured()) {
-            runCatching { api.appendPlaylistTracks(playlist.remoteId, listOf(track.remoteId)) }
-        }
-    }
-
-    suspend fun removeTrackFromPlaylist(playlist: PlaylistEntity, track: TrackEntity) {
-        dao.removeTrackFromPlaylist(playlist.id, track.id)
-        if (playlist.remoteId != null && track.remoteId != null && api.isConfigured()) {
-            runCatching { api.removePlaylistTracks(playlist.remoteId, listOf(track.remoteId)) }
-        }
-    }
-
-    suspend fun reorderPlaylistTracks(playlist: PlaylistEntity, orderedTracks: List<TrackEntity>) {
-        val now = System.currentTimeMillis() / 1000L
-        dao.clearPlaylistTracks(playlist.id)
-        if (orderedTracks.isNotEmpty()) {
-            dao.upsertPlaylistTracks(
-                orderedTracks.mapIndexed { idx, t ->
-                    PlaylistTrackEntity(playlist.id, t.id, idx, now)
-                },
-            )
-        }
-        if (playlist.remoteId != null && api.isConfigured()) {
-            val remoteIds = orderedTracks.mapNotNull { it.remoteId }
-            runCatching { api.replacePlaylistTracks(playlist.remoteId, remoteIds) }
-        }
-    }
-
-    suspend fun deletePlaylist(playlist: PlaylistEntity) {
-        dao.clearPlaylistTracks(playlist.id)
-        dao.deletePlaylist(playlist.id)
-        if (playlist.remoteId != null && api.isConfigured()) {
-            runCatching { api.deletePlaylist(playlist.remoteId) }
-        }
+        sync.applyEditedTrack(updated)
+        val row = dao.getTrackById(track.id) ?: throw UserMessageException("Track is no longer on the server")
+        if (OfflineStore.needsRefresh(row)) downloadQueue.enqueue(listOf(DownloadItem(row)))
+        row
     }
 
     suspend fun editTrackTags(
@@ -599,56 +670,17 @@ class MusicRepository(private val context: Context) {
         coverBase64: String? = null,
         coverMime: String? = null,
         clearCover: Boolean = false,
-    ): Result<TrackEntity> = runCatching {
-        if (track.remoteId != null && api.isConfigured()) {
-            val updated = api.patchTrack(
-                track.remoteId,
-                TrackPatchDto(
-                    title = title,
-                    artist = artist,
-                    album = album.orEmpty(),
-                    year = year,
-                    genre = genre.orEmpty(),
-                    coverBase64 = coverBase64,
-                    coverMime = coverMime,
-                    clearCover = clearCover,
-                ),
-            )
-            // Invalidate cached offline cover file when cover changed or cleared.
-            val nextCoverPath = if (clearCover || coverBase64 != null) {
-                track.coverPath?.let { runCatching { File(it).delete() } }
-                null
-            } else {
-                track.coverPath
-            }
-            val entity = track.copy(
-                title = updated.title,
-                artist = updated.artist,
-                album = updated.album,
-                year = updated.year,
-                genre = updated.genre,
-                hasCover = updated.hasCover,
-                coverPath = nextCoverPath,
-                updatedAt = System.currentTimeMillis() / 1000L,
-            )
-            dao.upsertTrack(entity)
-            entity
-        } else {
-            val path = track.offlinePath
-                ?: error("Direct tag editing requires an imported/offline file on disk or a connected server")
-            CoreTagBridge.writeLocalTags(path, title, artist, album, year, genre).getOrThrow()
-            val entity = track.copy(
-                title = title,
-                artist = artist,
-                album = album,
-                year = year,
-                genre = genre,
-                updatedAt = System.currentTimeMillis() / 1000L,
-            )
-            dao.upsertTrack(entity)
-            entity
+    ): Result<TrackEntity> {
+        val edit = LocalTagEdit(title, artist, album, track.albumArtist, track.trackNumber, track.discNumber, year, genre)
+        if (track.remoteId != null) return editServerTags(track, edit, coverBase64, coverMime, clearCover)
+        return when (val result = editLocalTags(track, edit)) {
+            TagWriteResult.Done -> resultOf { dao.getTrackById(track.id) ?: track }
+            is TagWriteResult.NeedsConsent -> Result.failure(UserMessageException("No write access to this file"))
+            is TagWriteResult.Failed -> Result.failure(UserMessageException(result.message))
         }
     }
+
+    // Plays, now playing and stats
 
     suspend fun recordPlay(
         track: TrackEntity,
@@ -659,49 +691,28 @@ class MusicRepository(private val context: Context) {
         skipped: Boolean,
     ) {
         if (listenedMs < 8_000L) return
-        val event = PlayEventEntity(
-            id = UUID.randomUUID().toString(),
-            trackId = track.id,
-            remoteTrackId = track.remoteId,
-            startedAt = startedAtSec,
-            listenedMs = listenedMs,
-            durationMs = durationMs,
-            completed = completed,
-            skipped = skipped,
-            synced = track.remoteId == null,
-        )
-        dao.insertPlayEvent(event)
-        dao.incrementPlayCount(track.id)
-        flushPendingPlays()
-    }
-
-    suspend fun flushPendingPlays() {
-        if (!api.isConfigured()) return
-        val pending = dao.getUnsyncedRemotePlays()
-        if (pending.isEmpty()) return
-        val dtoList = pending.mapNotNull { ev ->
-            val rid = ev.remoteTrackId ?: return@mapNotNull null
-            PlayEventUploadDto(
-                id = ev.id,
-                trackId = rid,
-                startedAt = ev.startedAt,
-                listenedMs = ev.listenedMs,
-                durationMs = ev.durationMs,
-                completed = ev.completed,
-                skipped = ev.skipped,
-                source = "android",
+        db.withTransaction {
+            dao.insertPlayEvent(
+                PlayEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    trackId = track.id,
+                    remoteTrackId = track.remoteId,
+                    startedAt = startedAtSec,
+                    listenedMs = listenedMs,
+                    durationMs = durationMs,
+                    completed = completed,
+                    skipped = skipped,
+                    synced = track.remoteId == null,
+                ),
             )
+            if (!skipped) dao.incrementPlayCount(track.id)
         }
-        if (dtoList.isEmpty()) return
-        runCatching {
-            api.recordPlays(dtoList)
-            dao.markPlaysSynced(pending.map { it.id })
-        }
+        pushInBackground { sync.pushPlays() }
     }
 
     suspend fun reportNowPlaying(track: TrackEntity?, positionMs: Long, speed: Float, playing: Boolean) {
         if (!api.isConfigured()) return
-        runCatching {
+        resultOf {
             api.postNowPlaying(
                 NowPlayingBodyDto(
                     trackId = track?.remoteId,
@@ -714,10 +725,37 @@ class MusicRepository(private val context: Context) {
         }
     }
 
+    suspend fun fetchStats(range: String): StatsResponseDto {
+        val now = System.currentTimeMillis()
+        val since = when (range) {
+            "week" -> now / 1000L - 7L * 86400L
+            "month" -> now / 1000L - 30L * 86400L
+            "year" -> now / 1000L - 365L * 86400L
+            else -> 0L
+        }
+        val events = dao.getPlaysSince(since)
+        val tracks = events.map { it.trackId }.distinct().chunked(MAX_SQL_IDS)
+            .flatMap { dao.getTracksByIds(it) }
+            .associateBy { it.id }
+        if (api.isConfigured()) {
+            val offsetMinutes = TimeZone.getDefault().getOffset(now) / 60_000
+            val server = resultOf { api.stats(range, offsetMinutes) }.getOrNull()
+            if (server != null) {
+                return PlayStats.merge(server, PlayStats.compute(range, events.filter { it.remoteTrackId == null }, tracks))
+            }
+        }
+        return PlayStats.compute(range, events, tracks)
+    }
+
+    suspend fun findTrack(trackId: String): TrackEntity? =
+        (dao.getTrackById(trackId) ?: dao.getTrackById("$REMOTE_ID_PREFIX$trackId"))?.takeIf { it.missingSince == null }
+
+    // Waveforms and lyrics
+
     suspend fun fetchWaveform(track: TrackEntity): List<Float>? {
         val remoteId = track.remoteId
         if (remoteId != null && api.isConfigured()) {
-            val remote = runCatching { api.waveform(remoteId) }.getOrNull()
+            val remote = resultOf { api.waveform(remoteId) }.getOrNull()
             if (!remote.isNullOrEmpty()) return remote
         }
         val localUri = track.offlinePath?.takeIf { File(it).isFile }?.let { Uri.fromFile(File(it)) }
@@ -726,134 +764,10 @@ class MusicRepository(private val context: Context) {
         return localWaveforms.getOrCompute(track.id, localUri, track.durationMs)
     }
 
-    suspend fun fetchLyrics(track: TrackEntity): LyricsResponseDto {
-        // 1. Check adjacent local .lrc and .txt sidecar files if track has an on-disk path.
-        val diskPath = track.offlinePath
-        if (!diskPath.isNullOrBlank()) {
-            val base = diskPath.substringBeforeLast('.')
-            val lrcFile = File("$base.lrc")
-            if (lrcFile.isFile) {
-                val content = withContext(Dispatchers.IO) { runCatching { lrcFile.readText() }.getOrNull() }
-                if (!content.isNullOrBlank()) {
-                    val synced = LrcParser.parse(content)
-                    return LyricsResponseDto(
-                        found = true,
-                        source = "local_lrc",
-                        instrumental = false,
-                        synced = synced,
-                        plain = if (synced.isEmpty()) content.trim() else synced.joinToString("\n") { it.text },
-                    )
-                }
-            }
-            val txtFile = File("$base.txt")
-            if (txtFile.isFile) {
-                val content = withContext(Dispatchers.IO) { runCatching { txtFile.readText() }.getOrNull() }
-                if (!content.isNullOrBlank()) {
-                    return LyricsResponseDto(
-                        found = true,
-                        source = "local_txt",
-                        instrumental = false,
-                        synced = emptyList(),
-                        plain = content.trim(),
-                    )
-                }
-            }
-        }
-        // 2. Ask Onritsu server if remote track & connected.
-        if (track.remoteId != null && api.isConfigured()) {
-            runCatching { return api.lyrics(track.remoteId, prefs.allowLrclib) }
-        }
-        return LyricsResponseDto(found = false, source = "none")
-    }
+    suspend fun fetchLyrics(track: TrackEntity): LyricsResponseDto = lyrics.fetch(track)
 
-    suspend fun fetchStats(range: String): StatsResponseDto {
-        val now = System.currentTimeMillis() / 1000L
-        val since = when (range) {
-            "week" -> now - 7L * 86400L
-            "month" -> now - 30L * 86400L
-            "year" -> now - 365L * 86400L
-            else -> 0L
-        }
-        val allLocalEvents = dao.getPlaysSince(since)
-
-        if (api.isConfigured()) {
-            val remoteStats = runCatching { api.stats(range) }.getOrNull()
-            if (remoteStats != null) {
-                // Merge local-only plays (tracks with no remoteId) so local listening is never hidden.
-                val localOnly = allLocalEvents.filter { it.remoteTrackId == null }
-                if (localOnly.isEmpty()) return remoteStats
-
-                val extraMs = localOnly.sumOf { it.listenedMs }
-                val extraCompleted = localOnly.count { it.completed }.toLong()
-                val mergedTracks = LinkedHashMap<String, TopTrackStatDto>()
-                remoteStats.topTracks.forEach { mergedTracks[it.trackId] = it }
-                localOnly.groupBy { it.trackId }.forEach { (tid, list) ->
-                    val t = dao.getTrackById(tid) ?: return@forEach
-                    mergedTracks[tid] = TopTrackStatDto(
-                        trackId = tid,
-                        title = t.title,
-                        artist = t.artist,
-                        plays = list.size.toLong(),
-                        listenedMs = list.sumOf { it.listenedMs },
-                    )
-                }
-                val mergedArtists = LinkedHashMap<String, TopArtistStatDto>()
-                remoteStats.topArtists.forEach { mergedArtists[it.artist] = it }
-                localOnly.groupBy { it.trackId }.forEach { (tid, list) ->
-                    val artist = dao.getTrackById(tid)?.artist ?: return@forEach
-                    val prev = mergedArtists[artist]
-                    mergedArtists[artist] = TopArtistStatDto(
-                        artist = artist,
-                        plays = (prev?.plays ?: 0L) + list.size.toLong(),
-                        listenedMs = (prev?.listenedMs ?: 0L) + list.sumOf { it.listenedMs },
-                    )
-                }
-                return StatsResponseDto(
-                    range = range,
-                    totalPlays = remoteStats.totalPlays + localOnly.size.toLong(),
-                    totalListenedMs = remoteStats.totalListenedMs + extraMs,
-                    completedPlays = remoteStats.completedPlays + extraCompleted,
-                    topTracks = mergedTracks.values.sortedByDescending { it.plays }.take(15),
-                    topArtists = mergedArtists.values.sortedByDescending { it.listenedMs }.take(15),
-                )
-            }
-        }
-
-        val totalMs = allLocalEvents.sumOf { it.listenedMs }
-        val completed = allLocalEvents.count { it.completed }.toLong()
-        val byTrack = allLocalEvents.groupBy { it.trackId }
-        val topTracks = byTrack.entries
-            .sortedByDescending { it.value.size }
-            .take(15)
-            .mapNotNull { (tid, list) ->
-                val t = dao.getTrackById(tid) ?: return@mapNotNull null
-                TopTrackStatDto(
-                    trackId = tid,
-                    title = t.title,
-                    artist = t.artist,
-                    plays = list.size.toLong(),
-                    listenedMs = list.sumOf { it.listenedMs },
-                )
-            }
-        val topArtists = topTracks
-            .groupBy { it.artist }
-            .map { (artist, list) ->
-                TopArtistStatDto(
-                    artist = artist,
-                    plays = list.sumOf { it.plays },
-                    listenedMs = list.sumOf { it.listenedMs },
-                )
-            }
-            .sortedByDescending { it.listenedMs }
-        return StatsResponseDto(
-            range = range,
-            totalPlays = allLocalEvents.size.toLong(),
-            totalListenedMs = totalMs,
-            completedPlays = completed,
-            topTracks = topTracks,
-            topArtists = topArtists,
-        )
-    }
+    // Addresses for the player and the image loader. Neither carries the token: the shared
+    // HTTP client adds it as a header.
 
     fun resolveAudioSourceUri(track: TrackEntity): Uri? {
         track.offlinePath?.takeIf { File(it).isFile }?.let { return Uri.fromFile(File(it)) }
@@ -865,15 +779,54 @@ class MusicRepository(private val context: Context) {
 
     fun resolveCoverModel(track: TrackEntity): Any? {
         track.coverPath?.takeIf { File(it).isFile }?.let { return File(it) }
-        val remoteId = track.remoteId ?: return null
-        if (!track.hasCover || !api.isConfigured()) return null
-        return api.coverUrl(remoteId, 512)
+        return coverUrl(track)
     }
 
     fun resolveArtworkUri(track: TrackEntity): Uri? {
         track.coverPath?.takeIf { File(it).isFile }?.let { return Uri.fromFile(File(it)) }
+        return coverUrl(track)?.let { Uri.parse(it) }
+    }
+
+    private fun coverUrl(track: TrackEntity): String? {
         val remoteId = track.remoteId ?: return null
         if (!track.hasCover || !api.isConfigured()) return null
-        return Uri.parse(api.coverUrl(remoteId, 512))
+        return api.coverUrl(remoteId, 512, track.coverHash)
+    }
+
+    companion object {
+        private const val LOGOUT_TIMEOUT_MS = 5_000L
+        private const val CREATE_TIMEOUT_MS = 5_000L
+        private const val MAX_UNMATCHED_LISTED = 200
+
+        fun LocalTagEdit.normalized() = copy(
+            title = title.trim(),
+            artist = artist.trim(),
+            album = album?.trim()?.ifEmpty { null },
+            albumArtist = albumArtist?.trim()?.ifEmpty { null },
+            genre = genre?.trim()?.ifEmpty { null },
+            year = year?.takeIf { it > 0 },
+            trackNumber = trackNumber?.takeIf { it > 0 },
+            discNumber = discNumber?.takeIf { it > 0 },
+        )
+
+        /** The server reads null as "unchanged", so emptied fields are named one by one. */
+        fun tagPatch(track: TrackEntity, edit: LocalTagEdit) = TrackPatchDto(
+            title = edit.title,
+            artist = edit.artist,
+            albumArtist = edit.albumArtist,
+            album = edit.album,
+            trackNumber = edit.trackNumber,
+            discNumber = edit.discNumber,
+            year = edit.year,
+            genre = edit.genre,
+            clearFields = buildList {
+                if (edit.album == null && track.album != null) add("album")
+                if (edit.albumArtist == null && track.albumArtist != null) add("album_artist")
+                if (edit.genre == null && track.genre != null) add("genre")
+                if (edit.year == null && track.year != null) add("year")
+                if (edit.trackNumber == null && track.trackNumber != null) add("track_number")
+                if (edit.discNumber == null && track.discNumber != null) add("disc_number")
+            },
+        )
     }
 }

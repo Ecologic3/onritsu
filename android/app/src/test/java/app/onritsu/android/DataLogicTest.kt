@@ -5,7 +5,6 @@ import app.onritsu.android.data.LrcParser
 import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.api.OnritsuApiClient
 import app.onritsu.android.data.db.TrackEntity
-import app.onritsu.android.data.local.LocalScanner
 import app.onritsu.android.data.local.LocalWaveformGenerator
 import app.onritsu.android.ui.formatMs
 import org.junit.Assert.assertEquals
@@ -67,15 +66,6 @@ class DataLogicTest {
         assertEquals(1.25f, AudioMath.snapSpeed(1.24f), 1e-4f)
         assertEquals(0.5f, AudioMath.snapSpeed(0.2f), 1e-4f)
         assertEquals(2.0f, AudioMath.snapSpeed(3.0f), 1e-4f)
-    }
-
-    @Test
-    fun deduplicatesOverlappingLocalSourcesPreferringFirst() {
-        val imported = sampleTrack("local_imp_1", relPath = "Imported/song.opus", durationMs = 180_200L)
-        val mediaStore = sampleTrack("local_ms_1", relPath = "Music/song.opus", durationMs = 180_900L)
-        val distinct = sampleTrack("local_ms_2", relPath = "Music/other.opus", durationMs = 120_000L)
-        val deduped = LocalScanner.deduplicateTracks(listOf(imported, mediaStore, distinct))
-        assertEquals(listOf("local_imp_1", "local_ms_2"), deduped.map { it.id })
     }
 
     @Test

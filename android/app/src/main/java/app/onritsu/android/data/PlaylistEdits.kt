@@ -1,0 +1,176 @@
+package app.onritsu.android.data
+
+import androidx.room.withTransaction
+import app.onritsu.android.data.db.MAX_SQL_IDS
+import app.onritsu.android.data.db.OnritsuDatabase
+import app.onritsu.android.data.db.PendingPlaylistEditEntity
+import app.onritsu.android.data.db.PlaylistEntity
+import app.onritsu.android.data.db.PlaylistTrackEntity
+import java.util.UUID
+
+object PlaylistEditKind {
+    const val CREATE = "create"
+    const val RENAME = "rename"
+    const val ADD = "add"
+    const val REMOVE = "remove"
+    const val REORDER = "reorder"
+    const val DELETE = "delete"
+}
+
+const val REMOTE_ID_PREFIX = "remote_"
+
+/**
+ * Takes the order of [incoming] and puts those entries of [current] that it does not contain, but
+ * that [isKept] wants to keep, back behind the entry they followed before.
+ */
+fun mergePlaylistOrder(
+    current: List<String>,
+    incoming: List<String>,
+    isKept: (String) -> Boolean,
+): List<String> {
+    val order = incoming.distinct()
+    val known = order.toHashSet()
+    val keptAfter = HashMap<String?, MutableList<String>>()
+    var previous: String? = null
+    for (id in current) {
+        if (id in known) {
+            previous = id
+        } else if (isKept(id)) {
+            keptAfter.getOrPut(previous) { mutableListOf() } += id
+        }
+    }
+    return buildList {
+        keptAfter[null]?.let { addAll(it) }
+        for (id in order) {
+            add(id)
+            keptAfter[id]?.let { addAll(it) }
+        }
+    }
+}
+
+/**
+ * Applies playlist changes to the local database and, for server playlists, stores them for the
+ * server in the same transaction. [ServerSync] sends them, now or whenever the server is back.
+ */
+class PlaylistEdits(
+    private val db: OnritsuDatabase,
+    private val hasServer: () -> Boolean,
+) {
+    private val dao = db.dao()
+
+    suspend fun create(name: String): PlaylistEntity = db.withTransaction {
+        val onServer = hasServer()
+        val playlist = PlaylistEntity(
+            id = "local_pl_${UUID.randomUUID()}",
+            source = if (onServer) "remote" else "local",
+            name = requireName(name),
+            sortOrder = if (onServer) (dao.getPlaylists().maxOfOrNull { it.sortOrder } ?: -1) + 1 else 0,
+            updatedAt = nowSec(),
+        )
+        dao.upsertPlaylist(playlist)
+        queue(playlist, PlaylistEditKind.CREATE, name = playlist.name)
+        playlist
+    }
+
+    suspend fun rename(playlistId: String, name: String) = db.withTransaction {
+        val playlist = requirePlaylist(playlistId)
+        val clean = requireName(name)
+        dao.renamePlaylist(playlist.id, clean, nowSec())
+        queue(playlist, PlaylistEditKind.RENAME, name = clean)
+    }
+
+    /** Returns how many tracks were not in the playlist before. */
+    suspend fun add(playlistId: String, trackIds: List<String>): Int = db.withTransaction {
+        val playlist = requirePlaylist(playlistId)
+        val entries = dao.getPlaylistEntries(playlist.id)
+        val present = entries.mapTo(HashSet()) { it.trackId }
+        val added = trackIds.distinct().filter { it !in present }
+        if (added.isNotEmpty()) {
+            val start = (entries.maxOfOrNull { it.position } ?: -1) + 1
+            dao.upsertPlaylistTracks(
+                added.mapIndexed { idx, id -> PlaylistTrackEntity(playlist.id, id, start + idx, nowSec()) },
+            )
+            queue(playlist, PlaylistEditKind.ADD, remoteTrackIds = serverIds(added))
+        }
+        added.size
+    }
+
+    suspend fun remove(playlistId: String, trackId: String) = db.withTransaction {
+        val playlist = requirePlaylist(playlistId)
+        if (dao.removeTrackFromPlaylist(playlist.id, trackId) > 0) {
+            queue(playlist, PlaylistEditKind.REMOVE, remoteTrackIds = serverIds(listOf(trackId)))
+        }
+    }
+
+    /** [orderedIds] is what the user sees, so entries whose file is currently missing are kept. */
+    suspend fun reorder(playlistId: String, orderedIds: List<String>) = db.withTransaction {
+        val playlist = requirePlaylist(playlistId)
+        val entries = dao.getPlaylistEntries(playlist.id)
+        val hidden = entries.map { it.trackId }.toHashSet()
+        entries.map { it.trackId }.chunked(MAX_SQL_IDS).forEach { ids ->
+            dao.getTracksByIds(ids).filter { it.missingSince == null }.forEach { hidden -= it.id }
+        }
+        val order = mergePlaylistOrder(entries.map { it.trackId }, orderedIds) { it in hidden }
+        replaceEntries(playlist.id, entries, order)
+        queue(playlist, PlaylistEditKind.REORDER, remoteTrackIds = serverIds(order))
+    }
+
+    suspend fun delete(playlistId: String) = db.withTransaction {
+        val playlist = requirePlaylist(playlistId)
+        dao.clearPlaylistTracks(playlist.id)
+        dao.deletePlaylist(playlist.id)
+        dao.deletePlaylistEditsOf(playlist.id)
+        // Without a server id the playlist never got there, so there is nothing to delete.
+        if (playlist.remoteId != null) queue(playlist, PlaylistEditKind.DELETE)
+    }
+
+    suspend fun replaceEntries(playlistId: String, current: List<PlaylistTrackEntity>, order: List<String>) {
+        if (current.map { it.trackId } == order) return
+        val addedAt = current.associate { it.trackId to it.addedAt }
+        dao.clearPlaylistTracks(playlistId)
+        if (order.isNotEmpty()) {
+            dao.upsertPlaylistTracks(
+                order.mapIndexed { idx, id ->
+                    PlaylistTrackEntity(playlistId, id, idx, addedAt[id] ?: nowSec())
+                },
+            )
+        }
+    }
+
+    private suspend fun queue(
+        playlist: PlaylistEntity,
+        kind: String,
+        name: String? = null,
+        remoteTrackIds: List<String>? = null,
+    ) {
+        if (playlist.source != "remote") return
+        val last = dao.getLastPlaylistEdit(playlist.id)
+        // Nothing for the server when only on-device tracks were added or removed.
+        if (remoteTrackIds != null && remoteTrackIds.isEmpty() && kind != PlaylistEditKind.REORDER) return
+        // A new order replaces the previous one, so dragging does not pile up requests.
+        if (kind == PlaylistEditKind.REORDER && last?.kind == PlaylistEditKind.REORDER) {
+            dao.deletePlaylistEdit(last.id)
+        }
+        dao.insertPlaylistEdit(
+            PendingPlaylistEditEntity(
+                playlistId = playlist.id,
+                remoteId = playlist.remoteId,
+                kind = kind,
+                name = name,
+                trackIds = remoteTrackIds.orEmpty().joinToString(","),
+            ),
+        )
+    }
+
+    /** On-device songs stay local entries, the server never hears of them. */
+    private fun serverIds(trackIds: List<String>): List<String> =
+        trackIds.filter { it.startsWith(REMOTE_ID_PREFIX) }.map { it.removePrefix(REMOTE_ID_PREFIX) }
+
+    private suspend fun requirePlaylist(id: String): PlaylistEntity =
+        dao.getPlaylistById(id) ?: throw UserMessageException("Playlist no longer exists")
+
+    private fun requireName(name: String): String =
+        name.trim().ifEmpty { throw UserMessageException("Playlist name cannot be empty") }
+
+    private fun nowSec(): Long = System.currentTimeMillis() / 1000L
+}
