@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Onritsu connects optionally to user-owned self-hosted servers on private LANs or VPNs
-  (e.g. 192.168.x.x, 10.x.x.x, Tailscale 100.x.y.z) where users may test over HTTP before
-  configuring TLS. The app warns users in Settings whenever an http:// server URL is entered.
+  Onritsu talks to user-owned servers. User-installed CAs are trusted because a private CA is the
+  normal way to get HTTPS on a LAN or VPN. Plain http stays allowed because the server address is
+  the user's own choice, often a LAN box without a certificate, and a fixed host list cannot cover it.
 -->
-<network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config
+        cleartextTrafficPermitted="true"
+        tools:ignore="InsecureBaseConfiguration">
         <trust-anchors>
             <certificates src="system" />
+            <certificates
+                src="user"
+                tools:ignore="AcceptsUserCertificates" />
         </trust-anchors>
     </base-config>
 </network-security-config>
