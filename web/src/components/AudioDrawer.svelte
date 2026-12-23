@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { addToPlaylist } from '../lib/addToPlaylist';
   import { api, type StreamQuality } from '../lib/api';
   import { EQ_FREQS, EQ_PRESETS, player } from '../lib/player.svelte';
   import { formatSeconds } from '../lib/format';
+  import VirtualList from './VirtualList.svelte';
 
   interface Props {
     open: boolean;
@@ -12,6 +14,7 @@
   let { open, onClose, onStatus }: Props = $props();
   let mode = $state<'queue' | 'lyrics' | 'audio'>('queue');
   let lyricsContainer: HTMLDivElement | null = $state(null);
+  let error = $state<string | null>(null);
 
   function formatFreq(hz: number): string {
     return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
@@ -36,24 +39,23 @@
   });
 
   async function saveQueueAsPlaylist() {
-    if (player.queue.length === 0) return;
+    const queue = player.queue;
+    if (queue.length === 0) return;
     const name = window.prompt('Save current queue as playlist:', 'Queued Mix');
     if (!name || !name.trim()) return;
+    error = null;
     try {
-      const created = await api.createPlaylist(name.trim());
-      await api.appendPlaylistTracks(
-        created.playlist.id,
-        player.queue.map((t) => t.id),
-      );
-      onStatus?.(`Saved ${player.queue.length} queued tracks to "${created.playlist.name}"`);
+      const { playlist } = await api.createPlaylist(name.trim());
+      const saved = await addToPlaylist(playlist.id, queue);
+      onStatus?.(`Saved ${saved} queued tracks to "${playlist.name}"`);
     } catch (err) {
-      onStatus?.(err instanceof Error ? err.message : 'Failed saving queue');
+      error = err instanceof Error ? err.message : 'Failed saving queue';
     }
   }
 </script>
 
 {#if open}
-  <aside class="drawer">
+  <aside class="drawer" aria-label="Queue, Lyrics & Audio">
     <div class="drawer-head">
       <div class="tabs">
         <button class={['tab', { active: mode === 'queue' }]} onclick={() => { mode = 'queue'; }}>
@@ -66,7 +68,7 @@
           Audio & EQ
         </button>
       </div>
-      <button class="close-btn" onclick={onClose} title="Close">✕</button>
+      <button class="close-btn" onclick={onClose} title="Close" aria-label="Close">✕</button>
     </div>
 
     {#if mode === 'queue'}
@@ -77,21 +79,28 @@
             <button class="chip" onclick={() => player.clearQueue()}>Clear Queue</button>
           </div>
         {/if}
-        {#each player.queue as track, i (`${track.id}-${i}`)}
-          <div class={['q-row', { current: i === player.index }]}>
-            <button class="q-main" onclick={() => player.loadIndex(i, true)}>
-              <div class="q-title">{track.title}</div>
-              <div class="q-sub">{track.artist}</div>
-            </button>
-            <div class="q-actions">
-              <button class="mini" onclick={() => player.moveQueueItem(i, i - 1)} title="Move up">↑</button>
-              <button class="mini" onclick={() => player.moveQueueItem(i, i + 1)} title="Move down">↓</button>
-              <button class="mini" onclick={() => player.removeFromQueue(i)} title="Remove">✕</button>
-            </div>
-          </div>
+        {#if error}
+          <div class="err" role="alert">{error}</div>
+        {/if}
+        {#if player.entries.length > 0}
+          <VirtualList items={player.entries} key={(e) => e.key} rowHeight={48} gap={8}>
+            {#snippet children({ track }, i)}
+              <div class={['q-row', { current: i === player.index }]}>
+                <button class="q-main" onclick={() => player.playIndex(i)}>
+                  <div class="q-title">{track.title}</div>
+                  <div class="q-sub">{track.artist}</div>
+                </button>
+                <div class="q-actions">
+                  <button class="mini" onclick={() => player.moveQueueItem(i, i - 1)} title="Move up" aria-label="Move up">↑</button>
+                  <button class="mini" onclick={() => player.moveQueueItem(i, i + 1)} title="Move down" aria-label="Move down">↓</button>
+                  <button class="mini" onclick={() => player.removeFromQueue(i)} title="Remove" aria-label="Remove">✕</button>
+                </div>
+              </div>
+            {/snippet}
+          </VirtualList>
         {:else}
           <div class="muted">Queue is empty.</div>
-        {/each}
+        {/if}
       </div>
     {:else if mode === 'lyrics'}
       <div class="drawer-body lyrics-pane">
@@ -150,13 +159,11 @@
         <label class="toggle-row">
           <div>
             <strong>Even Volume (EBU R128)</strong>
-            <div class="sub">
-              {#if player.currentTrack?.replay_gain_db != null}
+            {#if player.currentTrack?.replay_gain_db != null}
+              <div class="sub">
                 Track gain: {player.currentTrack.replay_gain_db > 0 ? '+' : ''}{player.currentTrack.replay_gain_db.toFixed(2)} dB
-              {:else}
-                Measuring loudness in background
-              {/if}
-            </div>
+              </div>
+            {/if}
           </div>
           <input
             type="checkbox"
@@ -175,6 +182,7 @@
             min="0.5"
             max="2.0"
             step="0.05"
+            aria-label="Playback Speed"
             value={player.speed}
             oninput={(e) => player.setSpeed(Number((e.currentTarget as HTMLInputElement).value))}
           />
@@ -190,6 +198,7 @@
             min="0"
             max="12"
             step="1"
+            aria-label="Crossfade"
             value={player.crossfadeSecs}
             oninput={(e) => player.setCrossfade(Number((e.currentTarget as HTMLInputElement).value))}
           />
@@ -259,6 +268,7 @@
                   min="-12"
                   max="12"
                   step="0.5"
+                  aria-label={`${formatFreq(hz)} Hz`}
                   value={player.eqBands[i]}
                   oninput={(e) => player.setEqBand(i, Number((e.currentTarget as HTMLInputElement).value))}
                 />
@@ -359,6 +369,10 @@
   .muted {
     font-size: 0.76rem;
     color: var(--text-muted);
+  }
+  .err {
+    font-size: 0.82rem;
+    color: var(--danger);
   }
   .q-actions {
     display: flex;
@@ -474,5 +488,11 @@
     font-family: var(--font-mono);
     font-size: 0.65rem;
     color: var(--text-muted);
+  }
+
+  @media (max-width: 780px) {
+    .drawer {
+      bottom: calc(145px + env(safe-area-inset-bottom));
+    }
   }
 </style>

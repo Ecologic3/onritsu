@@ -1,17 +1,21 @@
 <script lang="ts">
+  import { formatSeconds } from '../lib/format';
+
   interface Props {
     peaks: number[] | null;
     currentTime: number;
     duration: number;
     onSeek: (sec: number) => void;
+    /** Position under the pointer while dragging, null afterwards. */
+    onScrub?: (sec: number | null) => void;
   }
 
-  let { peaks, currentTime, duration, onSeek }: Props = $props();
+  let { peaks, currentTime, duration, onSeek, onScrub }: Props = $props();
   let canvasEl: HTMLCanvasElement | null = $state(null);
   let hoverRatio = $state<number | null>(null);
   let dragging = $state(false);
   let dragRatio = $state<number | null>(null);
-  let sizeTick = $state(0);
+  let redraw = $state(0);
 
   const progress = $derived(
     dragging && dragRatio !== null
@@ -25,15 +29,24 @@
     const canvas = canvasEl;
     if (!canvas || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      sizeTick += 1;
+      redraw += 1;
     });
     ro.observe(canvas);
     return () => ro.disconnect();
   });
 
+  // The canvas reads its colours from CSS variables, which change with theme and cover.
+  $effect(() => {
+    const observer = new MutationObserver(() => {
+      redraw += 1;
+    });
+    observer.observe(document.documentElement, { attributeFilter: ['style', 'data-theme'] });
+    return () => observer.disconnect();
+  });
+
   $effect(() => {
     const canvas = canvasEl;
-    void sizeTick;
+    void redraw;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
     const width = canvas.clientWidth || 320;
@@ -88,12 +101,12 @@
     const ratio = ratioFromEvent(e);
     dragging = true;
     dragRatio = ratio;
+    onScrub?.(ratio * duration);
     try {
       canvasEl?.setPointerCapture(e.pointerId);
     } catch {
       // ignore if capture unsupported
     }
-    onSeek(ratio * duration);
   }
 
   function handlePointerMove(e: PointerEvent) {
@@ -101,18 +114,17 @@
     hoverRatio = ratio;
     if (dragging && duration > 0) {
       dragRatio = ratio;
-      onSeek(ratio * duration);
+      onScrub?.(ratio * duration);
     }
   }
 
+  // Seeks once, on release; every seek is a new range request.
   function finishDrag(e: PointerEvent) {
     if (!dragging) return;
-    if (duration > 0) {
-      const ratio = ratioFromEvent(e);
-      onSeek(ratio * duration);
-    }
+    if (duration > 0 && e.type === 'pointerup') onSeek(ratioFromEvent(e) * duration);
     dragging = false;
     dragRatio = null;
+    onScrub?.(null);
     try {
       canvasEl?.releasePointerCapture(e.pointerId);
     } catch {
@@ -131,7 +143,13 @@
   onpointerleave={() => {
     if (!dragging) hoverRatio = null;
   }}
+  role="slider"
+  tabindex="0"
   aria-label="Waveform seek bar"
+  aria-valuemin={0}
+  aria-valuemax={Math.round(duration)}
+  aria-valuenow={Math.round(progress * duration)}
+  aria-valuetext={formatSeconds(progress * duration)}
 ></canvas>
 
 <style>
