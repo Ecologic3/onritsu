@@ -22,7 +22,6 @@ Cargo.lock.bak
 /android/build
 /android/*/build
 /android/local.properties
-/android/app/src/main/jniLibs
 *.keystore
 *.jks
 

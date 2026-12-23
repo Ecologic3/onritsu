@@ -39,7 +39,8 @@ pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
     };
     write_track_tags(path, &update).map_err(|e| e.to_string())?;
     if clear_year || clear_track || clear_disc {
-        clear_number_fields(path, clear_year, clear_track, clear_disc).map_err(|e| e.to_string())?;
+        clear_number_fields(path, clear_year, clear_track, clear_disc)
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
