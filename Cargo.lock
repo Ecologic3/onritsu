@@ -1123,6 +1123,7 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "encoding_rs",
  "hex",
  "image",
  "mime_guess",
