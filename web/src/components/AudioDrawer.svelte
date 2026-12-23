@@ -489,4 +489,10 @@
     font-size: 0.65rem;
     color: var(--text-muted);
   }
+
+  @media (max-width: 780px) {
+    .drawer {
+      bottom: calc(145px + env(safe-area-inset-bottom));
+    }
+  }
 </style>

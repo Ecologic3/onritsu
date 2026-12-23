@@ -14,7 +14,7 @@
 
   let { items, key, children, rowHeight, gap, minColumnWidth }: Props = $props();
 
-  const OVERSCAN = 6;
+  const OVERSCAN = 10;
 
   let el: HTMLDivElement | null = $state(null);
   let width = $state(0);

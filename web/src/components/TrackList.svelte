@@ -206,4 +206,11 @@
   .icon-btn.fav {
     color: #fb7185;
   }
+
+  @media (max-width: 480px) {
+    .badge,
+    .dur {
+      display: none;
+    }
+  }
 </style>

@@ -1350,6 +1350,7 @@
   }
 
   .section h1 {
+    overflow-wrap: anywhere;
     margin: 0 0 16px;
     font-size: 1.65rem;
     letter-spacing: -0.03em;
@@ -1595,6 +1596,7 @@
     padding: 7px 12px;
     border-radius: 8px;
     font-size: 0.84rem;
+    white-space: nowrap;
   }
   .ghost-btn:hover {
     background: var(--bg-hover);
@@ -1744,7 +1746,16 @@
       grid-template-rows: auto 1fr;
     }
     .banners {
-      top: 104px;
+      top: 121px;
+    }
+    .section-head {
+      flex-wrap: wrap;
+    }
+    .section-head h1 {
+      margin: 4px 0 0;
+    }
+    .head-actions {
+      justify-content: flex-start;
     }
     .sidebar {
       position: sticky;
@@ -1770,6 +1781,9 @@
     }
     .main {
       padding: 16px 14px 144px;
+    }
+    .shell.has-player .main {
+      padding-bottom: calc(161px + env(safe-area-inset-bottom));
     }
     .lib-inputs {
       grid-template-columns: 1fr;
