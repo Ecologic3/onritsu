@@ -484,6 +484,16 @@ enum JobOutcome {
     /// The library folder is away. Its tracks are neither analyzed nor marked as failed.
     LibraryOffline,
     FfmpegMissing,
+    Busy,
+}
+
+/// Why an error says nothing about the file itself, so that the track is not marked as failed.
+fn unrelated_to_file(err: &AnalysisError) -> Option<JobOutcome> {
+    match err {
+        AnalysisError::FfmpegNotFound => Some(JobOutcome::FfmpegMissing),
+        AnalysisError::Busy => Some(JobOutcome::Busy),
+        AnalysisError::Timeout(_) | AnalysisError::Failed(_) => None,
+    }
 }
 
 /// Runs what a track needs and stores the results, or when it failed.
@@ -501,8 +511,8 @@ fn run_job(db: &Database, job: &AnalysisJob, now: i64) -> rusqlite::Result<JobOu
         })
     };
     let failure = |err: AnalysisError, what: &str| {
-        if matches!(err, AnalysisError::FfmpegNotFound) {
-            return Some(JobOutcome::FfmpegMissing);
+        if let Some(outcome) = unrelated_to_file(&err) {
+            return Some(outcome);
         }
         if !library_available(db, &job.library_id, &job.root) {
             return Some(JobOutcome::LibraryOffline);
@@ -582,6 +592,7 @@ pub fn spawn_analysis_worker(db: Database) {
                     .and_then(|job| job.map(|j| Ok((run_job(&db, &j, now)?, j))).transpose());
                 match outcome {
                     Ok(Some((JobOutcome::Done, _))) => warned_missing_ffmpeg = false,
+                    Ok(Some((JobOutcome::Busy, _))) => {} // It has waited for a slot already.
                     Ok(Some((JobOutcome::LibraryOffline, job))) => {
                         if offline.is_empty() {
                             offline_since = Instant::now();
@@ -762,6 +773,8 @@ mod tests {
             compute_waveform_with_timeout(&fixture("tagged.flac"), Duration::ZERO),
             Err(AnalysisError::Timeout(_))
         ));
+        assert_eq!(unrelated_to_file(&AnalysisError::Busy), Some(JobOutcome::Busy));
+        assert_eq!(unrelated_to_file(&AnalysisError::Failed("x".into())), None);
     }
 
     #[test]
