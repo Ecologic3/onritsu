@@ -77,7 +77,8 @@ fun LibraryBrowseScreen(model: MainViewModel, nav: NavState, onNavigate: (NavSta
         val base = (if (nav.browseMode == BrowseMode.OFFLINE) offlineTracks else allTracks) ?: return@Column
         // Keyed by mode, so a page never shows results computed for another one.
         key(nav.browseMode) {
-            val filtered = rememberComputed(base, query) { filterTracks(base, query) }
+            val matches = rememberComputed(base, query) { filterTracks(base, query) }
+            val filtered = if (query.isBlank()) base else matches
             if (filtered != null) {
                 when (nav.browseMode) {
                     BrowseMode.SONGS, BrowseMode.OFFLINE -> pages.SaveableStateProvider(nav.libraryPageKey) {

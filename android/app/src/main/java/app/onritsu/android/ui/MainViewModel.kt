@@ -93,6 +93,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             merge(repository.messages, playback.errors).collect { show(it) }
         }
+        viewModelScope.launch {
+            repository.sessionExpired.collect { expired -> if (expired) show("Session expired") }
+        }
     }
 
     private fun <T> Flow<T>.held(): StateFlow<T?> =

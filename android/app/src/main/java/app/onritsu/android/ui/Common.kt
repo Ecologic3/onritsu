@@ -39,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -131,7 +133,7 @@ internal fun DetailHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         TextButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterVertically)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(backLabel)
         }
@@ -226,6 +228,9 @@ internal fun TransferRow(verb: String, state: TransferState, onCancel: () -> Uni
             )
         }
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onCancel) { Text("Cancel") }
+        TextButton(
+            onClick = onCancel,
+            modifier = Modifier.semantics { contentDescription = "Cancel ${verb.lowercase()}" },
+        ) { Text("Cancel") }
     }
 }

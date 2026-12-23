@@ -60,7 +60,9 @@ fun LibraryTrackRow(
         onPlayNext = { model.playNext(track) },
         onAddToQueue = { model.addToQueue(track) },
         onAddToPlaylist = { model.playlistPickerTrack = track },
-        onDownloadOffline = { model.repository.enqueueDownloads(listOf(track)) },
+        onDownloadOffline = if (model.serverConnected) {
+            { model.repository.enqueueDownloads(listOf(track)) }
+        } else null,
         onRemoveOffline = { model.removeOfflineCopy(track) },
         onMoveUp = onMoveUp,
         onMoveDown = onMoveDown,
@@ -80,7 +82,7 @@ private fun TrackRow(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onDownloadOffline: () -> Unit,
+    onDownloadOffline: (() -> Unit)?,
     onRemoveOffline: () -> Unit,
     onMoveUp: (() -> Unit)?,
     onMoveDown: (() -> Unit)?,
@@ -213,7 +215,7 @@ private fun TrackRow(
                         onAddToPlaylist()
                     },
                 )
-                if (track.source == "remote" && track.offlinePath.isNullOrBlank()) {
+                if (track.source == "remote" && track.offlinePath.isNullOrBlank() && onDownloadOffline != null) {
                     DropdownMenuItem(
                         text = { Text("Download Offline") },
                         onClick = {
