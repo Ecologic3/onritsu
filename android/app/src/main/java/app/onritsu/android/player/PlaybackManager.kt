@@ -171,7 +171,7 @@ class PlaybackManager(
     private var detailsTrackId: String? = null
 
     private val player: ExoPlayer?
-        get() = host.value?.player?.takeIf { isLoaded }
+        get() = host.value?.player?.takeIf { isLoaded && it.mediaItemCount > 0 }
 
     private val restoreJob: Job = scope.launch { restoreSavedQueue() }
 
@@ -432,8 +432,13 @@ class PlaybackManager(
             (dao.getTracksBySource("local") + dao.getTracksBySource("remote")).associateBy { it.id }
         }
         val restored = PlayQueue.restore(saved.trackIds.map { byId[it] }, index, saved.sourceOrder)
-        val current = restored.current ?: return
         if (queue.entries.isNotEmpty()) return
+        val current = restored.current
+        if (current == null) {
+            // Every track is gone, so there is nothing left to offer for resumption.
+            queueToSave.value = restored
+            return
+        }
         setQueue(restored)
         _position.value = PlaybackPosition(
             positionMs = if (current.uid == index.toLong()) positionMs else 0L,
@@ -470,8 +475,8 @@ class PlaybackManager(
         heardEntry = null
         forgetFailures()
         cancelPendingSeek()
-        host.value?.player?.pause()
         isLoaded = false
+        host.value?.player?.pause()
         playWhenLoaded = true
         _position.value = PlaybackPosition(positionMs, current.track.durationMs)
         setPlaying(true)
@@ -920,6 +925,7 @@ class PlaybackManager(
     /** Moves within the loaded queue, and prepares again when an error had stopped the player. */
     private fun navigate(player: ExoPlayer, move: ExoPlayer.() -> Unit) {
         forgetFailures()
+        cancelPendingSeek()
         player.move()
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
     }
@@ -974,9 +980,7 @@ class PlaybackManager(
             val targetMs = pendingSeekMs ?: return@launch
             pendingSeekMs = null
             if (isWhole) {
-                // The player makes a new source only for a new address. The server never sees a fragment.
-                val fresh = uri.buildUpon().fragment(SystemClock.elapsedRealtime().toString()).build()
-                reloadCurrent(player, item.buildUpon().setUri(fresh).build(), targetMs)
+                reloadCurrent(player, item.buildUpon().setUri(EncodedStream.whole(uri)).build(), targetMs)
             } else {
                 _errors.tryEmit("Can't seek in $title")
                 publishPosition()

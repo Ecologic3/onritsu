@@ -29,6 +29,7 @@ class LiveTranscodeTest : PlayerHarness() {
     private val server = MockWebServer()
     private val encoded = CountDownLatch(1)
     private val probes = AtomicInteger()
+    private var wholeFile = "finished"
     private val positions = mutableListOf<Long>()
 
     @Before
@@ -90,6 +91,21 @@ class LiveTranscodeTest : PlayerHarness() {
     }
 
     @Test
+    fun aFileThatNeverSeeksIsLoadedAgainOnlyOnce() {
+        wholeFile = "growing"
+        encoded.countDown()
+        playback.playList(remote("a", "b"))
+        waitFor("playback") { player?.isPlaying == true }
+        assertFalse(player!!.isCurrentMediaItemSeekable)
+        playback.seekTo(20_000L)
+        waitFor("the question to the server") { probes.get() > 0 }
+        waitFor("playback from the start") { player!!.isPlaying && playback.position.value.positionMs < 10_000L }
+        playback.seekTo(20_000L)
+        advance(200L)
+        assertEquals(1, probes.get())
+    }
+
+    @Test
     fun aPendingSeekIsDroppedWithItsTrack() {
         playback.playList(remote("a", "b"))
         waitFor("playback") { player?.isPlaying == true }
@@ -145,7 +161,7 @@ class LiveTranscodeTest : PlayerHarness() {
             return MockResponse().setHeader("Accept-Ranges", "none").setHeader("Content-Type", "audio/webm")
                 .setChunkedBody(Buffer().write(bytes("growing")), 1_024)
         }
-        val file = bytes("finished")
+        val file = bytes(wholeFile)
         val asked = range?.removePrefix("bytes=")?.split("-")
         val from = asked?.get(0)?.toInt() ?: 0
         val to = asked?.get(1)?.toIntOrNull() ?: file.lastIndex

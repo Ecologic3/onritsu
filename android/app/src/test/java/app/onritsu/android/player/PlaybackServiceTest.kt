@@ -24,8 +24,9 @@ import java.io.File
 class PlaybackServiceTest : PlayerHarness() {
     @Test
     fun playingShowsTheMediaNotificationInTheForeground() {
-        // With the app on screen nothing but Media3 itself posts the notification.
-        playback.onUiStarted()
+        // The app opens before the service exists. While it is on screen only Media3 itself posts
+        // the notification, and only for a session that a controller has connected to.
+        restartService { playback.onUiStarted() }
         playback.playList(songs("a", "b"))
         waitFor("playback") { player?.isPlaying == true }
         waitFor("foreground") { shadowOf(service.get()).lastForegroundNotification != null }

@@ -14,7 +14,14 @@ import kotlin.coroutines.resume
 /** Streams the server encodes on the fly. While one is still being written it cannot seek. */
 internal object EncodedStream {
     fun matches(uri: Uri?): Boolean =
-        uri != null && (uri.scheme == "http" || uri.scheme == "https") && uri.getQueryParameter("quality") != null
+        uri != null && (uri.scheme == "http" || uri.scheme == "https") &&
+            uri.getQueryParameter("quality") != null && uri.fragment == null
+
+    /**
+     * The address to load once the server has the whole file. The player makes a new source only
+     * for a new address. The fragment is never sent, and tells that waiting again is of no use.
+     */
+    fun whole(uri: Uri): Uri = uri.buildUpon().fragment("whole").build()
 
     /**
      * Asks for the first byte. The server can only answer such a range once the whole file is
