@@ -1,18 +1,25 @@
 use crate::AppState;
-use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_manage_library};
-use crate::db::escape_like;
-use crate::library::{cleanup_orphaned_cover, now_unix};
+use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_write_library};
+use crate::db::{Database, escape_like};
+use crate::library::{cleanup_orphaned_cover, cover_lock, library_available, now_unix, persist_cover};
+use crate::routes::library::{internal_error, library_unavailable};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine;
-use onritsu_core::{TagUpdate, read_track_metadata, write_track_tags};
+use onritsu_core::{MetadataError, TagField, TagUpdate, read_track_metadata, write_track_tags};
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::PoisonError;
 use std::time::UNIX_EPOCH;
+
+/// Largest accepted tag edit, cover included.
+const MAX_PATCH_BYTES: usize = 12 * 1024 * 1024;
+/// Read this much before giving up, so that clients get to see the 413 instead of a reset.
+const MAX_PATCH_READ_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TrackDto {
@@ -84,7 +91,7 @@ pub struct FolderQuery {
 pub struct FolderEntry {
     pub name: String,
     pub path: String,
-    pub track_count: usize,
+    pub track_count: i64,
 }
 
 pub fn row_to_track_with_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -122,12 +129,17 @@ const TRACK_SELECT_USER: &str = "
            t.album, t.track_number, t.disc_number, t.year, t.genre, t.cover_hash,
            t.replay_gain_db, t.created_at,
            EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = ? AND f.track_id = t.id) AS is_favorite,
-           (SELECT COUNT(*) FROM play_events pe WHERE pe.user_id = ? AND pe.track_id = t.id) AS play_count
+           (SELECT COUNT(*) FROM play_events pe WHERE pe.user_id = ? AND pe.track_id = t.id AND pe.skipped = 0) AS play_count
     FROM tracks t
 ";
 
 fn in_clause(count: usize) -> String {
     vec!["?"; count].join(", ")
+}
+
+/// Bounds of all paths inside `folder`: `0` is the character after `/`.
+fn folder_range(folder: &str) -> (String, String) {
+    (format!("{folder}/"), format!("{folder}0"))
 }
 
 pub async fn list_tracks(
@@ -137,13 +149,7 @@ pub async fn list_tracks(
 ) -> impl IntoResponse {
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("library access lookup", err),
     };
 
     if allowed_libs.is_empty() {
@@ -163,6 +169,7 @@ pub async fn list_tracks(
         let mut values: Vec<rusqlite::types::Value> =
             vec![user.id.clone().into(), user.id.clone().into()];
 
+        clauses.push("t.missing_since IS NULL".to_string());
         clauses.push(format!("t.library_id IN ({})", in_clause(allowed_libs.len())));
         for id in &allowed_libs {
             values.push(id.clone().into());
@@ -186,10 +193,11 @@ pub async fn list_tracks(
             clauses.push("t.album = ?".to_string());
             values.push(album.into());
         }
-        if let Some(folder) = query.folder.filter(|s| !s.is_empty()) {
-            let prefix = format!("{}/%", escape_like(folder.trim_matches('/')));
-            clauses.push("t.rel_path LIKE ? ESCAPE '\\'".to_string());
-            values.push(prefix.into());
+        if let Some(folder) = query.folder.as_deref().map(|s| s.trim_matches('/')).filter(|s| !s.is_empty()) {
+            let (from, to) = folder_range(folder);
+            clauses.push("t.rel_path > ? AND t.rel_path < ?".to_string());
+            values.push(from.into());
+            values.push(to.into());
         }
         if query.favorites == Some(true) {
             clauses.push("EXISTS(SELECT 1 FROM favorites f2 WHERE f2.user_id = ? AND f2.track_id = t.id)".to_string());
@@ -230,11 +238,7 @@ pub async fn list_tracks(
             Json(serde_json::json!({ "tracks": tracks, "count": tracks.len() })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("track query", err),
     }
 }
 
@@ -244,7 +248,7 @@ pub async fn get_track(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let res = state.db.with_conn(|c| {
-        let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
+        let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ? AND t.missing_since IS NULL");
         c.query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
             .optional()
     });
@@ -265,12 +269,65 @@ pub async fn get_track(
             Json(serde_json::json!({ "error": "track_not_found" })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("track query", err),
     }
+}
+
+struct EditTarget {
+    library_id: String,
+    root_path: PathBuf,
+    abs_path: PathBuf,
+    cover_hash: Option<String>,
+}
+
+/// Finds a visible track and checks that `user` may change its file.
+async fn find_edit_target(state: &AppState, user: &AuthUser, id: &str) -> Result<EditTarget, Response> {
+    let found = state
+        .db
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT t.library_id, l.root_path, t.rel_path, t.cover_hash
+                 FROM tracks t JOIN libraries l ON l.id = t.library_id
+                 WHERE t.id = ?1 AND t.missing_since IS NULL",
+                params![id],
+                |r| {
+                    let root_path = PathBuf::from(r.get::<_, String>(1)?);
+                    Ok(EditTarget {
+                        library_id: r.get(0)?,
+                        abs_path: root_path.join(r.get::<_, String>(2)?),
+                        root_path,
+                        cover_hash: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .map_err(|err| internal_error("track lookup", err))?;
+
+    let Some(target) = found else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "track_not_found" })),
+        )
+            .into_response());
+    };
+    if !user_can_write_library(&state.db, user, &target.library_id).unwrap_or(false) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "forbidden" })),
+        )
+            .into_response());
+    }
+
+    let db = state.db.clone();
+    let (library_id, root) = (target.library_id.clone(), target.root_path.clone());
+    let available = tokio::task::spawn_blocking(move || library_available(&db, &library_id, &root))
+        .await
+        .unwrap_or(false);
+    if !available {
+        return Err(library_unavailable());
+    }
+    Ok(target)
 }
 
 #[derive(Deserialize)]
@@ -283,105 +340,76 @@ pub struct PatchTrackRequest {
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
     pub genre: Option<String>,
+    pub clear_fields: Option<Vec<String>>,
     pub cover_base64: Option<String>,
     pub cover_mime: Option<String>,
-    #[serde(default)]
-    pub clear_cover: bool,
+    pub clear_cover: Option<bool>,
+}
+
+fn bad_request(error: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response()
+}
+
+async fn read_patch_body(body: Body) -> Result<PatchTrackRequest, Response> {
+    match to_bytes(body, MAX_PATCH_READ_BYTES).await {
+        Ok(bytes) if bytes.len() <= MAX_PATCH_BYTES => {
+            serde_json::from_slice(&bytes).map_err(|_| bad_request("invalid_json"))
+        }
+        _ => Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({ "error": "payload_too_large" })),
+        )
+            .into_response()),
+    }
+}
+
+fn decode_cover(b64: &str) -> Result<(Vec<u8>, String), Response> {
+    let stripped = b64.split_once(',').map(|(_, d)| d).unwrap_or(b64);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(stripped.trim())
+        .map_err(|_| bad_request("invalid_cover_base64"))?;
+    let mime = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "image/png",
+        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+        Ok(image::ImageFormat::WebP) => "image/webp",
+        Ok(_) => return Err(bad_request("unsupported_cover_format")),
+        Err(_) => return Err(bad_request("invalid_cover_image")),
+    };
+    if image::load_from_memory(&bytes).is_err() {
+        return Err(bad_request("invalid_cover_image"));
+    }
+    Ok((bytes, mime.to_string()))
 }
 
 pub async fn patch_track(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-    Json(body): Json<PatchTrackRequest>,
-) -> impl IntoResponse {
-    let loc: Option<(String, PathBuf, Option<String>)> = match state.db.with_conn(|c| {
-        c.query_row(
-            "SELECT t.library_id, l.root_path, t.rel_path, t.cover_hash
-             FROM tracks t JOIN libraries l ON l.id = t.library_id
-             WHERE t.id = ?1",
-            params![id],
-            |r| {
-                let lib_id: String = r.get(0)?;
-                let root: String = r.get(1)?;
-                let rel: String = r.get(2)?;
-                let old_cover_hash: Option<String> = r.get(3)?;
-                Ok((lib_id, PathBuf::from(root).join(rel), old_cover_hash))
-            },
-        )
-        .optional()
-    }) {
-        Ok(l) => l,
-        Err(err) => {
-            tracing::error!("patch_track lookup error: {err}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "internal_error" })),
-            )
-                .into_response();
+    body: Body,
+) -> Response {
+    let target = match find_edit_target(&state, &user, &id).await {
+        Ok(t) => t,
+        Err(res) => return res,
+    };
+    let body = match read_patch_body(body).await {
+        Ok(b) => b,
+        Err(res) => return res,
+    };
+
+    let mut clear = Vec::new();
+    for name in body.clear_fields.unwrap_or_default() {
+        match TagField::from_name(&name) {
+            Some(field) => clear.push(field),
+            None => return bad_request("invalid_clear_field"),
         }
-    };
-
-    let Some((library_id, abs_path, old_cover_hash)) = loc else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "track_not_found" })),
-        )
-            .into_response();
-    };
-
-    if !user_can_manage_library(&state.db, &user, &library_id).unwrap_or(false) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "forbidden" })),
-        )
-            .into_response();
     }
-
-    let decoded_cover = if let Some(b64) = body.cover_base64.filter(|s| !s.trim().is_empty()) {
-        let stripped = b64.split_once(',').map(|(_, d)| d).unwrap_or(&b64);
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(stripped.trim()) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "invalid_cover_base64" })),
-                )
-                    .into_response();
-            }
-        };
-        let format = match image::guess_format(&bytes) {
-            Ok(format) => format,
-            Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "invalid_cover_image" })),
-                )
-                    .into_response();
-            }
-        };
-        let mime = match format {
-            image::ImageFormat::Png => "image/png",
-            image::ImageFormat::Jpeg => "image/jpeg",
-            image::ImageFormat::WebP => "image/webp",
-            _ => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "unsupported_cover_format" })),
-                )
-                    .into_response();
-            }
-        };
-        if image::load_from_memory(&bytes).is_err() {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "invalid_cover_image" })),
-            )
-                .into_response();
-        }
-        Some((bytes, mime.to_string()))
-    } else {
-        None
+    let cover = match body.cover_base64.filter(|s| !s.trim().is_empty()) {
+        Some(b64) => match tokio::task::spawn_blocking(move || decode_cover(&b64)).await {
+            Ok(Ok(cover)) => Some(cover),
+            Ok(Err(res)) => return res,
+            Err(err) => return internal_error("cover decoding", err),
+        },
+        None => None,
     };
 
     let update = TagUpdate {
@@ -393,8 +421,9 @@ pub async fn patch_track(
         disc_number: body.disc_number,
         year: body.year,
         genre: body.genre,
-        cover: decoded_cover,
-        clear_cover: body.clear_cover,
+        cover,
+        clear_cover: body.clear_cover.unwrap_or(false),
+        clear,
     };
 
     let has_any_change = update.title.is_some()
@@ -406,140 +435,131 @@ pub async fn patch_track(
         || update.year.is_some()
         || update.genre.is_some()
         || update.cover.is_some()
-        || update.clear_cover;
+        || update.clear_cover
+        || !update.clear.is_empty();
 
     if !has_any_change {
         let current = state.db.with_conn(|c| {
             let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
             c.query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
-                .optional()
         });
         return match current {
-            Ok(Some(track)) => (StatusCode::OK, Json(track)).into_response(),
-            Ok(None) => StatusCode::NOT_FOUND.into_response(),
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            Ok(track) => (StatusCode::OK, Json(track)).into_response(),
+            Err(err) => internal_error("track query", err),
         };
     }
 
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
-    let tid = id.clone();
-    let uid = user.id.clone();
-
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<TrackDto> {
-        write_track_tags(&abs_path, &update)?;
-        let meta = read_track_metadata(&abs_path)?;
-        let fs_meta = std::fs::metadata(&abs_path)?;
-        let mtime = fs_meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
-        let cover_hash = if let Some(ref c) = meta.cover {
-            let covers_dir = cache_dir.join("covers");
-            std::fs::create_dir_all(&covers_dir)?;
-            let orig = covers_dir.join(format!("{}.orig", c.hash));
-            if !orig.exists() {
-                std::fs::write(&orig, &c.data)?;
-            }
-            Some(c.hash.clone())
-        } else {
-            None
-        };
-
-        let ts = now_unix();
-        let dto = db.with_conn(|c| {
-            c.execute(
-                "UPDATE tracks SET
-                    file_size = ?1, mtime = ?2, title = ?3, artist = ?4,
-                    album_artist = ?5, album = ?6, track_number = ?7, disc_number = ?8,
-                    year = ?9, genre = ?10, cover_hash = ?11, updated_at = ?12
-                 WHERE id = ?13",
-                params![
-                    fs_meta.len() as i64,
-                    mtime,
-                    meta.title,
-                    meta.artist,
-                    meta.album_artist,
-                    meta.album,
-                    meta.track_number.map(i64::from),
-                    meta.disc_number.map(i64::from),
-                    meta.year.map(i64::from),
-                    meta.genre,
-                    cover_hash,
-                    ts,
-                    tid,
-                ],
-            )?;
-            let _ = c.execute("DELETE FROM lyrics_cache WHERE track_id = ?1", params![tid]);
-            let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
-            c.query_row(&sql, params![uid, uid, tid], row_to_track_with_user)
-        })?;
-
-        if let Some(old_hash) = old_cover_hash
-            && cover_hash.as_deref() != Some(old_hash.as_str())
-        {
-            cleanup_orphaned_cover(&db, &cache_dir, &old_hash);
-        }
-
-        Ok(dto)
-    })
-    .await;
+    let res = tokio::task::spawn_blocking(move || apply_tag_edit(&db, &cache_dir, &user.id, &id, &target, &update))
+        .await;
 
     match res {
         Ok(Ok(updated)) => (StatusCode::OK, Json(updated)).into_response(),
-        Ok(Err(err)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => tag_edit_error(&err),
+        Err(err) => internal_error("tag edit", err),
     }
+}
+
+fn apply_tag_edit(
+    db: &Database,
+    cache_dir: &std::path::Path,
+    user_id: &str,
+    track_id: &str,
+    target: &EditTarget,
+    update: &TagUpdate,
+) -> anyhow::Result<TrackDto> {
+    write_track_tags(&target.abs_path, update)?;
+    let meta = read_track_metadata(&target.abs_path)?;
+    let fs_meta = std::fs::metadata(&target.abs_path)?;
+    let mtime = fs_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let cover_hash = meta.cover.as_ref().map(|c| c.hash.clone());
+
+    let covers = cover_lock(cache_dir);
+    let cover_guard = covers.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some(ref cover) = meta.cover {
+        persist_cover(cache_dir, cover)?;
+    }
+    let dto = db.with_tx(|tx| {
+        tx.execute(
+            "UPDATE tracks SET
+                file_size = ?1, mtime = ?2, title = ?3, artist = ?4,
+                album_artist = ?5, album = ?6, track_number = ?7, disc_number = ?8,
+                year = ?9, genre = ?10, cover_hash = ?11, updated_at = ?12
+             WHERE id = ?13",
+            params![
+                fs_meta.len() as i64,
+                mtime,
+                meta.title,
+                meta.artist,
+                meta.album_artist,
+                meta.album,
+                meta.track_number.map(i64::from),
+                meta.disc_number.map(i64::from),
+                meta.year.map(i64::from),
+                meta.genre,
+                cover_hash,
+                now_unix(),
+                track_id,
+            ],
+        )?;
+        tx.execute("DELETE FROM lyrics_cache WHERE track_id = ?1", params![track_id])?;
+        let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
+        tx.query_row(&sql, params![user_id, user_id, track_id], row_to_track_with_user)
+    })?;
+    drop(cover_guard);
+
+    if let Some(ref old_hash) = target.cover_hash
+        && cover_hash.as_ref() != Some(old_hash)
+    {
+        cleanup_orphaned_cover(db, cache_dir, old_hash);
+    }
+    Ok(dto)
+}
+
+fn tag_edit_error(err: &anyhow::Error) -> Response {
+    let (status, error) = match err.downcast_ref::<MetadataError>() {
+        Some(MetadataError::UnsupportedFormat(_)) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "tags_not_supported_for_format")
+        }
+        Some(MetadataError::Io(io)) if io.kind() == std::io::ErrorKind::NotFound => {
+            (StatusCode::NOT_FOUND, "audio_file_missing")
+        }
+        Some(MetadataError::Io(io))
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            (StatusCode::CONFLICT, "audio_file_read_only")
+        }
+        Some(_) => (StatusCode::INTERNAL_SERVER_ERROR, "tag_write_failed"),
+        None => return internal_error("tag edit", err),
+    };
+    tracing::warn!("Tag edit failed: {err}");
+    (status, Json(serde_json::json!({ "error": error }))).into_response()
 }
 
 pub async fn delete_track(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-) -> impl IntoResponse {
-    let loc: Option<(String, PathBuf, Option<String>)> = match state.db.with_conn(|c| {
-        c.query_row(
-            "SELECT t.library_id, l.root_path, t.rel_path, t.cover_hash
-             FROM tracks t JOIN libraries l ON l.id = t.library_id
-             WHERE t.id = ?1",
-            params![id],
-            |r| {
-                let lib_id: String = r.get(0)?;
-                let root: String = r.get(1)?;
-                let rel: String = r.get(2)?;
-                let cover_hash: Option<String> = r.get(3)?;
-                Ok((lib_id, PathBuf::from(root).join(rel), cover_hash))
-            },
-        )
-        .optional()
-    }) {
-        Ok(l) => l,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+) -> Response {
+    let target = match find_edit_target(&state, &user, &id).await {
+        Ok(t) => t,
+        Err(res) => return res,
     };
 
-    let Some((library_id, abs_path, cover_hash)) = loc else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !user_can_manage_library(&state.db, &user, &library_id).unwrap_or(false) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-
-    match tokio::fs::remove_file(&abs_path).await {
+    match tokio::fs::remove_file(&target.abs_path).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
-            tracing::error!("Failed deleting audio file '{}': {err}", abs_path.display());
+            tracing::error!("Failed deleting audio file '{}': {err}", target.abs_path.display());
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "file_delete_failed" })),
@@ -548,30 +568,27 @@ pub async fn delete_track(
         }
     }
 
-    match state
-        .db
-        .with_conn(|c| c.execute("DELETE FROM tracks WHERE id = ?1", params![id]))
-    {
-        Ok(_) => {
-            if let Some(hash) = cover_hash {
-                cleanup_orphaned_cover(&state.db, &state.config.cache_dir(), &hash);
-            }
-            StatusCode::NO_CONTENT.into_response()
+    let db = state.db.clone();
+    let cache_dir = state.config.cache_dir();
+    let res = tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+        db.with_conn(|c| c.execute("DELETE FROM tracks WHERE id = ?1", params![id]))?;
+        if let Some(hash) = target.cover_hash {
+            cleanup_orphaned_cover(&db, &cache_dir, &hash);
         }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(())
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(err)) => internal_error("track deletion", err),
+        Err(err) => internal_error("track deletion", err),
     }
 }
 
 pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("library access lookup", err),
     };
     if allowed_libs.is_empty() {
         return (
@@ -588,7 +605,7 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
                     COUNT(DISTINCT NULLIF(album, '')) AS album_count,
                     MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
              FROM tracks
-             WHERE library_id IN ({})
+             WHERE missing_since IS NULL AND library_id IN ({})
              GROUP BY artist
              ORDER BY artist COLLATE NOCASE ASC",
             in_clause(allowed_libs.len())
@@ -608,24 +625,14 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
 
     match res {
         Ok(artists) => (StatusCode::OK, Json(serde_json::json!({ "artists": artists }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("track query", err),
     }
 }
 
 pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("library access lookup", err),
     };
     if allowed_libs.is_empty() {
         return (
@@ -645,7 +652,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
                     MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id,
                     CASE WHEN album IS NULL OR TRIM(album) = '' THEN 1 ELSE 0 END AS is_singles
              FROM tracks
-             WHERE library_id IN ({})
+             WHERE missing_since IS NULL AND library_id IN ({})
              GROUP BY album_name, display_artist, is_singles
              ORDER BY album_name COLLATE NOCASE ASC, display_artist COLLATE NOCASE ASC, is_singles ASC",
             in_clause(allowed_libs.len())
@@ -668,11 +675,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
 
     match res {
         Ok(albums) => (StatusCode::OK, Json(serde_json::json!({ "albums": albums }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("track query", err),
     }
 }
 
@@ -683,13 +686,7 @@ pub async fn list_folders(
 ) -> impl IntoResponse {
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("library access lookup", err),
     };
 
     let current = query
@@ -711,84 +708,72 @@ pub async fn list_folders(
     }
 
     let res = state.db.with_conn(|c| {
-        let mut sql = format!(
-            "{TRACK_SELECT_USER} WHERE t.library_id IN ({})",
+        let mut scope = format!(
+            "t.missing_since IS NULL AND t.library_id IN ({})",
             in_clause(allowed_libs.len())
         );
+        let mut scope_values: Vec<rusqlite::types::Value> =
+            allowed_libs.into_iter().map(Into::into).collect();
+        if let Some(lib_id) = query.library_id.filter(|s| !s.is_empty()) {
+            scope.push_str(" AND t.library_id = ?");
+            scope_values.push(lib_id.into());
+        }
+        let prefix = if current.is_empty() {
+            String::new()
+        } else {
+            let (from, to) = folder_range(&current);
+            scope.push_str(" AND t.rel_path > ? AND t.rel_path < ?");
+            scope_values.push(from.clone().into());
+            scope_values.push(to.into());
+            from
+        };
+        // Everything after the current folder, without loading the tracks of its subfolders.
+        let rest = "substr(t.rel_path, length(?) + 1)";
+
+        let mut values: Vec<rusqlite::types::Value> = vec![prefix.clone().into()];
+        values.extend(scope_values.iter().cloned());
+        let mut stmt = c.prepare(&format!(
+            "SELECT substr(rest, 1, instr(rest, '/') - 1) AS name, COUNT(*)
+             FROM (SELECT {rest} AS rest FROM tracks t WHERE {scope})
+             WHERE instr(rest, '/') > 0
+             GROUP BY name
+             ORDER BY name ASC"
+        ))?;
+        let folders = stmt
+            .query_map(params_from_iter(values), |r| {
+                let name: String = r.get(0)?;
+                Ok(FolderEntry {
+                    path: format!("{prefix}{name}"),
+                    name,
+                    track_count: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
         let mut values: Vec<rusqlite::types::Value> =
             vec![user.id.clone().into(), user.id.clone().into()];
-        for id in allowed_libs {
-            values.push(id.into());
-        }
-        if let Some(lib_id) = query.library_id.filter(|s| !s.is_empty()) {
-            sql.push_str(" AND t.library_id = ?");
-            values.push(lib_id.into());
-        }
-        sql.push_str(" ORDER BY t.rel_path COLLATE NOCASE ASC");
-        let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), row_to_track_with_user)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
+        values.extend(scope_values);
+        values.push(prefix.clone().into());
+        let mut stmt = c.prepare(&format!(
+            "{TRACK_SELECT_USER} WHERE {scope} AND instr({rest}, '/') = 0
+             ORDER BY t.rel_path COLLATE NOCASE ASC"
+        ))?;
+        let tracks = stmt
+            .query_map(params_from_iter(values), row_to_track_with_user)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((folders, tracks))
     });
 
-    let all_tracks = match res {
-        Ok(t) => t,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-    };
-
-    let prefix = if current.is_empty() {
-        String::new()
-    } else {
-        format!("{current}/")
-    };
-
-    let mut folder_counts: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    let mut direct_tracks: Vec<TrackDto> = Vec::new();
-    let mut seen_subfolders = BTreeSet::new();
-
-    for track in all_tracks {
-        if !prefix.is_empty() && !track.rel_path.starts_with(&prefix) {
-            continue;
-        }
-        let remainder = &track.rel_path[prefix.len()..];
-        if let Some((sub, _rest)) = remainder.split_once('/') {
-            let full_sub = if current.is_empty() {
-                sub.to_string()
-            } else {
-                format!("{current}/{sub}")
-            };
-            seen_subfolders.insert((sub.to_string(), full_sub.clone()));
-            *folder_counts.entry(full_sub).or_insert(0) += 1;
-        } else {
-            direct_tracks.push(track);
-        }
+    match res {
+        Ok((folders, tracks)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "path": current,
+                "folders": folders,
+                "tracks": tracks,
+            })),
+        )
+            .into_response(),
+        Err(err) => internal_error("folder query", err),
     }
-
-    let folders: Vec<FolderEntry> = seen_subfolders
-        .into_iter()
-        .map(|(name, path)| {
-            let track_count = *folder_counts.get(&path).unwrap_or(&0);
-            FolderEntry {
-                name,
-                path,
-                track_count,
-            }
-        })
-        .collect();
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "path": current,
-            "folders": folders,
-            "tracks": direct_tracks,
-        })),
-    )
-        .into_response()
 }

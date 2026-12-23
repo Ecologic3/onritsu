@@ -1,24 +1,68 @@
 use crate::db::Database;
 use image::imageops::FilterType;
-use onritsu_core::{CoverArt, read_track_metadata, scan_audio_files};
-use rusqlite::{OptionalExtension, params};
+use onritsu_core::{
+    AudioFormat, CoverArt, MetadataError, ScannedFile, TrackMetadata, UNKNOWN_ARTIST,
+    is_ignored_path, read_track_metadata, root_is_empty, scan_audio_files,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+/// Tracks written per transaction, so other requests get the database in between.
+const SCAN_BATCH: usize = 200;
+/// How long a track whose file is gone stays in the database, hidden.
+const MISSING_GRACE_SECS: i64 = 30 * 86_400;
+/// A track indexed this recently may be the new copy of a file that was moved by copy and delete.
+const FRESH_COPY_SECS: i64 = 86_400;
+/// Folder in the library root that receives uploads until they are complete.
+pub const UPLOAD_STAGING_PREFIX: &str = ".onritsu-upload-";
 
 fn library_scan_lock(library_id: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("scan lock map poisoned");
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
     guard
         .entry(library_id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
 }
+
+/// Held for reading while a cover file is stored and until its hash is in the database,
+/// so that the cleanup (which needs it for writing) never removes it in between.
+pub(crate) fn cover_lock(cache_dir: &Path) -> Arc<RwLock<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<RwLock<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .entry(cache_dir.to_path_buf())
+        .or_insert_with(|| Arc::new(RwLock::new(())))
+        .clone()
+}
+
+/// Expected outcomes of a scan request, to be told apart from internal errors.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScanError {
+    LibraryNotFound,
+    /// The root is missing, unreadable, or empty although tracks are known.
+    Unavailable,
+}
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScanError::LibraryNotFound => write!(f, "library not found"),
+            ScanError::Unavailable => write!(f, "library folder is not available"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LibraryRecord {
@@ -31,14 +75,20 @@ pub struct LibraryRecord {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ScanReport {
     pub library_id: String,
     pub added: usize,
     pub updated: usize,
+    /// Tracks hidden because their file is gone.
     pub removed: usize,
+    pub moved: usize,
+    pub restored: usize,
     pub skipped: usize,
     pub errors: usize,
+    /// Paths that could not be read, to be retried by the watcher.
+    #[serde(skip)]
+    pub unreadable: Vec<PathBuf>,
 }
 
 pub fn now_unix() -> i64 {
@@ -52,7 +102,7 @@ pub fn list_libraries(db: &Database) -> rusqlite::Result<Vec<LibraryRecord>> {
     db.with_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT l.id, l.name, l.root_path, l.owner_user_id, l.is_shared, l.created_at,
-                    (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id) AS track_count
+                    (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id AND t.missing_since IS NULL) AS track_count
              FROM libraries l
              ORDER BY l.created_at ASC",
         )?;
@@ -75,7 +125,7 @@ pub fn list_libraries_for_user(db: &Database, user_id: &str) -> rusqlite::Result
     db.with_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT l.id, l.name, l.root_path, l.owner_user_id, l.is_shared, l.created_at,
-                    (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id) AS track_count
+                    (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id AND t.missing_since IS NULL) AS track_count
              FROM libraries l
              WHERE l.is_shared = 1
                 OR l.owner_user_id = ?1
@@ -100,6 +150,26 @@ pub fn list_libraries_for_user(db: &Database, user_id: &str) -> rusqlite::Result
     })
 }
 
+/// Whether the library folder can be used. An empty folder counts as unavailable once tracks
+/// are known: it is most likely the mount point of a drive that is not there.
+pub fn library_available(db: &Database, library_id: &str, root: &Path) -> bool {
+    match root_is_empty(root) {
+        Ok(false) => true,
+        Ok(true) => !has_tracks(db, library_id).unwrap_or(true),
+        Err(_) => false,
+    }
+}
+
+fn has_tracks(db: &Database, library_id: &str) -> rusqlite::Result<bool> {
+    db.with_conn(|c| {
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tracks WHERE library_id = ?1)",
+            params![library_id],
+            |r| r.get(0),
+        )
+    })
+}
+
 pub fn create_library(
     db: &Database,
     name: &str,
@@ -114,16 +184,18 @@ pub fn create_library(
     }
     let path_str = canonical.to_string_lossy().to_string();
 
-    let duplicate: Option<String> = db.with_conn(|c| {
-        c.query_row(
-            "SELECT id FROM libraries WHERE root_path = ?1 AND (is_shared = 1 OR owner_user_id IS ?2) LIMIT 1",
-            params![path_str, owner_user_id],
-            |r| r.get(0),
-        )
-        .optional()
-    })?;
-    if duplicate.is_some() {
-        anyhow::bail!("a library for '{}' already exists", canonical.display());
+    // Overlapping libraries would index, move and delete the same files twice.
+    for existing in list_libraries(db)? {
+        let other = Path::new(&existing.root_path);
+        if other == canonical {
+            anyhow::bail!("a library for '{}' already exists", canonical.display());
+        }
+        if canonical.starts_with(other) {
+            anyhow::bail!("'{}' is inside the folder of another library", canonical.display());
+        }
+        if other.starts_with(&canonical) {
+            anyhow::bail!("'{}' contains the folder of another library", canonical.display());
+        }
     }
 
     let id = Uuid::now_v7().to_string();
@@ -186,7 +258,13 @@ pub fn ensure_default_library(db: &Database, music_dir: &Path) -> anyhow::Result
         .filter(|s| !s.is_empty())
         .unwrap_or("Music");
 
-    let lib = create_library(db, name, &canonical, None, true)?;
+    let lib = match create_library(db, name, &canonical, None, true) {
+        Ok(lib) => lib,
+        Err(err) => {
+            tracing::warn!("Could not register ONRITSU_MUSIC_DIR: {err}");
+            return Err(err);
+        }
+    };
     tracing::info!("Registered default library '{}' at {}", lib.name, lib.root_path);
     Ok(Some(lib))
 }
@@ -198,9 +276,493 @@ pub fn delete_library(db: &Database, library_id: &str) -> rusqlite::Result<bool>
     Ok(changed > 0)
 }
 
+/// A track row as it was when the scan started.
+struct KnownTrack {
+    id: String,
+    rel_path: String,
+    file_size: i64,
+    mtime: i64,
+    format: String,
+    duration_ms: i64,
+    title: String,
+    artist: String,
+    album: Option<String>,
+    cover_hash: Option<String>,
+    missing_since: Option<i64>,
+    created_at: i64,
+}
+
+impl KnownTrack {
+    fn is_unchanged(&self, file: &ScannedFile) -> bool {
+        self.file_size == file.file_size as i64
+            && self.mtime == file.mtime
+            // Older versions stored raw AAC as M4A.
+            && !(file.format == AudioFormat::Aac && self.format != "aac")
+    }
+}
+
+/// A file whose tags were read during this scan. The cover itself is already in the cache.
+struct ReadFile {
+    file: ScannedFile,
+    meta: TrackMetadata,
+    cover_hash: Option<String>,
+}
+
+enum TrackWrite {
+    Insert(ReadFile),
+    Update { id: String, read: ReadFile },
+    Move { id: String, read: ReadFile },
+    Restore { id: String },
+    Hide { id: String },
+    Purge { id: String },
+}
+
+fn load_known_tracks(db: &Database, library_id: &str) -> rusqlite::Result<Vec<KnownTrack>> {
+    db.with_conn(|c| {
+        let mut stmt = c.prepare(
+            "SELECT id, rel_path, file_size, mtime, format, duration_ms, title, artist, album,
+                    cover_hash, missing_since, created_at
+             FROM tracks WHERE library_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![library_id], |r| {
+            Ok(KnownTrack {
+                id: r.get(0)?,
+                rel_path: r.get(1)?,
+                file_size: r.get(2)?,
+                mtime: r.get(3)?,
+                format: r.get(4)?,
+                duration_ms: r.get(5)?,
+                title: r.get(6)?,
+                artist: r.get(7)?,
+                album: r.get(8)?,
+                cover_hash: r.get(9)?,
+                missing_since: r.get(10)?,
+                created_at: r.get(11)?,
+            })
+        })?;
+        rows.collect()
+    })
+}
+
+/// Rewrites everything read from the file. Analysis results stay, see [`reset_analysis`].
+fn update_track(tx: &Transaction<'_>, id: &str, read: &ReadFile, ts: i64) -> rusqlite::Result<()> {
+    let ReadFile { file, meta, cover_hash } = read;
+    tx.prepare_cached(
+        "UPDATE tracks SET
+            rel_path = ?1, file_size = ?2, mtime = ?3, format = ?4, duration_ms = ?5,
+            bitrate_kbps = ?6, sample_rate = ?7, channels = ?8,
+            title = ?9, artist = ?10, album_artist = ?11, album = ?12,
+            track_number = ?13, disc_number = ?14, year = ?15, genre = ?16,
+            cover_hash = ?17, updated_at = ?18, missing_since = NULL
+         WHERE id = ?19",
+    )?
+    .execute(params![
+        file.rel_path,
+        file.file_size as i64,
+        file.mtime,
+        meta.format.as_str(),
+        meta.duration_ms as i64,
+        meta.bitrate_kbps.map(i64::from),
+        meta.sample_rate.map(i64::from),
+        meta.channels.map(i64::from),
+        meta.title,
+        meta.artist,
+        meta.album_artist,
+        meta.album,
+        meta.track_number.map(i64::from),
+        meta.disc_number.map(i64::from),
+        meta.year.map(i64::from),
+        meta.genre,
+        cover_hash,
+        ts,
+        id,
+    ])?;
+    Ok(())
+}
+
+fn reset_analysis(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "UPDATE tracks SET lufs = NULL, true_peak_db = NULL, replay_gain_db = NULL,
+                waveform_blob = NULL, loudness_failed_at = NULL, waveform_failed_at = NULL
+         WHERE id = ?1",
+    )?
+    .execute(params![id])?;
+    Ok(())
+}
+
+fn insert_track(
+    tx: &Transaction<'_>,
+    library_id: &str,
+    read: &ReadFile,
+    ts: i64,
+) -> rusqlite::Result<()> {
+    let ReadFile { file, meta, cover_hash } = read;
+    tx.prepare_cached(
+        "INSERT INTO tracks (
+            id, library_id, rel_path, file_size, mtime, format, duration_ms,
+            bitrate_kbps, sample_rate, channels, title, artist, album_artist, album,
+            track_number, disc_number, year, genre, cover_hash, created_at, updated_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+            ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+            ?15, ?16, ?17, ?18, ?19, ?20, ?20
+        )",
+    )?
+    .execute(params![
+        Uuid::now_v7().to_string(),
+        library_id,
+        file.rel_path,
+        file.file_size as i64,
+        file.mtime,
+        meta.format.as_str(),
+        meta.duration_ms as i64,
+        meta.bitrate_kbps.map(i64::from),
+        meta.sample_rate.map(i64::from),
+        meta.channels.map(i64::from),
+        meta.title,
+        meta.artist,
+        meta.album_artist,
+        meta.album,
+        meta.track_number.map(i64::from),
+        meta.disc_number.map(i64::from),
+        meta.year.map(i64::from),
+        meta.genre,
+        cover_hash,
+        ts,
+    ])?;
+    Ok(())
+}
+
+/// Collects the writes of one scan and commits them in batches between the file reads.
+struct ScanWriter<'a> {
+    db: &'a Database,
+    library_id: &'a str,
+    ts: i64,
+    batch: Vec<TrackWrite>,
+}
+
+impl ScanWriter<'_> {
+    fn push(&mut self, write: TrackWrite) -> rusqlite::Result<()> {
+        self.batch.push(write);
+        if self.batch.len() >= SCAN_BATCH {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> rusqlite::Result<()> {
+        if self.batch.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(&mut self.batch);
+        self.db.with_tx(|tx| {
+            for write in &batch {
+                match write {
+                    TrackWrite::Insert(read) => insert_track(tx, self.library_id, read, self.ts)?,
+                    TrackWrite::Update { id, read } => {
+                        update_track(tx, id, read, self.ts)?;
+                        reset_analysis(tx, id)?;
+                    }
+                    TrackWrite::Move { id, read } => update_track(tx, id, read, self.ts)?,
+                    TrackWrite::Restore { id } => {
+                        tx.prepare_cached("UPDATE tracks SET missing_since = NULL WHERE id = ?1")?
+                            .execute(params![id])?;
+                    }
+                    TrackWrite::Hide { id } => {
+                        tx.prepare_cached(
+                            "UPDATE tracks SET missing_since = ?1 WHERE id = ?2 AND missing_since IS NULL",
+                        )?
+                        .execute(params![self.ts, id])?;
+                    }
+                    TrackWrite::Purge { id } => {
+                        tx.prepare_cached(
+                            "DELETE FROM tracks WHERE id = ?1 AND missing_since IS NOT NULL",
+                        )?
+                        .execute(params![id])?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Commits moves that trade paths with each other: all at once, by way of temporary paths.
+    fn swap(&self, moves: &[(&KnownTrack, ReadFile)]) -> rusqlite::Result<()> {
+        self.db.with_tx(|tx| {
+            for (track, _) in moves {
+                tx.execute(
+                    "UPDATE tracks SET rel_path = '/' || id WHERE id = ?1",
+                    params![track.id],
+                )?;
+            }
+            for (track, read) in moves {
+                update_track(tx, &track.id, read, self.ts)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Gives `track` the path of `copy`, a row created for the same file a moment ago.
+    /// Does nothing when something already refers to the copy.
+    fn merge_fresh_copy(&self, track: &KnownTrack, copy: &KnownTrack) -> rusqlite::Result<bool> {
+        self.db.with_tx(|tx| {
+            let deleted = tx.execute(
+                "DELETE FROM tracks WHERE id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM playlist_tracks WHERE track_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM favorites WHERE track_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM play_events WHERE track_id = ?1)",
+                params![copy.id],
+            )?;
+            if deleted == 0 {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE tracks SET rel_path = ?1, file_size = ?2, mtime = ?3, title = ?4,
+                        updated_at = ?5, missing_since = NULL
+                 WHERE id = ?6",
+                params![copy.rel_path, copy.file_size, copy.mtime, copy.title, self.ts, track.id],
+            )?;
+            Ok(true)
+        })
+    }
+}
+
+/// One side of a possible move: a track whose file is gone or was replaced, or a file that is
+/// new or replaced another one. `in_place` marks the replaced ones.
+struct MoveCandidate<'a> {
+    rel_path: &'a str,
+    file_size: i64,
+    mtime: i64,
+    duration_ms: i64,
+    title: &'a str,
+    artist: &'a str,
+    album: Option<&'a str>,
+    in_place: bool,
+}
+
+impl<'a> MoveCandidate<'a> {
+    fn from_track(track: &'a KnownTrack, in_place: bool) -> Self {
+        Self {
+            rel_path: &track.rel_path,
+            file_size: track.file_size,
+            mtime: track.mtime,
+            duration_ms: track.duration_ms,
+            title: &track.title,
+            artist: &track.artist,
+            album: track.album.as_deref(),
+            in_place,
+        }
+    }
+
+    fn from_file(read: &'a ReadFile, in_place: bool) -> Self {
+        Self {
+            rel_path: &read.file.rel_path,
+            file_size: read.file.file_size as i64,
+            mtime: read.file.mtime,
+            duration_ms: read.meta.duration_ms as i64,
+            title: &read.meta.title,
+            artist: &read.meta.artist,
+            album: read.meta.album.as_deref(),
+            in_place,
+        }
+    }
+
+    /// The title is only the file name, so it changes with a rename.
+    fn is_untitled(&self) -> bool {
+        Path::new(self.rel_path).file_stem().and_then(|s| s.to_str()) == Some(self.title)
+    }
+}
+
+const MOVE_RANKS: u8 = 7;
+
+/// How well a file fits a track, lower is better. `None` when it is not the same recording.
+/// Size and length are equal already.
+fn move_rank(track: &MoveCandidate<'_>, file: &MoveCandidate<'_>) -> Option<u8> {
+    let same_title = track.title == file.title;
+    if track.artist != file.artist
+        || track.album != file.album
+        || !(same_title || (track.is_untitled() && file.is_untitled()))
+    {
+        return None;
+    }
+    if track.rel_path == file.rel_path {
+        return Some(0);
+    }
+    // The modification time survives a rename. Without it, only real tags are proof enough.
+    let strong = track.mtime == file.mtime;
+    let tagged = same_title && track.artist != UNKNOWN_ARTIST;
+    if !strong && (!tagged || track.in_place || file.in_place) {
+        return None;
+    }
+    let common_tail = track
+        .rel_path
+        .rsplit('/')
+        .zip(file.rel_path.rsplit('/'))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let by_path = match common_tail {
+        0 => 3,
+        1 => 2,
+        _ => 1,
+    };
+    Some(if strong { by_path } else { by_path + 3 })
+}
+
+/// Pairs tracks with the files they moved to, as indices. Only pairs that are unique at their
+/// rank count: identical copies without anything to tell them apart are not guessed.
+fn match_moves(tracks: &[MoveCandidate<'_>], files: &[MoveCandidate<'_>]) -> Vec<(usize, usize)> {
+    const MAX_PAIRS: usize = 250_000;
+    let mut buckets: HashMap<(i64, i64), (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, t) in tracks.iter().enumerate() {
+        buckets.entry((t.file_size, t.duration_ms)).or_default().0.push(i);
+    }
+    for (i, f) in files.iter().enumerate() {
+        if let Some(bucket) = buckets.get_mut(&(f.file_size, f.duration_ms)) {
+            bucket.1.push(i);
+        }
+    }
+
+    let mut file_of: HashMap<usize, usize> = HashMap::new();
+    let mut track_of: HashMap<usize, usize> = HashMap::new();
+    for (bucket_tracks, bucket_files) in buckets.values() {
+        if bucket_tracks.len() * bucket_files.len() > MAX_PAIRS {
+            continue;
+        }
+        let mut ranked: Vec<Vec<(usize, usize)>> = vec![Vec::new(); usize::from(MOVE_RANKS)];
+        for &t in bucket_tracks {
+            for &f in bucket_files {
+                if let Some(rank) = move_rank(&tracks[t], &files[f]) {
+                    ranked[usize::from(rank)].push((t, f));
+                }
+            }
+        }
+        for mut pairs in ranked {
+            pairs.retain(|(t, f)| !file_of.contains_key(t) && !track_of.contains_key(f));
+            let mut per_track: HashMap<usize, usize> = HashMap::new();
+            let mut per_file: HashMap<usize, usize> = HashMap::new();
+            for (t, f) in &pairs {
+                *per_track.entry(*t).or_default() += 1;
+                *per_file.entry(*f).or_default() += 1;
+            }
+            for (t, f) in pairs {
+                if per_track[&t] == 1 && per_file[&f] == 1 {
+                    file_of.insert(t, f);
+                    track_of.insert(f, t);
+                }
+            }
+        }
+    }
+
+    // A track may only leave a path that still has a file if that file belongs to another track,
+    // and the other way round. Otherwise the file was simply replaced and the track stays.
+    let track_at: HashMap<&str, usize> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.in_place)
+        .map(|(i, t)| (t.rel_path, i))
+        .collect();
+    let file_at: HashMap<&str, usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.in_place)
+        .map(|(i, f)| (f.rel_path, i))
+        .collect();
+    loop {
+        let open: Vec<(usize, usize)> = file_of
+            .iter()
+            .map(|(t, f)| (*t, *f))
+            .filter(|(t, f)| {
+                let evicts_nobody = !files[*f].in_place
+                    || track_at.get(files[*f].rel_path).is_some_and(|o| file_of.contains_key(o));
+                let leaves_nothing = !tracks[*t].in_place
+                    || file_at.get(tracks[*t].rel_path).is_some_and(|o| track_of.contains_key(o));
+                !(evicts_nobody && leaves_nothing)
+            })
+            .collect();
+        if open.is_empty() {
+            break;
+        }
+        for (t, f) in open {
+            file_of.remove(&t);
+            track_of.remove(&f);
+        }
+    }
+    file_of.into_iter().collect()
+}
+
+/// Second look at files the walk did not return, to be sure that they are gone.
+struct GoneCheck<'a> {
+    root: &'a Path,
+    unreadable: HashSet<&'a str>,
+    /// File names per folder. `None` when the folder exists but cannot be listed.
+    folders: HashMap<PathBuf, Option<HashSet<OsString>>>,
+}
+
+impl GoneCheck<'_> {
+    fn is_gone(&mut self, rel_path: &str) -> bool {
+        let rel = Path::new(rel_path);
+        if is_ignored_path(rel) {
+            return true;
+        }
+        if rel
+            .ancestors()
+            .any(|p| p.to_str().is_some_and(|p| self.unreadable.contains(p)))
+        {
+            return false;
+        }
+        let abs = self.root.join(rel);
+        let (Some(folder), Some(name)) = (abs.parent(), abs.file_name()) else {
+            return false;
+        };
+        let names = self.folders.entry(folder.to_path_buf()).or_insert_with(|| {
+            let listed: std::io::Result<HashSet<OsString>> = fs::read_dir(folder)
+                .and_then(|entries| entries.map(|e| e.map(|e| e.file_name())).collect());
+            match listed {
+                Ok(names) => Some(names),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(HashSet::new()),
+                Err(_) => None,
+            }
+        });
+        match names {
+            None => false,
+            Some(names) if !names.contains(name) => true,
+            // Still there but not listed as audio: a video, or a file that came back just now.
+            Some(_) => matches!(read_track_metadata(&abs), Err(MetadataError::ContainsVideo)),
+        }
+    }
+}
+
+/// Identity of the root folder, to notice a drive that is mounted or unmounted in between.
+#[cfg(unix)]
+pub(crate) fn root_identity(root: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(root).ok().filter(|m| m.is_dir())?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn root_identity(root: &Path) -> Option<(u64, u64)> {
+    root.is_dir().then_some((0, 0))
+}
+
+fn remove_stale_uploads(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(UPLOAD_STAGING_PREFIX)
+            && is_older_than(&entry.path(), Duration::from_secs(86_400))
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Brings the database in line with the library folder. Fails with [`ScanError::Unavailable`]
+/// and changes nothing when the folder is missing, unreadable, or unexpectedly empty.
 pub fn scan_library(db: &Database, cache_dir: &Path, library_id: &str) -> anyhow::Result<ScanReport> {
     let lock = library_scan_lock(library_id);
-    let _scan_guard = lock.lock().expect("library scan mutex poisoned");
+    let _scan_guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
 
     let root_path_str: Option<String> = db.with_conn(|c| {
         c.query_row(
@@ -210,229 +772,370 @@ pub fn scan_library(db: &Database, cache_dir: &Path, library_id: &str) -> anyhow
         )
         .optional()
     })?;
-    let root_path = match root_path_str {
+    let root = match root_path_str {
         Some(p) => PathBuf::from(p),
-        None => anyhow::bail!("library not found: {library_id}"),
+        None => return Err(ScanError::LibraryNotFound.into()),
     };
 
-    let scanned = scan_audio_files(&root_path);
+    let (report, covers_changed) = {
+        let covers = cover_lock(cache_dir);
+        let _cover_guard = covers.read().unwrap_or_else(PoisonError::into_inner);
+        scan_root(db, cache_dir, library_id, &root)?
+    };
+    if covers_changed {
+        prune_unused_covers(db, cache_dir);
+    }
+    Ok(report)
+}
 
-    // Load existing (rel_path -> (id, file_size, mtime)) so unchanged files skip tag I/O.
-    let existing: HashMap<String, (String, i64, i64)> = db.with_conn(|c| {
-        let mut stmt = c.prepare(
-            "SELECT id, rel_path, file_size, mtime FROM tracks WHERE library_id = ?1",
-        )?;
-        let mut map = HashMap::new();
-        let rows = stmt.query_map(params![library_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, rel, size, mtime) = row?;
-            map.insert(rel, (id, size, mtime));
-        }
-        Ok(map)
+fn scan_root(
+    db: &Database,
+    cache_dir: &Path,
+    library_id: &str,
+    root: &Path,
+) -> anyhow::Result<(ScanReport, bool)> {
+    let identity = root_identity(root);
+    let scan = scan_audio_files(root).map_err(|err| {
+        tracing::debug!("Library folder '{}' cannot be read: {err}", root.display());
+        ScanError::Unavailable
     })?;
+    let known = load_known_tracks(db, library_id)?;
+    let is_available =
+        || root_identity(root) == identity && root_is_empty(root).is_ok_and(|e| !e || known.is_empty());
+    if !is_available() {
+        return Err(ScanError::Unavailable.into());
+    }
+    remove_stale_uploads(root);
 
-    let covers_dir = cache_dir.join("covers");
-    fs::create_dir_all(&covers_dir)?;
+    let mut report = ScanReport {
+        library_id: library_id.to_string(),
+        unreadable: scan.unreadable.iter().map(|p| root.join(p)).collect(),
+        ..Default::default()
+    };
+    for path in &report.unreadable {
+        tracing::warn!("Cannot read '{}', keeping its tracks as they are", path.display());
+    }
+    report.errors = report.unreadable.len();
 
-    let mut seen_paths = HashSet::with_capacity(scanned.len());
-    let mut added = 0usize;
-    let mut updated = 0usize;
-    let mut skipped = 0usize;
-    let mut errors = 0usize;
-    let ts = now_unix();
+    let found_audio = !scan.files.is_empty();
+    let seen: HashSet<&str> = scan.files.iter().map(|f| f.rel_path.as_str()).collect();
+    let by_path: HashMap<&str, &KnownTrack> =
+        known.iter().map(|t| (t.rel_path.as_str(), t)).collect();
+    let mut gone_check = GoneCheck {
+        root,
+        unreadable: scan.unreadable.iter().map(String::as_str).collect(),
+        folders: HashMap::new(),
+    };
+    let gone: Vec<&KnownTrack> = known
+        .iter()
+        .filter(|t| !seen.contains(t.rel_path.as_str()) && gone_check.is_gone(&t.rel_path))
+        .collect();
+    let replaced: Vec<&KnownTrack> = scan
+        .files
+        .iter()
+        .filter_map(|f| by_path.get(f.rel_path.as_str()).copied().filter(|t| !t.is_unchanged(f)))
+        .collect();
 
-    for file in scanned {
-        seen_paths.insert(file.rel_path.clone());
-        let file_size = file.file_size as i64;
+    // Files that could be one of these tracks in a new place wait until all candidates are read.
+    let gone_sizes: HashSet<i64> = gone.iter().map(|t| t.file_size).collect();
+    let displaced: HashSet<(i64, i64)> =
+        gone.iter().chain(&replaced).map(|t| (t.file_size, t.mtime)).collect();
+    let mut waiting: Vec<(ReadFile, bool)> = Vec::new();
 
-        if let Some((_, prev_size, prev_mtime)) = existing.get(&file.rel_path)
-            && *prev_size == file_size
-            && *prev_mtime == file.mtime
-        {
-            skipped += 1;
-            continue;
+    let cached = cached_covers(cache_dir);
+    let mut covers_changed = false;
+    let mut writer = ScanWriter {
+        db,
+        library_id,
+        ts: now_unix(),
+        batch: Vec::new(),
+    };
+
+    for file in &scan.files {
+        let track = by_path.get(file.rel_path.as_str()).copied();
+        let unchanged = track.filter(|t| t.is_unchanged(file));
+        if let Some(track) = unchanged {
+            if track.missing_since.is_some() {
+                writer.push(TrackWrite::Restore { id: track.id.clone() })?;
+                report.restored += 1;
+            } else {
+                report.skipped += 1;
+            }
+            // The cache may have been deleted: fetch the cover again.
+            if track.cover_hash.as_ref().is_none_or(|h| cached.contains(h)) {
+                continue;
+            }
         }
 
-        let meta = match read_track_metadata(&file.abs_path) {
-            Ok(m) => m,
+        let mut meta = match read_track_metadata(&file.abs_path) {
+            Ok(meta) => meta,
+            Err(MetadataError::ContainsVideo) => {
+                tracing::debug!("Skipping video '{}'", file.abs_path.display());
+                continue;
+            }
             Err(err) => {
                 tracing::warn!("Failed reading metadata for '{}': {err}", file.abs_path.display());
-                errors += 1;
+                if unchanged.is_none() {
+                    report.errors += 1;
+                    if fs::File::open(&file.abs_path).is_err() {
+                        report.unreadable.push(file.abs_path.clone());
+                    }
+                }
                 continue;
             }
         };
-
-        let cover_hash = if let Some(ref cover) = meta.cover {
-            if let Err(err) = persist_cover(&covers_dir, cover) {
+        let cover_hash = meta.cover.take().and_then(|cover| match persist_cover(cache_dir, &cover) {
+            Ok(()) => Some(cover.hash),
+            Err(err) => {
                 tracing::warn!("Failed caching cover for '{}': {err}", file.rel_path);
                 None
-            } else {
-                Some(cover.hash.clone())
             }
-        } else {
-            None
+        });
+        if unchanged.is_some() {
+            continue;
+        }
+
+        let read = ReadFile {
+            file: file.clone(),
+            meta,
+            cover_hash,
         };
+        let evidence = (file.file_size as i64, file.mtime);
+        if displaced.contains(&evidence) || (track.is_none() && gone_sizes.contains(&evidence.0)) {
+            waiting.push((read, track.is_some()));
+            continue;
+        }
+        match track {
+            Some(track) => {
+                covers_changed |= track.cover_hash != read.cover_hash;
+                writer.push(TrackWrite::Update { id: track.id.clone(), read })?;
+                report.count_update(track);
+            }
+            None => {
+                writer.push(TrackWrite::Insert(read))?;
+                report.added += 1;
+            }
+        }
+    }
+    writer.flush()?;
 
-        if let Some((existing_id, _, _)) = existing.get(&file.rel_path) {
-            db.with_conn(|c| {
-                c.execute(
-                    "UPDATE tracks SET
-                        file_size = ?1, mtime = ?2, format = ?3, duration_ms = ?4,
-                        bitrate_kbps = ?5, sample_rate = ?6, channels = ?7,
-                        title = ?8, artist = ?9, album_artist = ?10, album = ?11,
-                        track_number = ?12, disc_number = ?13, year = ?14, genre = ?15,
-                        cover_hash = ?16, updated_at = ?17,
-                        lufs = NULL, true_peak_db = NULL, replay_gain_db = NULL, waveform_blob = NULL
-                     WHERE id = ?18",
-                    params![
-                        file_size,
-                        file.mtime,
-                        meta.format.as_str(),
-                        meta.duration_ms as i64,
-                        meta.bitrate_kbps.map(i64::from),
-                        meta.sample_rate.map(i64::from),
-                        meta.channels.map(i64::from),
-                        meta.title,
-                        meta.artist,
-                        meta.album_artist,
-                        meta.album,
-                        meta.track_number.map(i64::from),
-                        meta.disc_number.map(i64::from),
-                        meta.year.map(i64::from),
-                        meta.genre,
-                        cover_hash,
-                        ts,
-                        existing_id,
-                    ],
-                )
-            })?;
-            updated += 1;
-        } else {
-            let track_id = Uuid::now_v7().to_string();
-            db.with_conn(|c| {
-                c.execute(
-                    "INSERT INTO tracks (
-                        id, library_id, rel_path, file_size, mtime, format, duration_ms,
-                        bitrate_kbps, sample_rate, channels, title, artist, album_artist, album,
-                        track_number, disc_number, year, genre, cover_hash, created_at, updated_at
-                    ) VALUES (
-                        ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                        ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                        ?15, ?16, ?17, ?18, ?19, ?20, ?21
-                    )
-                    ON CONFLICT(library_id, rel_path) DO UPDATE SET
-                        file_size = excluded.file_size,
-                        mtime = excluded.mtime,
-                        format = excluded.format,
-                        duration_ms = excluded.duration_ms,
-                        bitrate_kbps = excluded.bitrate_kbps,
-                        sample_rate = excluded.sample_rate,
-                        channels = excluded.channels,
-                        title = excluded.title,
-                        artist = excluded.artist,
-                        album_artist = excluded.album_artist,
-                        album = excluded.album,
-                        track_number = excluded.track_number,
-                        disc_number = excluded.disc_number,
-                        year = excluded.year,
-                        genre = excluded.genre,
-                        cover_hash = excluded.cover_hash,
-                        updated_at = excluded.updated_at,
-                        lufs = NULL,
-                        true_peak_db = NULL,
-                        replay_gain_db = NULL,
-                        waveform_blob = NULL",
-                    params![
-                        track_id,
-                        library_id,
-                        file.rel_path,
-                        file_size,
-                        file.mtime,
-                        meta.format.as_str(),
-                        meta.duration_ms as i64,
-                        meta.bitrate_kbps.map(i64::from),
-                        meta.sample_rate.map(i64::from),
-                        meta.channels.map(i64::from),
-                        meta.title,
-                        meta.artist,
-                        meta.album_artist,
-                        meta.album,
-                        meta.track_number.map(i64::from),
-                        meta.disc_number.map(i64::from),
-                        meta.year.map(i64::from),
-                        meta.genre,
-                        cover_hash,
-                        ts,
-                        ts,
-                    ],
-                )
-            })?;
-            added += 1;
+    // Reading may have taken a while. Do not hide anything because the drive went away meanwhile.
+    if !is_available() {
+        return Err(ScanError::Unavailable.into());
+    }
+
+    let mut found: HashSet<&str> = HashSet::new();
+    if !waiting.is_empty() {
+        let tracks: Vec<(&KnownTrack, bool)> = gone
+            .iter()
+            .map(|t| (*t, false))
+            .chain(replaced.iter().map(|t| (*t, true)))
+            .collect();
+        let track_candidates: Vec<_> =
+            tracks.iter().map(|(t, in_place)| MoveCandidate::from_track(t, *in_place)).collect();
+        let file_candidates: Vec<_> =
+            waiting.iter().map(|(r, in_place)| MoveCandidate::from_file(r, *in_place)).collect();
+        let track_of: HashMap<usize, usize> = match_moves(&track_candidates, &file_candidates)
+            .into_iter()
+            .map(|(t, f)| (f, t))
+            .collect();
+
+        let mut swaps = Vec::new();
+        for (i, (read, in_place)) in waiting.into_iter().enumerate() {
+            let own = by_path.get(read.file.rel_path.as_str()).copied();
+            let target = track_of.get(&i).map(|t| tracks[*t]);
+            match (target, own) {
+                (Some((track, leaves_file)), _) if track.rel_path != read.file.rel_path => {
+                    report.moved += 1;
+                    found.insert(track.id.as_str());
+                    covers_changed |= track.cover_hash != read.cover_hash;
+                    if leaves_file || in_place {
+                        swaps.push((track, read));
+                    } else {
+                        writer.push(TrackWrite::Move { id: track.id.clone(), read })?;
+                    }
+                }
+                (_, Some(track)) => {
+                    covers_changed |= track.cover_hash != read.cover_hash;
+                    writer.push(TrackWrite::Update { id: track.id.clone(), read })?;
+                    report.count_update(track);
+                }
+                (_, None) => {
+                    writer.push(TrackWrite::Insert(read))?;
+                    report.added += 1;
+                }
+            }
+        }
+        if !swaps.is_empty() {
+            writer.swap(&swaps)?;
+        }
+        writer.flush()?;
+    }
+
+    // Moved by copy and delete: the copy got its own row before the original disappeared.
+    let vanished: Vec<&KnownTrack> = gone
+        .iter()
+        .copied()
+        .filter(|t| t.missing_since.is_none() && !found.contains(t.id.as_str()))
+        .collect();
+    if !vanished.is_empty() {
+        let vanished_sizes: HashSet<i64> = vanished.iter().map(|t| t.file_size).collect();
+        let copies: Vec<&KnownTrack> = scan
+            .files
+            .iter()
+            .filter_map(|f| by_path.get(f.rel_path.as_str()).copied().filter(|t| t.is_unchanged(f)))
+            .filter(|t| {
+                vanished_sizes.contains(&t.file_size)
+                    && t.missing_since.is_none()
+                    && t.created_at >= writer.ts - FRESH_COPY_SECS
+            })
+            .collect();
+        let track_candidates: Vec<_> =
+            vanished.iter().map(|t| MoveCandidate::from_track(t, false)).collect();
+        let copy_candidates: Vec<_> =
+            copies.iter().map(|t| MoveCandidate::from_track(t, false)).collect();
+        for (t, c) in match_moves(&track_candidates, &copy_candidates) {
+            if vanished[t].created_at <= copies[c].created_at
+                && writer.merge_fresh_copy(vanished[t], copies[c])?
+            {
+                found.insert(vanished[t].id.as_str());
+                report.moved += 1;
+                report.skipped = report.skipped.saturating_sub(1);
+            }
         }
     }
 
-    let mut removed = 0usize;
-    for (rel_path, (track_id, _, _)) in existing {
-        if !seen_paths.contains(&rel_path) {
-            db.with_conn(|c| c.execute("DELETE FROM tracks WHERE id = ?1", params![track_id]))?;
-            removed += 1;
+    let mut purged = 0usize;
+    for track in gone.iter().filter(|t| !found.contains(t.id.as_str())) {
+        match track.missing_since {
+            None => {
+                writer.push(TrackWrite::Hide { id: track.id.clone() })?;
+                report.removed += 1;
+            }
+            // Without a single audio file left, this may still be the wrong folder.
+            Some(since) if found_audio && writer.ts - since > MISSING_GRACE_SECS => {
+                writer.push(TrackWrite::Purge { id: track.id.clone() })?;
+                purged += 1;
+            }
+            Some(_) => {}
         }
     }
+    writer.flush()?;
+    if purged > 0 {
+        covers_changed = true;
+        tracing::info!("Removed {purged} tracks missing for more than 30 days from {library_id}");
+    }
 
-    Ok(ScanReport {
-        library_id: library_id.to_string(),
-        added,
-        updated,
-        removed,
-        skipped,
-        errors,
-    })
+    Ok((report, covers_changed))
 }
 
-fn persist_cover(covers_dir: &Path, cover: &CoverArt) -> anyhow::Result<()> {
+impl ScanReport {
+    fn count_update(&mut self, track: &KnownTrack) {
+        if track.missing_since.is_some() {
+            self.restored += 1;
+        } else {
+            self.updated += 1;
+        }
+    }
+
+    pub fn has_changes(&self) -> bool {
+        self.added + self.updated + self.removed + self.moved + self.restored > 0
+    }
+}
+
+/// Writes a cache file under a temporary name first, so readers never see half of it.
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_file_name(format!(".{}.tmp", Uuid::now_v7()));
+    let res = fs::write(&tmp, data).and_then(|()| fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn is_complete(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
+/// Stores an embedded cover in the cache. Hold [`cover_lock`] until its hash is in the database.
+pub(crate) fn persist_cover(cache_dir: &Path, cover: &CoverArt) -> std::io::Result<()> {
+    let covers_dir = cache_dir.join("covers");
     let orig_path = covers_dir.join(format!("{}.orig", cover.hash));
-    if !orig_path.exists() {
-        fs::write(&orig_path, &cover.data)?;
+    if !is_complete(&orig_path) {
+        fs::create_dir_all(&covers_dir)?;
+        write_atomic(&orig_path, &cover.data)?;
     }
     Ok(())
 }
 
+/// Hashes of all covers whose original is in the cache.
+fn cached_covers(cache_dir: &Path) -> HashSet<String> {
+    let Ok(entries) = fs::read_dir(cache_dir.join("covers")) else {
+        return HashSet::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() > 0))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.strip_suffix(".orig").map(str::to_string)
+        })
+        .collect()
+}
+
 /// Removes cached original and thumbnail files for `cover_hash` when no track still references it.
 pub fn cleanup_orphaned_cover(db: &Database, cache_dir: &Path, cover_hash: &str) {
-    let still_used: i64 = db
-        .with_conn(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM tracks WHERE cover_hash = ?1",
-                params![cover_hash],
-                |r| r.get(0),
-            )
-        })
-        .unwrap_or(1);
-    if still_used > 0 {
+    remove_unused_covers(db, cache_dir, Some(cover_hash));
+}
+
+/// Removes all cached covers that no track references, and temporary files left by a crash.
+pub fn prune_unused_covers(db: &Database, cache_dir: &Path) {
+    remove_unused_covers(db, cache_dir, None);
+}
+
+fn remove_unused_covers(db: &Database, cache_dir: &Path, only: Option<&str>) {
+    let lock = cover_lock(cache_dir);
+    // A scan is storing covers right now. The next cleanup takes care of what is left.
+    let Ok(_guard) = lock.try_write() else {
         return;
-    }
-
-    let covers_dir = cache_dir.join("covers");
-    let orig = covers_dir.join(format!("{cover_hash}.orig"));
-    let _ = fs::remove_file(orig);
-
-    let thumb_prefix = format!("{cover_hash}_");
-    if let Ok(entries) = fs::read_dir(&covers_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str.starts_with(&thumb_prefix) && name_str.ends_with(".jpg") {
-                let _ = fs::remove_file(entry.path());
-            }
+    };
+    let used: HashSet<String> = match db.with_conn(|c| {
+        let mut stmt = c.prepare(
+            "SELECT DISTINCT cover_hash FROM tracks
+             WHERE cover_hash IS NOT NULL AND (?1 IS NULL OR cover_hash = ?1)",
+        )?;
+        stmt.query_map(params![only], |r| r.get(0))?.collect()
+    }) {
+        Ok(used) => used,
+        Err(err) => {
+            tracing::warn!("Cover cleanup failed: {err}");
+            return;
+        }
+    };
+    let Ok(entries) = fs::read_dir(cache_dir.join("covers")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let hash = name.split(['.', '_']).next().unwrap_or_default();
+        let unused = if name.ends_with(".tmp") {
+            is_older_than(&entry.path(), Duration::from_secs(3600))
+        } else {
+            (name.ends_with(".orig") || name.ends_with(".jpg"))
+                && only.is_none_or(|h| h == hash)
+                && !used.contains(hash)
+        };
+        if unused {
+            let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+fn is_older_than(path: &Path, age: Duration) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age))
 }
 
 /// Loads or generates a center-cropped square JPEG thumbnail (or original bytes) for a cover hash.
@@ -443,7 +1146,7 @@ pub fn load_cover_bytes(
 ) -> anyhow::Result<Option<(Vec<u8>, &'static str)>> {
     let covers_dir = cache_dir.join("covers");
     let orig_path = covers_dir.join(format!("{cover_hash}.orig"));
-    if !orig_path.exists() {
+    if !is_complete(&orig_path) {
         return Ok(None);
     }
 
@@ -455,7 +1158,7 @@ pub fn load_cover_bytes(
 
     let clamped = target.clamp(64, 1024);
     let thumb_path = covers_dir.join(format!("{cover_hash}_{clamped}.jpg"));
-    if thumb_path.exists() {
+    if is_complete(&thumb_path) {
         return Ok(Some((fs::read(&thumb_path)?, "image/jpeg")));
     }
 
@@ -476,7 +1179,7 @@ pub fn load_cover_bytes(
     let mut out = Vec::new();
     let mut cursor = std::io::Cursor::new(&mut out);
     resized.to_rgb8().write_to(&mut cursor, image::ImageFormat::Jpeg)?;
-    let _ = fs::write(&thumb_path, &out);
+    let _ = write_atomic(&thumb_path, &out);
 
     Ok(Some((out, "image/jpeg")))
 }

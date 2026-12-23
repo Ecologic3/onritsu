@@ -9,6 +9,7 @@ pub enum AudioFormat {
     Flac,
     Mp3,
     M4a,
+    Aac,
     Ogg,
     Wav,
     Webm,
@@ -21,7 +22,8 @@ impl AudioFormat {
             "opus" => Some(Self::Opus),
             "flac" => Some(Self::Flac),
             "mp3" => Some(Self::Mp3),
-            "m4a" | "mp4" | "aac" => Some(Self::M4a),
+            "m4a" | "mp4" => Some(Self::M4a),
+            "aac" => Some(Self::Aac),
             "ogg" | "oga" => Some(Self::Ogg),
             "wav" => Some(Self::Wav),
             "webm" | "weba" => Some(Self::Webm),
@@ -35,6 +37,7 @@ impl AudioFormat {
             Self::Flac => "flac",
             Self::Mp3 => "mp3",
             Self::M4a => "m4a",
+            Self::Aac => "aac",
             Self::Ogg => "ogg",
             Self::Wav => "wav",
             Self::Webm => "webm",
@@ -47,6 +50,7 @@ impl AudioFormat {
             Self::Flac => "audio/flac",
             Self::Mp3 => "audio/mpeg",
             Self::M4a => "audio/mp4",
+            Self::Aac => "audio/aac",
             Self::Wav => "audio/wav",
             Self::Webm => "audio/webm",
         }
@@ -87,6 +91,8 @@ mod tests {
         assert_eq!(AudioFormat::from_path(Path::new("song.OPUS")), Some(AudioFormat::Opus));
         assert_eq!(AudioFormat::from_path(Path::new("album/01.flac")), Some(AudioFormat::Flac));
         assert_eq!(AudioFormat::from_path(Path::new("cover.jpg")), None);
+        assert_eq!(AudioFormat::from_path(Path::new("raw.aac")).unwrap().mime_type(), "audio/aac");
+        assert_eq!(AudioFormat::from_path(Path::new("song.m4a")).unwrap().mime_type(), "audio/mp4");
     }
 
     #[test]
