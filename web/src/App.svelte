@@ -910,7 +910,11 @@
           </div>
         </section>
       {:else if tab === 'playlists'}
-        <PlaylistsView onToggleFavorite={toggleFavorite} />
+        <PlaylistsView
+          open={route.playlist ?? null}
+          onOpen={(id, replace) => navigate({ tab: 'playlists', playlist: id ?? undefined }, replace)}
+          onToggleFavorite={toggleFavorite}
+        />
       {:else if tab === 'stats'}
         <StatsView onOpenArtist={(artist) => navigate({ tab: 'artists', artist })} />
       {:else if tab === 'import'}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     api,
     type PlaylistSummary,
@@ -11,10 +11,13 @@
   import VirtualList from './VirtualList.svelte';
 
   interface Props {
+    /** Id of the open playlist or kind of the open smart playlist. */
+    open: string | null;
+    onOpen: (id: string | null, replace?: boolean) => void;
     onToggleFavorite: (track: Track) => void;
   }
 
-  let { onToggleFavorite }: Props = $props();
+  let { open, onOpen, onToggleFavorite }: Props = $props();
 
   let playlists = $state<PlaylistSummary[]>([]);
   let smartPlaylists = $state<SmartPlaylistSummary[]>([]);
@@ -71,6 +74,27 @@
     }
   }
 
+  /** Follows the address, so Back, Forward and reload work. */
+  async function showOpen(id: string | null) {
+    if (id === activeId) return;
+    if (!id) {
+      closeActive();
+      return;
+    }
+    await listsReady;
+    if (open !== id) return;
+    const smart = smartPlaylists.find((s) => s.kind === id);
+    const custom = playlists.find((p) => p.id === id);
+    if (smart) await openSmart(smart);
+    else if (custom) await openCustom(custom);
+    else onOpen(null, true);
+  }
+
+  function leaveActive() {
+    closeActive();
+    onOpen(null, true);
+  }
+
   function closeActive() {
     openSeq += 1;
     activeKind = null;
@@ -104,7 +128,7 @@
     loadingTracks = true;
     renaming = false;
     renameDraft = pl.name;
-    await loadActive(() => inOrder(() => api.getPlaylist(pl.id)), closeActive);
+    await loadActive(() => inOrder(() => api.getPlaylist(pl.id)), leaveActive);
   }
 
   async function openSmart(sp: SmartPlaylistSummary) {
@@ -115,7 +139,7 @@
     activeTracks = [];
     loadingTracks = true;
     renaming = false;
-    await loadActive(() => api.getSmartPlaylist(sp.kind), closeActive);
+    await loadActive(() => api.getSmartPlaylist(sp.kind), leaveActive);
   }
 
   async function handleRename(e: Event) {
@@ -212,7 +236,7 @@
     clearMessages();
     try {
       await inOrder(() => api.deletePlaylist(id));
-      if (activeId === id) closeActive();
+      if (activeId === id) leaveActive();
       await loadLists();
     } catch (err) {
       showError(err, 'Failed deleting playlist');
@@ -271,8 +295,11 @@
     await saving;
   }
 
-  onMount(() => {
-    void loadLists();
+  const listsReady = loadLists();
+
+  $effect(() => {
+    const id = open;
+    untrack(() => void showOpen(id));
   });
 </script>
 
@@ -287,7 +314,7 @@
   {#if activeKind && activeId}
     <div class="head">
       <div>
-        <button class="ghost-btn" onclick={closeActive}>← All Playlists</button>
+        <button class="ghost-btn" onclick={() => onOpen(null)}>← All Playlists</button>
         {#if renaming && activeKind === 'custom'}
           <form class="rename-form" onsubmit={handleRename}>
             <input type="text" bind:value={renameDraft} required />
@@ -383,7 +410,7 @@
     <h2>Smart Playlists</h2>
     <div class="card-grid">
       {#each smartPlaylists as sp (sp.kind)}
-        <button class="pl-card smart" onclick={() => openSmart(sp)}>
+        <button class="pl-card smart" onclick={() => onOpen(sp.kind)}>
           <div class="pl-name">{sp.name}</div>
           <div class="pl-count">{sp.track_count} tracks</div>
         </button>
@@ -418,7 +445,7 @@
     <div class="card-grid">
       {#each playlists as pl, i (pl.id)}
         <div class="pl-card-wrap">
-          <button class="pl-card" onclick={() => openCustom(pl)}>
+          <button class="pl-card" onclick={() => onOpen(pl.id)}>
             <div class="pl-name">{pl.name}</div>
             <div class="pl-count">{pl.track_count} tracks</div>
           </button>

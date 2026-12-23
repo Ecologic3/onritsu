@@ -12,6 +12,12 @@ class FakeAudio extends EventTarget {
   currentTime = 0;
   playbackRate = 1;
   defaultPlaybackRate = 1;
+  /** False for a transcode that is still being written: a seek ends at 0:00. */
+  static canSeek = true;
+  get seekable() {
+    const end = FakeAudio.canSeek ? this.duration : 0;
+    return { length: Number.isNaN(this.duration) ? 0 : 1, start: () => 0, end: () => end };
+  }
   constructor() {
     super();
     FakeAudio.all.push(this);
@@ -344,5 +350,56 @@ describe('play events', () => {
     const kept = JSON.parse(store.get('onritsu.plays.u1')!) as Array<{ id: string }>;
     expect(kept).toHaveLength(1000);
     expect(kept[0].id).toBe('old1');
+  });
+});
+
+describe('a transcode that is still being written', () => {
+  let ready: () => void;
+
+  async function playGrowing(seconds = 200) {
+    player.playList(list(2, seconds), 0);
+    await flush();
+    active().duration = seconds;
+    active().fire('loadedmetadata');
+    active().playTo(5);
+    FakeAudio.canSeek = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!url.includes('/stream')) return stubbed(url, init);
+      await new Promise<void>((done) => (ready = done));
+      FakeAudio.canSeek = true;
+      return new Response('x', { status: 206 });
+    });
+  }
+
+  afterEach(() => {
+    FakeAudio.canSeek = true;
+  });
+
+  it('plays on until the file is complete, then jumps to the last wanted position', async () => {
+    await playGrowing();
+    player.seek(60);
+    const first = ready;
+    player.seek(90);
+    expect(active().currentTime).toBe(5);
+    first();
+    ready();
+    await flush();
+    active().duration = 200;
+    active().fire('loadedmetadata');
+    expect(active().currentTime).toBe(90);
+    expect(active().paused).toBe(false);
+  });
+
+  it('forgets the seek when another song starts', async () => {
+    await playGrowing();
+    player.seek(60);
+    player.next();
+    ready();
+    await flush();
+    active().duration = 200;
+    active().fire('loadedmetadata');
+    expect(player.currentTrack!.id).toBe('t1');
+    expect(active().currentTime).toBe(0);
   });
 });

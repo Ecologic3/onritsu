@@ -25,6 +25,8 @@ export interface Route {
   artist?: string;
   album?: AlbumRef;
   folder?: string;
+  /** Id of a playlist or kind of a smart playlist. */
+  playlist?: string;
 }
 
 function decode(part: string): string {
@@ -35,7 +37,7 @@ function decode(part: string): string {
   }
 }
 
-/** `#/songs?q=x`, `#/artists/Name`, `#/albums/Artist/Name`, `#/folders/a/b` */
+/** `#/songs?q=x`, `#/artists/Name`, `#/albums/Artist/Name`, `#/folders/a/b`, `#/playlists/id` */
 export function formatRoute(route: Route): string {
   const parts: string[] = [route.tab];
   if (route.artist !== undefined) parts.push(route.artist);
@@ -44,6 +46,7 @@ export function formatRoute(route: Route): string {
     if (route.album.name !== null) parts.push(route.album.name);
   }
   if (route.folder) parts.push(...route.folder.split('/').filter(Boolean));
+  if (route.playlist) parts.push(route.playlist);
   const query = route.query ? `?q=${encodeURIComponent(route.query)}` : '';
   return `#/${parts.map(encodeURIComponent).join('/')}${query}`;
 }
@@ -61,5 +64,6 @@ export function parseRoute(hash: string): Route {
     return { tab, album: { artist: rest[0], name: rest[1] ?? null } };
   }
   if (tab === 'folders' && rest.length > 0) return { tab, folder: rest.join('/') };
+  if (tab === 'playlists' && rest.length > 0) return { tab, playlist: rest[0] };
   return { tab };
 }

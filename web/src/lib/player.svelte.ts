@@ -191,6 +191,9 @@ class PlayerStore {
   private eqFilters: BiquadFilterNode[] = [];
   private fade: Crossfade | null = null;
   private preloadedId: string | null = null;
+  private reloadSeq = 0;
+  // A seek that waits for the source to become seekable.
+  private wantedTime: number | null = null;
   // What plays after the current track. Only valid for the order and repeat mode it was made from.
   private planned: {
     from: PlayOrder<Track>;
@@ -542,26 +545,39 @@ class PlayerStore {
       this.standbyAudio.pause();
       this.standbyAudio.removeAttribute('src');
     }
+    void this.reloadSource();
+  }
+
+  /**
+   * Loads the current track again, at the wanted position or where it plays by then. The old source
+   * plays on until the server has the whole file, because a transcode cannot seek while it grows.
+   */
+  private async reloadSource() {
     const track = this.currentTrack;
-    if (track && this.decks) {
-      const el = this.activeAudio;
-      const resumeAt = el.currentTime || this.currentTime;
-      const wasPlaying = this.playing || !el.paused;
-      el.src = api.streamUrl(track.id, q);
-      el.defaultPlaybackRate = this.speed;
+    if (!track || !this.decks) return;
+    const request = ++this.reloadSeq;
+    const url = api.streamUrl(track.id, this.streamQuality);
+    const res = await fetch(url, { headers: { Range: 'bytes=0-0' } }).catch(() => null);
+    if (!res?.ok || request !== this.reloadSeq) return;
+
+    const el = this.activeAudio;
+    const resumeAt = this.wantedTime ?? (el.currentTime || this.currentTime);
+    const wasPlaying = this.playing || !el.paused;
+    this.wantedTime = null;
+    el.src = url;
+    el.defaultPlaybackRate = this.speed;
+    el.playbackRate = this.speed;
+    const onReady = () => {
+      el.removeEventListener('loadedmetadata', onReady);
+      if (el !== this.activeAudio || request !== this.reloadSeq) return;
       el.playbackRate = this.speed;
-      const onReady = () => {
-        el.removeEventListener('loadedmetadata', onReady);
-        if (el !== this.activeAudio || this.currentTrack?.id !== track.id) return;
-        el.playbackRate = this.speed;
-        if (resumeAt > 0 && Number.isFinite(el.duration)) {
-          el.currentTime = Math.min(resumeAt, Math.max(0, el.duration - 0.5));
-        }
-        if (wasPlaying) this.play();
-      };
-      el.addEventListener('loadedmetadata', onReady);
-      el.load();
-    }
+      if (resumeAt > 0 && Number.isFinite(el.duration)) {
+        el.currentTime = Math.min(resumeAt, Math.max(0, el.duration - 0.5));
+      }
+      if (wasPlaying) this.play();
+    };
+    el.addEventListener('loadedmetadata', onReady);
+    el.load();
   }
 
   setAllowLrclib(allow: boolean) {
@@ -697,6 +713,8 @@ class PlayerStore {
     this.playSessionStartedAt = Math.floor(Date.now() / 1000);
     this.listenedMs = 0;
     this.preloadedId = null;
+    this.reloadSeq += 1;
+    this.wantedTime = null;
     this.applyEvenVolumeForTrack(track);
     this.refreshReplayGainIfMissing(track);
     this.updateMediaMetadata(track);
@@ -818,7 +836,16 @@ class PlayerStore {
   seek(seconds: number) {
     if (!this.currentTrack) return;
     const target = Math.max(0, Math.min(seconds, this.duration || seconds));
-    this.activeAudio.currentTime = target;
+    const el = this.activeAudio;
+    const { seekable } = el;
+    const reachable = seekable.length > 0 ? seekable.end(seekable.length - 1) : Infinity;
+    if (reachable < Math.min(target, el.duration || target) - 0.5) {
+      this.wantedTime = target;
+      void this.reloadSource();
+      return;
+    }
+    this.wantedTime = null;
+    el.currentTime = target;
     this.currentTime = target;
     this.reportNowPlayingSoon();
     this.updateMediaSessionState();
