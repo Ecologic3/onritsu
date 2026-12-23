@@ -40,4 +40,4 @@ The site sets no cookies and loads nothing from other domains. The demo player k
 
 ## Contact
 
-Questions or privacy requests: open an issue on the [Onritsu repository](https://github.com/Ecologic3/onritsu/issues).
+Questions or privacy requests: [privacy@onritsu.app](mailto:privacy@onritsu.app).
