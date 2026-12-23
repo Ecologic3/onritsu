@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::analysis::{WAVEFORM_BUCKETS, blob_to_peaks, compute_waveform_ffmpeg};
+use crate::analysis::{AnalysisError, WAVEFORM_BUCKETS, blob_to_peaks, compute_waveform_ffmpeg};
 use crate::auth::{AuthUser, user_can_access_library};
 use crate::library::{load_cover_bytes, now_unix};
 use crate::routes::internal_error;
@@ -41,6 +41,8 @@ const TRANSCODE_LINGER: Duration = Duration::from_secs(if cfg!(test) { 1 } else 
 const TRANSCODE_RETRY_AFTER: Duration = Duration::from_secs(600);
 /// A file whose waveform could not be computed is not decoded again for this long.
 const WAVEFORM_RETRY_SECS: i64 = 3600;
+/// `Retry-After` in seconds while too many other files are being analyzed.
+const WAVEFORM_BUSY_SECS: &str = "10";
 const STREAM_CHUNK: usize = 64 * 1024;
 
 fn transcode_semaphore() -> &'static Semaphore {
@@ -890,6 +892,55 @@ pub async fn get_track_cover(
     }
 }
 
+/// Stores a waveform, or that the file has none. Errors that say nothing about the file are not
+/// stored.
+fn store_waveform(
+    c: &rusqlite::Connection,
+    id: &str,
+    mtime: i64,
+    computed: &Result<Vec<u8>, AnalysisError>,
+) -> rusqlite::Result<()> {
+    let (blob, failed_at) = match computed {
+        Ok(blob) => (Some(blob), None),
+        Err(AnalysisError::Timeout(_) | AnalysisError::Failed(_)) => (None, Some(now_unix())),
+        Err(AnalysisError::Busy | AnalysisError::FfmpegNotFound) => return Ok(()),
+    };
+    // The file may have been replaced meanwhile. Then the result belongs to the old one.
+    c.execute(
+        "UPDATE tracks SET waveform_blob = ?1, waveform_failed_at = ?2 WHERE id = ?3 AND mtime = ?4",
+        params![blob, failed_at, id, mtime],
+    )?;
+    Ok(())
+}
+
+fn waveform_unavailable() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": "waveform_unavailable" })),
+    )
+        .into_response()
+}
+
+fn waveform_response(computed: Result<Vec<u8>, AnalysisError>, rel_path: &str) -> Response {
+    match computed {
+        Ok(blob) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "peaks": blob_to_peaks(&blob) })),
+        )
+            .into_response(),
+        Err(AnalysisError::Busy) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, WAVEFORM_BUSY_SECS)],
+            Json(serde_json::json!({ "error": "waveform_busy" })),
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::warn!("Waveform failed for '{rel_path}': {err}");
+            waveform_unavailable()
+        }
+    }
+}
+
 pub async fn get_track_waveform(
     State(state): State<AppState>,
     user: AuthUser,
@@ -916,21 +967,10 @@ pub async fn get_track_waveform(
     if let Some(blob) = blob
         && blob.len() == WAVEFORM_BUCKETS
     {
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({ "peaks": blob_to_peaks(&blob) })),
-        )
-            .into_response();
+        return waveform_response(Ok(blob), &loc.rel_path);
     }
-    let unavailable = || {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "waveform_unavailable" })),
-        )
-            .into_response()
-    };
     if failed_at.is_some_and(|at| now_unix() - at < WAVEFORM_RETRY_SECS) {
-        return unavailable();
+        return waveform_unavailable();
     }
 
     let abs_path = loc.abs_path;
@@ -938,31 +978,13 @@ pub async fn get_track_waveform(
 
     let computed = tokio::task::spawn_blocking(move || {
         let computed = compute_waveform_ffmpeg(&abs_path);
-        let (blob, failed_at) = match &computed {
-            Ok(blob) => (Some(blob), None),
-            Err(_) => (None, Some(now_unix())),
-        };
-        // The file may have been replaced meanwhile. Then the result belongs to the old one.
-        db.with_conn(|c| {
-            c.execute(
-                "UPDATE tracks SET waveform_blob = ?1, waveform_failed_at = ?2 WHERE id = ?3 AND mtime = ?4",
-                params![blob, failed_at, id, loc.mtime],
-            )
-        })?;
+        db.with_conn(|c| store_waveform(c, &id, loc.mtime, &computed))?;
         anyhow::Ok(computed)
     })
     .await;
 
     match computed {
-        Ok(Ok(Ok(blob))) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "peaks": blob_to_peaks(&blob) })),
-        )
-            .into_response(),
-        Ok(Ok(Err(err))) => {
-            tracing::warn!("Waveform failed for '{}': {err}", loc.rel_path);
-            unavailable()
-        }
+        Ok(Ok(computed)) => waveform_response(computed, &loc.rel_path),
         Ok(Err(err)) => internal_error("get_track_waveform", err),
         Err(err) => internal_error("get_track_waveform", err),
     }
@@ -1399,6 +1421,31 @@ mod tests {
         let res = f.get("junk.flac/waveform", &[]).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(json_body(res).await["peaks"].as_array().unwrap().len(), WAVEFORM_BUCKETS);
+    }
+
+    #[tokio::test]
+    async fn a_busy_server_is_no_waveform_failure() {
+        let f = Fixture::new().await;
+        f.add("a.wav", &minimal_wav_bytes(), "wav", None, 100);
+        let failed_at = |computed: Result<Vec<u8>, AnalysisError>| -> Option<i64> {
+            f.state
+                .db
+                .with_conn(|c| {
+                    store_waveform(c, "a.wav", 1, &computed)?;
+                    c.query_row("SELECT waveform_failed_at FROM tracks", [], |r| r.get(0))
+                })
+                .unwrap()
+        };
+        assert_eq!(failed_at(Err(AnalysisError::Busy)), None);
+        assert_eq!(failed_at(Err(AnalysisError::FfmpegNotFound)), None);
+        let res = waveform_response(Err(AnalysisError::Busy), "a.wav");
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(head(&res, &header::RETRY_AFTER), WAVEFORM_BUSY_SECS);
+        assert_eq!(f.get("a.wav/waveform", &[]).await.status(), StatusCode::OK);
+
+        assert!(failed_at(Err(AnalysisError::Failed("x".into()))).is_some());
+        // A success clears the old failure.
+        assert_eq!(failed_at(Ok(vec![1; WAVEFORM_BUCKETS])), None);
     }
 
     #[tokio::test]
