@@ -170,6 +170,11 @@ class PlaybackManager(
     private var sleepJob: Job? = null
     private var detailsTrackId: String? = null
 
+    /** The song [coverJob] looks up, and what it found. */
+    private var coverTrackId: String? = null
+    private var foundCover: String? = null
+    private var coverJob: Job? = null
+
     private val player: ExoPlayer?
         get() = host.value?.player?.takeIf { isLoaded && it.mediaItemCount > 0 }
 
@@ -636,14 +641,35 @@ class PlaybackManager(
 
     private fun publishPresence() {
         val cur = _state.value
+        showOnDiscord()
+        nowPlaying.value = NowPlaying(cur.currentTrack, playerPositionMs(), cur.speed, cur.isPlaying)
+    }
+
+    private fun playerPositionMs(): Long = player?.currentPosition?.coerceAtLeast(0L) ?: _position.value.positionMs
+
+    private fun showOnDiscord() {
+        val cur = _state.value
+        val prefs = repository.prefs
         val track = cur.currentTrack
-        val positionMs = player?.currentPosition?.coerceAtLeast(0L) ?: _position.value.positionMs
-        if (cur.isPlaying && track != null && repository.prefs.discordRpcEnabled) {
-            DiscordPresence.show(context, repository.prefs.discordAppId, track, positionMs, cur.speed)
-        } else {
+        if (!cur.isPlaying || track == null || !prefs.discordRpcEnabled) {
             DiscordPresence.clear(context)
+            return
         }
-        nowPlaying.value = NowPlaying(track, positionMs, cur.speed, cur.isPlaying)
+        val cover = track.publicCoverUrl ?: foundCover.takeIf { prefs.discordCovers && coverTrackId == track.id }
+        DiscordPresence.show(context, prefs.discordAppId, track, cover, playerPositionMs(), cur.speed)
+        if (cover == null && prefs.discordCovers) findCover(track)
+    }
+
+    private fun findCover(track: TrackEntity) {
+        if (coverTrackId == track.id && coverJob?.isActive == true) return
+        coverJob?.cancel()
+        coverTrackId = track.id
+        foundCover = null
+        if (!DiscordPresence.isAvailable(context, repository.prefs.discordAppId)) return
+        coverJob = scope.launch {
+            foundCover = repository.findPublicCover(track) ?: return@launch
+            showOnDiscord()
+        }
     }
 
     // Waveform and lyrics are only worth loading while a screen can show them.

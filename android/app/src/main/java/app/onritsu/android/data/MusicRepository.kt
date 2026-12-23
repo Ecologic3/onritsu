@@ -93,6 +93,7 @@ class MusicRepository(
     private val sync = ServerSync(db, api, offline, playlistEdits, ::report)
     private val backup = LibraryBackup(db, prefs, playlistEdits)
     private val lyrics = LyricsSource(context, dao, api, prefs)
+    private val covers = CoverSearch(api.httpClient, dao)
 
     private val scanner = LocalScanner(context)
     private val importedFiles = ImportedFiles(context, scanner.importedDir)
@@ -719,6 +720,9 @@ class MusicRepository(
     }
 
     suspend fun fetchLyrics(track: TrackEntity): LyricsResponseDto = lyrics.fetch(track)
+
+    /** A link to the cover that anyone can open, or null. Asks online services. */
+    suspend fun findPublicCover(track: TrackEntity): String? = resultOf { covers.find(track) }.getOrNull()
 
     // Addresses for the player and the image loader. Neither carries the token: the shared
     // HTTP client adds it as a header.

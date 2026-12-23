@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlayEventEntity::class,
         PendingPlaylistEditEntity::class,
         LyricsCacheEntity::class,
+        CoverCacheEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class OnritsuDatabase : RoomDatabase() {
@@ -69,6 +70,16 @@ abstract class OnritsuDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN publicCoverUrl TEXT")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cover_cache` (`key` TEXT NOT NULL, `url` TEXT, " +
+                        "`fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+                )
+            }
+        }
+
         fun get(context: Context): OnritsuDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -76,7 +87,7 @@ abstract class OnritsuDatabase : RoomDatabase() {
                     OnritsuDatabase::class.java,
                     "onritsu_android.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

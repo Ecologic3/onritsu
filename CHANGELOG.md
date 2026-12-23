@@ -23,6 +23,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - Skipped songs no longer count as plays. Stats use your time zone.
 - The current track expires when a player disappears.
 - `GET /health` no longer shows the number of tracks.
+- Importers can send a public link to the cover, for the Discord status.
 
 ### Web
 
@@ -37,6 +38,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - An expired session asks for the password and keeps offline downloads.
 - Downloads and uploads continue when you leave the screen.
 - Without a server: even volume, `.lrc` lyrics, LRCLIB lookup, tag editing, export and import of your data.
+- Covers in the Discord status, from your importer or from MusicBrainz (off by default).
 - Targets Android 16 (API 36).
 
 ### Docker
@@ -48,6 +50,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 
 - Clears the status when nothing plays, the player is gone or the server cannot be reached, and reconnects after Discord restarts.
 - `ONRITSU_CA_FILE` for a private certificate authority.
+- Covers, from your importer or with `ONRITSU_MUSICBRAINZ=1` from MusicBrainz.
 
 ### Website
 

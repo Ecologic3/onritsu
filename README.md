@@ -32,6 +32,7 @@ Both apps use the same library, playlists, favorites and stats. They are not ide
 | Add and remove server libraries, delete tracks on the server | Yes | No |
 | Home screen widget | No | 3x1 |
 | Discord status | With `scripts/onritsu-presence.py` on the desktop | Through the Discord app. Needs a Discord application ID, from the build (`ONRITSU_DISCORD_APP_ID`) or in Settings |
+| Covers in the Discord status | Links from an importer, or MusicBrainz with `ONRITSU_MUSICBRAINZ=1` | Links from an importer, or MusicBrainz when turned on |
 
 ## Repository Layout
 
@@ -77,7 +78,7 @@ DISCORD_APP_ID=1234567890123456789 \
 python3 scripts/onritsu-presence.py
 ```
 
-Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority.
+Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority, and `ONRITSU_MUSICBRAINZ=1` to look up covers on MusicBrainz. Without a cover, Discord shows the art asset `music` of your application.
 
 ## Support
 

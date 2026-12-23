@@ -119,6 +119,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("discord_rpc_enabled", false)
         set(value) = sp.edit().putBoolean("discord_rpc_enabled", value).apply()
 
+    var discordCovers: Boolean
+        get() = sp.getBoolean("discord_covers", false)
+        set(value) = sp.edit().putBoolean("discord_covers", value).apply()
+
     var discordAppId: String
         get() = sp.getString("discord_app_id", "") ?: ""
         set(value) = sp.edit().putString("discord_app_id", value.trim()).apply()

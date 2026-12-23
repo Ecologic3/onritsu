@@ -15,4 +15,13 @@ class DiscordPresenceTest {
         assertNull(DiscordPresence.resolveAppId("", ""))
         assertNull(DiscordPresence.resolveAppId("not a number", "7"))
     }
+
+    @Test
+    fun theImageAssetStandsInForAMissingCover() {
+        val wish = DiscordPresence.Wish(1L, "Song", "Artist", null, null, 200_000L, 0L, 1f)
+        fun image(wish: DiscordPresence.Wish) =
+            DiscordPresence.buildActivity(wish).getJSONObject("assets").getString("large_image")
+        assertEquals("music", image(wish))
+        assertEquals("https://covers.example.com/a.jpg", image(wish.copy(coverUrl = "https://covers.example.com/a.jpg")))
+    }
 }

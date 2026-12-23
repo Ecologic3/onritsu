@@ -26,7 +26,7 @@ class DatabaseMigrationTest : AndroidDataTest() {
 
     private fun open(): OnritsuDatabase =
         Room.databaseBuilder(context, OnritsuDatabase::class.java, name)
-            .addMigrations(OnritsuDatabase.MIGRATION_1_2, OnritsuDatabase.MIGRATION_2_3)
+            .addMigrations(OnritsuDatabase.MIGRATION_1_2, OnritsuDatabase.MIGRATION_2_3, OnritsuDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
@@ -60,6 +60,8 @@ class DatabaseMigrationTest : AndroidDataTest() {
         assertNull(dao.getTrackById("local_1")!!.missingSince)
         assertEquals(0, dao.getPlaylistEdits().size)
         assertNull(dao.getCachedLyrics("local_1"))
+        assertNull(dao.getTrackById("remote_x")!!.publicCoverUrl)
+        assertNull(dao.getCachedCover("song"))
         db.close()
     }
 

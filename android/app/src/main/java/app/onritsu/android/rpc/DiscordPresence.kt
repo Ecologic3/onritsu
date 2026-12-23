@@ -16,7 +16,7 @@ import org.json.JSONObject
 /**
  * Sends Discord "Listening to Onritsu" Rich Presence directly through the Discord Android app's
  * local RPC binder service (`com.discord.socialsdk.rpc.IDiscordRpcService`), with zero
- * proprietary SDK dependency and zero third-party media URLs.
+ * proprietary SDK dependency.
  *
  * Quiet no-op if Discord is not installed or RPC is disabled in Settings.
  */
@@ -41,11 +41,12 @@ object DiscordPresence {
     private var connAppId = 0L
     private var nonce = 0
 
-    private data class Wish(
+    internal data class Wish(
         val appId: Long,
         val title: String,
         val artist: String,
         val album: String?,
+        val coverUrl: String?,
         val durationMs: Long,
         val positionMs: Long,
         val speed: Float,
@@ -91,10 +92,16 @@ object DiscordPresence {
         }
     }
 
+    /** Whether [show] would reach Discord. */
+    fun isAvailable(context: Context, appIdRaw: String): Boolean =
+        resolveAppId(appIdRaw, BuildConfig.DISCORD_APP_ID) != null && isInstalled(context)
+
+    /** [coverUrl] must be public, because Discord's servers load it. */
     fun show(
         context: Context,
         appIdRaw: String,
         track: TrackEntity,
+        coverUrl: String?,
         positionMs: Long,
         speed: Float,
     ) {
@@ -106,6 +113,7 @@ object DiscordPresence {
                 title = track.title,
                 artist = track.artist,
                 album = track.album,
+                coverUrl = coverUrl,
                 durationMs = track.durationMs,
                 positionMs = positionMs,
                 speed = speed.takeIf { it > 0f } ?: 1f,
@@ -122,6 +130,10 @@ object DiscordPresence {
     /** The ID from Settings wins over the one built into the app. Null turns presence off. */
     internal fun resolveAppId(override: String, builtIn: String): Long? =
         (override.trim().ifEmpty { builtIn.trim() }).toLongOrNull()
+
+    private fun serviceIntent() = Intent(SVC).setPackage(DISCORD_PKG)
+
+    private fun isInstalled(context: Context) = context.packageManager.resolveService(serviceIntent(), 0) != null
 
     private fun submit(context: Context, wish: Any) {
         val appCtx = context.applicationContext
@@ -173,9 +185,8 @@ object DiscordPresence {
             if (existing != null && existing.isBinderAlive && connAppId == appId) return existing
             conn = null
             if (!bound) {
-                val intent = Intent(SVC).setPackage(DISCORD_PKG)
-                if (appCtx.packageManager.resolveService(intent, 0) == null) return null
-                bound = appCtx.bindService(intent, connectionCallbacks, Context.BIND_AUTO_CREATE)
+                if (!isInstalled(appCtx)) return null
+                bound = appCtx.bindService(serviceIntent(), connectionCallbacks, Context.BIND_AUTO_CREATE)
                 if (!bound) return null
                 boundContext = appCtx
             }
@@ -231,7 +242,7 @@ object DiscordPresence {
             .put("nonce", (++nonce).toString())
     }
 
-    private fun buildActivity(w: Wish): JSONObject {
+    internal fun buildActivity(w: Wish): JSONObject {
         val start = w.atMs - (w.positionMs / w.speed).toLong()
         val activity = JSONObject()
             .put("name", APP_NAME)
@@ -246,7 +257,7 @@ object DiscordPresence {
         }
 
         val assets = JSONObject()
-            .put("large_image", FALLBACK_ART)
+            .put("large_image", w.coverUrl ?: FALLBACK_ART)
             .put("large_text", clampDiscordText(w.album?.takeIf { it.isNotBlank() } ?: w.title, APP_NAME))
         activity.put("assets", assets)
         return activity

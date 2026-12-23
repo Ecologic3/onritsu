@@ -61,6 +61,7 @@ class FakeServer : Interceptor {
         val size: Long = 100L,
         val coverHash: String? = null,
         val playCount: Int = 0,
+        val publicCoverUrl: String? = null,
     )
 
     class Playlist(var name: String, val tracks: MutableList<String> = mutableListOf())
@@ -194,7 +195,7 @@ class FakeServer : Interceptor {
     private fun json(t: Track) =
         """{"id":"${t.id}","library_id":"lib","rel_path":"${t.id}.opus","file_size":${t.size},"format":"opus",
         "duration_ms":1000,"title":"${t.title}","artist":"Artist","has_cover":${t.coverHash != null},
-        "cover_hash":${t.coverHash?.let { "\"$it\"" }},"is_favorite":${t.id in favorites},"play_count":${t.playCount}}"""
+        "cover_hash":${t.coverHash?.let { "\"$it\"" }},"public_cover_url":${t.publicCoverUrl?.let { "\"$it\"" }},"is_favorite":${t.id in favorites},"play_count":${t.playCount}}"""
 
     private companion object {
         val NOT_FOUND = 404 to """{"error":"not_found"}"""

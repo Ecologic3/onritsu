@@ -457,6 +457,7 @@ private fun BackupCard(model: MainViewModel) {
 private fun DiscordCard(model: MainViewModel) {
     val prefs = model.repository.prefs
     var enabled by remember(model.importedSettings) { mutableStateOf(prefs.discordRpcEnabled) }
+    var covers by remember(model.importedSettings) { mutableStateOf(prefs.discordCovers) }
     var appId by remember(model.importedSettings) { mutableStateOf(prefs.discordAppId) }
     SectionCard(null) {
         SwitchRow(
@@ -466,6 +467,16 @@ private fun DiscordCard(model: MainViewModel) {
             onCheckedChange = {
                 enabled = it
                 prefs.discordRpcEnabled = it
+                model.playback.onDiscordRpcSettingsChanged()
+            },
+        )
+        SwitchRow(
+            label = "Covers from MusicBrainz",
+            checked = covers,
+            enabled = enabled,
+            onCheckedChange = {
+                covers = it
+                prefs.discordCovers = it
                 model.playback.onDiscordRpcSettingsChanged()
             },
         )

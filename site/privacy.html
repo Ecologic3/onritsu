@@ -51,7 +51,7 @@
         <h2>Android Without a Server</h2>
         <ul>
           <li>Audio files, playlists, favorites and listening stats stay on your device. They are not part of Android's cloud backup.</li>
-          <li>The app makes no network requests unless you turn on online lyrics.</li>
+          <li>The app makes no network requests unless you turn on online lyrics or covers from MusicBrainz.</li>
         </ul>
 
         <h2>With a Self-Hosted Server (Optional)</h2>
@@ -69,7 +69,10 @@
 
         <h2>Discord Status (Optional)</h2>
         <p>
-          <strong>Off by default.</strong> When you turn it on, the title, artist, album and position of the current track are handed to the Discord app on the same device, and Discord shows them on your profile. Discord's own privacy policy applies to that.
+          <strong>Off by default.</strong> When you turn it on, the title, artist, album and position of the current track are handed to the Discord app on the same device, and Discord shows them on your profile. If an importer on your server added a public link to the cover, Discord gets that link too. Discord's own privacy policy applies to that.
+        </p>
+        <p>
+          Covers from <a href="https://musicbrainz.org" target="_blank" rel="noreferrer">MusicBrainz</a> are a separate switch, also <strong>off by default</strong>. When it is on and a track has no cover link from your server, the artist, album and title are sent to <code>musicbrainz.org</code>, and the cover is requested from <code>coverartarchive.org</code> and <code>archive.org</code>. Discord then gets the link to that cover.
         </p>
 
         <h2>Android Permissions</h2>
@@ -77,7 +80,7 @@
           <li><code>READ_MEDIA_AUDIO</code> / <code>READ_EXTERNAL_STORAGE</code>: find and play audio files on your device.</li>
           <li><code>WRITE_EXTERNAL_STORAGE</code> (Android 9 and older): save the tags you edit into your audio files.</li>
           <li><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code> &amp; <code>WAKE_LOCK</code>: background playback and lock-screen controls.</li>
-          <li><code>INTERNET</code> &amp; <code>ACCESS_NETWORK_STATE</code>: your self-hosted server and online lyrics.</li>
+          <li><code>INTERNET</code> &amp; <code>ACCESS_NETWORK_STATE</code>: your self-hosted server, online lyrics and covers from MusicBrainz.</li>
           <li><code>RECEIVE_BOOT_COMPLETED</code>: the home screen widget after a restart.</li>
         </ul>
 

@@ -125,6 +125,15 @@ class ServerSyncTest : AndroidDataTest() {
     }
 
     @Test
+    fun aPublicCoverLinkArrivesWithoutANewDownload() = runBlocking {
+        sync.sync()
+        offline.download(dao.getTrackById("remote_a")!!)
+        server.tracks["a"] = server.tracks["a"]!!.copy(publicCoverUrl = "https://covers.example.com/a.jpg")
+        assertEquals(emptyList<Any>(), sync.sync().toRefresh)
+        assertEquals("https://covers.example.com/a.jpg", dao.getTrackById("remote_a")!!.publicCoverUrl)
+    }
+
+    @Test
     fun aChangedFileOrCoverIsReportedForRefreshAndReplaced() = runBlocking {
         server.tracks["a"] = FakeServer.Track("a", size = 100L, coverHash = "old")
         sync.sync()

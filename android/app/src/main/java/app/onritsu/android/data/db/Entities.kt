@@ -53,6 +53,8 @@ data class TrackEntity(
     /** Lyrics file found next to an on-device song. */
     val lyricsUri: String? = null,
     val loudnessFailures: Int = 0,
+    /** The cover on the public internet, for services that cannot reach the server, such as Discord. */
+    val publicCoverUrl: String? = null,
 ) {
     val isAvailableOffline: Boolean
         get() = source == "local" || !offlinePath.isNullOrBlank()
@@ -123,6 +125,14 @@ data class LyricsCacheEntity(
     val fetchedAt: Long,
 )
 
+/** What [app.onritsu.android.data.CoverSearch] found. A null [url] means there is no cover. */
+@Entity(tableName = "cover_cache")
+data class CoverCacheEntity(
+    @PrimaryKey val key: String,
+    val url: String?,
+    val fetchedAt: Long,
+)
+
 /** Columns of a track that belong to the server; everything else on the row is local state. */
 data class RemoteTrackUpdate(
     val id: String,
@@ -142,6 +152,7 @@ data class RemoteTrackUpdate(
     val genre: String?,
     val hasCover: Boolean,
     val coverHash: String?,
+    val publicCoverUrl: String?,
     val replayGainDb: Double?,
     val fileSize: Long,
     val createdAt: Long,

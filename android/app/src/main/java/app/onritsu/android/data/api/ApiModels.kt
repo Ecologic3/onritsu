@@ -55,6 +55,7 @@ data class RemoteTrackDto(
     val genre: String? = null,
     @SerialName("has_cover") val hasCover: Boolean = false,
     @SerialName("cover_hash") val coverHash: String? = null,
+    @SerialName("public_cover_url") val publicCoverUrl: String? = null,
     @SerialName("replay_gain_db") val replayGainDb: Double? = null,
     @SerialName("created_at") val createdAt: Long = 0,
     @SerialName("is_favorite") val isFavorite: Boolean = false,

@@ -258,4 +258,11 @@ interface OnritsuDao {
 
     @Query("DELETE FROM lyrics_cache WHERE trackId = :trackId")
     suspend fun deleteCachedLyrics(trackId: String)
+
+    // Covers found online
+    @Query("SELECT * FROM cover_cache WHERE `key` = :key LIMIT 1")
+    suspend fun getCachedCover(key: String): CoverCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun cacheCover(entry: CoverCacheEntity)
 }
