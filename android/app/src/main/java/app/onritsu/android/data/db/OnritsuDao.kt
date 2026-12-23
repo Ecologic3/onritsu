@@ -4,39 +4,86 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+
+/** SQLite before Android 11 accepts at most 999 bound values, so callers split longer lists. */
+const val MAX_SQL_IDS = 900
 
 @Dao
 interface OnritsuDao {
-    @Query("SELECT * FROM tracks ORDER BY artist COLLATE NOCASE ASC, COALESCE(album, '') COLLATE NOCASE ASC, COALESCE(discNumber, 0) ASC, COALESCE(trackNumber, 0) ASC, title COLLATE NOCASE ASC")
+    // Tracks. Every list leaves out rows whose file is currently missing.
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL ORDER BY artist COLLATE NOCASE ASC, COALESCE(album, '') COLLATE NOCASE ASC, COALESCE(discNumber, 0) ASC, COALESCE(trackNumber, 0) ASC, title COLLATE NOCASE ASC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE source = 'local' OR (offlinePath IS NOT NULL AND offlinePath != '') ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND (source = 'local' OR (offlinePath IS NOT NULL AND offlinePath != '')) ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC")
     fun observeOfflineTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY updatedAt DESC, title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND isFavorite = 1 ORDER BY favoritedAt DESC, title COLLATE NOCASE ASC, id ASC")
     fun observeFavoriteTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC, title COLLATE NOCASE ASC LIMIT 50")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount > 0 ORDER BY playCount DESC, title COLLATE NOCASE ASC LIMIT 50")
     fun observeMostPlayedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks ORDER BY createdAt DESC, title COLLATE NOCASE ASC LIMIT 50")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL ORDER BY createdAt DESC, title COLLATE NOCASE ASC LIMIT 50")
     fun observeRecentlyAddedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
     fun observeNeverPlayedTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE missingSince IS NULL")
+    fun observeTrackCount(): Flow<Int>
+
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND id IN (:ids)")
+    fun observeTracksByIds(ids: List<String>): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT t.id FROM tracks t
+        INNER JOIN play_events e ON e.trackId = t.id AND e.skipped = 0
+        WHERE t.missingSince IS NULL
+        GROUP BY t.id
+        ORDER BY MAX(e.startedAt) DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRecentlyPlayedIds(limit: Int): List<String>
+
+    @Query("SELECT id FROM tracks WHERE missingSince IS NULL ORDER BY RANDOM() LIMIT :limit")
+    suspend fun getRandomTrackIds(limit: Int): List<String>
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun getTrackById(id: String): TrackEntity?
 
-    @Query("SELECT * FROM tracks WHERE source = :source")
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)")
+    suspend fun getTracksByIds(ids: List<String>): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE source = :source AND missingSince IS NULL")
     suspend fun getTracksBySource(source: String): List<TrackEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertTracks(tracks: List<TrackEntity>)
+    @Query("SELECT * FROM tracks WHERE source = :source")
+    suspend fun getTracksBySourceWithMissing(source: String): List<TrackEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertTrack(track: TrackEntity)
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracksWithMissing(): List<TrackEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTracks(tracks: List<TrackEntity>)
+
+    @Update(entity = TrackEntity::class)
+    suspend fun updateRemoteTracks(rows: List<RemoteTrackUpdate>)
+
+    @Update(entity = TrackEntity::class)
+    suspend fun updateLocalFiles(rows: List<LocalFileUpdate>)
+
+    @Update(entity = TrackEntity::class)
+    suspend fun updateTags(row: TagUpdate): Int
+
+    @Query("UPDATE tracks SET missingSince = :since WHERE id IN (:ids) AND missingSince IS NULL")
+    suspend fun markTracksMissing(ids: List<String>, since: Long)
+
+    @Query("UPDATE tracks SET missingSince = NULL, lyricsUri = :lyricsUri WHERE id = :id")
+    suspend fun setLocalFilePresent(id: String, lyricsUri: String?)
 
     @Query("DELETE FROM tracks WHERE id IN (:ids)")
     suspend fun deleteTracksByIds(ids: List<String>)
@@ -44,55 +91,106 @@ interface OnritsuDao {
     @Query("DELETE FROM tracks WHERE source = 'remote'")
     suspend fun deleteAllRemoteTracks()
 
-    @Query("UPDATE tracks SET isFavorite = :favorite, pendingFavoriteSync = :pendingSync WHERE id = :trackId")
-    suspend fun setFavorite(trackId: String, favorite: Boolean, pendingSync: Boolean = false)
+    @Query("DELETE FROM tracks WHERE source = 'remote' AND (offlinePath IS NULL OR offlinePath = '')")
+    suspend fun deleteRemoteTracksWithoutFile()
+
+    @Query("UPDATE tracks SET isFavorite = :favorite, favoritedAt = :favoritedAt, pendingFavoriteSync = :pendingSync WHERE id = :trackId")
+    suspend fun setFavorite(trackId: String, favorite: Boolean, favoritedAt: Long, pendingSync: Boolean): Int
+
+    @Query("UPDATE tracks SET isFavorite = :favorite, favoritedAt = :favoritedAt WHERE id = :trackId AND pendingFavoriteSync = 0")
+    suspend fun setFavoriteFromServer(trackId: String, favorite: Boolean, favoritedAt: Long)
 
     @Query("SELECT * FROM tracks WHERE pendingFavoriteSync = 1 AND remoteId IS NOT NULL")
     suspend fun getPendingFavoriteTracks(): List<TrackEntity>
 
-    @Query("UPDATE tracks SET pendingFavoriteSync = 0 WHERE id = :trackId")
-    suspend fun clearPendingFavoriteSync(trackId: String)
+    /** Only clears the flag when the favorite still has the value that was sent. */
+    @Query("UPDATE tracks SET pendingFavoriteSync = 0 WHERE id = :trackId AND isFavorite = :sent")
+    suspend fun clearPendingFavoriteSync(trackId: String, sent: Boolean)
 
-    @Query("UPDATE tracks SET offlinePath = :path WHERE id = :trackId")
-    suspend fun setOfflinePath(trackId: String, path: String?)
+    @Query("UPDATE tracks SET offlinePath = :path, offlineServerSize = :serverSize WHERE id = :trackId")
+    suspend fun setOfflineFile(trackId: String, path: String?, serverSize: Long?): Int
+
+    @Query("UPDATE tracks SET offlineServerSize = :serverSize WHERE id = :trackId AND offlinePath IS NOT NULL")
+    suspend fun setOfflineServerSize(trackId: String, serverSize: Long)
+
+    @Query("UPDATE tracks SET coverPath = :path WHERE id = :trackId")
+    suspend fun setCoverPath(trackId: String, path: String?): Int
 
     @Query("UPDATE tracks SET playCount = playCount + 1 WHERE id = :trackId")
     suspend fun incrementPlayCount(trackId: String)
+
+    @Query("UPDATE tracks SET playCount = :count WHERE id = :trackId")
+    suspend fun setPlayCount(trackId: String, count: Int)
+
+    @Query("UPDATE tracks SET playCount = (SELECT COUNT(*) FROM play_events e WHERE e.trackId = tracks.id AND e.skipped = 0) WHERE source = 'local'")
+    suspend fun recountLocalPlays()
+
+    @Query("SELECT * FROM tracks WHERE source = 'local' AND missingSince IS NULL AND replayGainDb IS NULL AND loudnessFailures < :maxFailures ORDER BY playCount DESC, createdAt DESC")
+    suspend fun getTracksWithoutLoudness(maxFailures: Int): List<TrackEntity>
+
+    @Query("UPDATE tracks SET replayGainDb = :gainDb, loudnessFailures = 0 WHERE id = :trackId AND fileSize = :fileSize AND fileModifiedAt = :modifiedAt")
+    suspend fun setLoudness(trackId: String, gainDb: Double, fileSize: Long, modifiedAt: Long)
+
+    @Query("UPDATE tracks SET loudnessFailures = loudnessFailures + 1 WHERE id = :trackId")
+    suspend fun addLoudnessFailure(trackId: String)
 
     // Playlists
     @Query("SELECT * FROM playlists ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPlaylist(playlist: PlaylistEntity)
+    @Query("SELECT * FROM playlists ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
+    suspend fun getPlaylists(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
+    suspend fun getPlaylistById(id: String): PlaylistEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPlaylists(playlists: List<PlaylistEntity>)
+    suspend fun upsertPlaylist(playlist: PlaylistEntity)
 
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: String)
 
     @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun renamePlaylist(id: String, name: String, updatedAt: Long)
+    suspend fun renamePlaylist(id: String, name: String, updatedAt: Long): Int
 
-    @Query("UPDATE playlists SET sortOrder = :sortOrder WHERE id = :id")
-    suspend fun updatePlaylistSortOrder(id: String, sortOrder: Int)
+    @Query("UPDATE playlists SET remoteId = :remoteId WHERE id = :id")
+    suspend fun setPlaylistRemoteId(id: String, remoteId: String): Int
+
+    @Query("UPDATE playlists SET source = 'local' WHERE id = :id AND remoteId IS NULL")
+    suspend fun makePlaylistLocal(id: String)
+
+    @Query("UPDATE playlists SET source = 'local' WHERE source = 'remote' AND remoteId IS NULL")
+    suspend fun keepUnsyncedPlaylistsAsLocal()
 
     @Query("DELETE FROM playlists WHERE source = 'remote'")
     suspend fun deleteAllRemotePlaylists()
 
     @Query(
         """
+        DELETE FROM playlists WHERE source = 'remote' AND remoteId IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM playlist_tracks pt
+            INNER JOIN tracks t ON t.id = pt.trackId
+            WHERE pt.playlistId = playlists.id AND t.missingSince IS NULL
+        )
+        """,
+    )
+    suspend fun deleteRemotePlaylistsWithoutTracks()
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId NOT IN (SELECT id FROM playlists)")
+    suspend fun deleteOrphanPlaylistTracks()
+
+    @Query(
+        """
         SELECT t.* FROM playlist_tracks pt
         INNER JOIN tracks t ON t.id = pt.trackId
-        WHERE pt.playlistId = :playlistId
+        WHERE pt.playlistId = :playlistId AND t.missingSince IS NULL
         ORDER BY pt.position ASC
         """,
     )
     fun observePlaylistTracks(playlistId: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId")
-    suspend fun getPlaylistTrackCount(playlistId: String): Int
+    @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getPlaylistEntries(playlistId: String): List<PlaylistTrackEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylistTracks(items: List<PlaylistTrackEntity>)
@@ -101,18 +199,63 @@ interface OnritsuDao {
     suspend fun clearPlaylistTracks(playlistId: String)
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
-    suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
+    suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String): Int
+
+    // Playlist changes waiting for the server
+    @Insert
+    suspend fun insertPlaylistEdit(edit: PendingPlaylistEditEntity): Long
+
+    @Query("SELECT * FROM pending_playlist_edits ORDER BY id ASC")
+    suspend fun getPlaylistEdits(): List<PendingPlaylistEditEntity>
+
+    @Query("SELECT * FROM pending_playlist_edits ORDER BY id ASC LIMIT 1")
+    suspend fun getNextPlaylistEdit(): PendingPlaylistEditEntity?
+
+    @Query("SELECT * FROM pending_playlist_edits WHERE playlistId = :playlistId ORDER BY id DESC LIMIT 1")
+    suspend fun getLastPlaylistEdit(playlistId: String): PendingPlaylistEditEntity?
+
+    @Query("UPDATE pending_playlist_edits SET attempts = attempts + 1 WHERE id = :id")
+    suspend fun addPlaylistEditAttempt(id: Long)
+
+    @Query("DELETE FROM pending_playlist_edits WHERE id = :id")
+    suspend fun deletePlaylistEdit(id: Long)
+
+    @Query("DELETE FROM pending_playlist_edits WHERE playlistId = :playlistId")
+    suspend fun deletePlaylistEditsOf(playlistId: String)
+
+    /** A stored "delete" is what remains of its playlist, so it stays. */
+    @Query("DELETE FROM pending_playlist_edits WHERE kind != 'delete' AND playlistId NOT IN (SELECT id FROM playlists)")
+    suspend fun deleteOrphanPlaylistEdits()
+
+    @Query("DELETE FROM pending_playlist_edits")
+    suspend fun deleteAllPlaylistEdits()
 
     // Play Events & Stats
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPlayEvent(event: PlayEventEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlayEvents(events: List<PlayEventEntity>): List<Long>
+
     @Query("SELECT * FROM play_events WHERE synced = 0 AND remoteTrackId IS NOT NULL ORDER BY startedAt ASC LIMIT 200")
     suspend fun getUnsyncedRemotePlays(): List<PlayEventEntity>
+
+    @Query("SELECT remoteTrackId FROM play_events WHERE synced = 0 AND skipped = 0 AND remoteTrackId IS NOT NULL")
+    suspend fun getUnsyncedPlayedRemoteIds(): List<String>
 
     @Query("UPDATE play_events SET synced = 1 WHERE id IN (:ids)")
     suspend fun markPlaysSynced(ids: List<String>)
 
     @Query("SELECT * FROM play_events WHERE startedAt >= :sinceEpochSec ORDER BY startedAt DESC")
     suspend fun getPlaysSince(sinceEpochSec: Long): List<PlayEventEntity>
+
+    // Lyrics
+    @Query("SELECT * FROM lyrics_cache WHERE trackId = :trackId LIMIT 1")
+    suspend fun getCachedLyrics(trackId: String): LyricsCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun cacheLyrics(entry: LyricsCacheEntity)
+
+    @Query("DELETE FROM lyrics_cache WHERE trackId = :trackId")
+    suspend fun deleteCachedLyrics(trackId: String)
 }
