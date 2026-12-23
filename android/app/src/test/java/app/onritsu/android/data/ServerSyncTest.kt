@@ -114,6 +114,14 @@ class ServerSyncTest : AndroidDataTest() {
         server.unlisted += "b"
         sync.sync()
         assertTrue(File(dao.getTrackById("remote_b")!!.offlinePath!!).isFile)
+
+        server.answer = { if (it == "GET /tracks/b") 404 to """{"error":"audio_file_missing"}""" else null }
+        sync.sync()
+        assertTrue(File(dao.getTrackById("remote_b")!!.offlinePath!!).isFile)
+
+        server.answer = { if (it == "GET /tracks/b") 404 to """{"error":"track_not_found"}""" else null }
+        sync.sync()
+        assertNull(dao.getTrackById("remote_b"))
     }
 
     @Test

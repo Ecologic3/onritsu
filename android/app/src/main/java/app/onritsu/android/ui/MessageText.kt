@@ -48,7 +48,7 @@ private val ERROR_CODE = Regex("[a-z0-9]+(_[a-z0-9]+)+")
 fun playlistAddMessage(playlistName: String, result: Result<Unit>): String =
     result.fold({ "Added to $playlistName" }, { "Not added to $playlistName: ${errorText(it)}" })
 
-/** [onServer] is false when the server refused or was offline and the playlist exists on this phone only. */
+/** [onServer] is false when the server refused the playlist, not when it is only waiting to be sent. */
 fun playlistCreatedMessage(name: String, connected: Boolean, onServer: Boolean): String? =
     if (connected && !onServer) "Created on phone only: $name" else null
 

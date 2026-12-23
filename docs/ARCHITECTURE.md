@@ -86,7 +86,8 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET /tracks`: filters `library_id`, `artist`, `album`, `album_artist`, `no_album`, `folder`, `q`, `favorites`, and `limit`, `offset`
 - `GET /artists`, `GET /albums`: with `cover_track_id` and the matching `cover_hash`
 - `GET /folders`
-- `GET /tracks/{id}`, `DELETE /tracks/{id}` (deletes the file)
+- `GET /tracks/{id}`: 404 `track_not_found` for a deleted track, 404 `audio_file_missing` while only its file is gone
+- `DELETE /tracks/{id}`: deletes the file
 - `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. Errors: 400 `invalid_clear_field`, 404 `audio_file_missing`, 409 `audio_file_read_only`, 422 `tags_not_supported_for_format` (WebM).
 - `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus in WebM. A transcode that takes longer than about 4 seconds is sent while it is written, as 200 with `Accept-Ranges: none`. A request for any other range waits for the finished file, so `Range: bytes=0-0` tells a client when it can seek. 500 `transcode_failed` if there is no playable fallback.
 - `GET /tracks/{id}/file`: original file for offline copies

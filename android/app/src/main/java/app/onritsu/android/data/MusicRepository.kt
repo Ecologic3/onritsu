@@ -194,10 +194,6 @@ class MusicRepository(
 
     fun isServerConnected(): Boolean = api.isConfigured()
 
-    fun clearSessionExpiredFlag() {
-        _sessionExpired.value = false
-    }
-
     suspend fun loginServer(serverUrl: String, username: String, password: String): Result<String> =
         resultOf { startSession(serverUrl, api.login(serverUrl, username, password)) }
 
@@ -485,22 +481,6 @@ class MusicRepository(
         if (result.uploaded.isNotEmpty()) syncFromServer()
     }
 
-    suspend fun uploadAudioUrisToServer(
-        libraryId: String,
-        uris: List<Uri>,
-        subfolder: String = "",
-    ): Result<UploadResponseDto> = resultOf {
-        uploadResult.value = UploadResponseDto()
-        for (uri in uris) {
-            resultOf { upload(UploadItem(libraryId, uri, subfolder)) }
-                .onSuccess { addUploadResult(it) }
-                .onFailure { addUploadResult(uploadFailure(uri, it)) }
-        }
-        val result = uploadResult.value
-        if (result.uploaded.isNotEmpty()) syncFromServer()
-        result
-    }
-
     // Offline copies
 
     /** Downloads in app scope, so leaving the screen does not cancel the batch. */
@@ -514,12 +494,6 @@ class MusicRepository(
     fun cancelDownloads() {
         downloadsRequested.set(false)
         downloadQueue.cancel()
-    }
-
-    suspend fun downloadTracksOffline(tracks: List<TrackEntity>): Pair<Int, Int> {
-        val results = tracks.filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
-            .map { downloadTrackOffline(it).isSuccess }
-        return results.count { it } to results.count { !it }
     }
 
     suspend fun downloadTrackOffline(track: TrackEntity): Result<File> =
@@ -658,26 +632,6 @@ class MusicRepository(
         val row = dao.getTrackById(track.id) ?: throw UserMessageException("Track is no longer on the server")
         if (OfflineStore.needsRefresh(row)) downloadQueue.enqueue(listOf(DownloadItem(row)))
         row
-    }
-
-    suspend fun editTrackTags(
-        track: TrackEntity,
-        title: String,
-        artist: String,
-        album: String?,
-        year: Int?,
-        genre: String?,
-        coverBase64: String? = null,
-        coverMime: String? = null,
-        clearCover: Boolean = false,
-    ): Result<TrackEntity> {
-        val edit = LocalTagEdit(title, artist, album, track.albumArtist, track.trackNumber, track.discNumber, year, genre)
-        if (track.remoteId != null) return editServerTags(track, edit, coverBase64, coverMime, clearCover)
-        return when (val result = editLocalTags(track, edit)) {
-            TagWriteResult.Done -> resultOf { dao.getTrackById(track.id) ?: track }
-            is TagWriteResult.NeedsConsent -> Result.failure(UserMessageException("No write access to this file"))
-            is TagWriteResult.Failed -> Result.failure(UserMessageException(result.message))
-        }
     }
 
     // Plays, now playing and stats

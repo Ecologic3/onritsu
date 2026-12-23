@@ -150,7 +150,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createPlaylist(name: String) = launch {
         outcome { repository.createPlaylist(name) }
             .onSuccess { created ->
-                playlistCreatedMessage(created.name, serverConnected, created.remoteId != null)?.let { show(it) }
+                playlistCreatedMessage(created.name, serverConnected, created.source == "remote")?.let { show(it) }
             }
             .onFailure { show("Playlist not created: ${errorText(it)}") }
     }

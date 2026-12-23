@@ -246,17 +246,30 @@ pub async fn get_track(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let res = state.db.with_conn(|c| {
-        let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ? AND t.missing_since IS NULL");
-        c.query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
-            .optional()
+        let sql = format!("{TRACK_SELECT_USER} WHERE t.id = ?");
+        let track = c
+            .query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
+            .optional()?;
+        let missing: Option<bool> = c
+            .query_row("SELECT missing_since IS NOT NULL FROM tracks WHERE id = ?", [&id], |r| r.get(0))
+            .optional()?;
+        Ok(track.zip(missing))
     });
 
     match res {
-        Ok(Some(track)) => {
+        Ok(Some((track, missing))) => {
             if !user_can_access_library(&state.db, &user, &track.library_id).unwrap_or(false) {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(serde_json::json!({ "error": "track_not_found" })),
+                )
+                    .into_response();
+            }
+            // Tells clients with an offline copy that the track may come back.
+            if missing {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "audio_file_missing" })),
                 )
                     .into_response();
             }
@@ -890,9 +903,13 @@ mod tests {
         assert_eq!(s.get("/libraries").await["libraries"][0]["track_count"], 1);
 
         let uri = format!("/tracks/{id}");
-        for (method, body) in [("GET", None), ("PATCH", Some(json!({ "title": "x" }))), ("DELETE", None)] {
+        for (method, body, error) in [
+            ("GET", None, "audio_file_missing"),
+            ("PATCH", Some(json!({ "title": "x" })), "track_not_found"),
+            ("DELETE", None, "track_not_found"),
+        ] {
             let (status, json) = s.call(method, &uri, body).await;
-            assert_eq!((status, &json["error"]), (StatusCode::NOT_FOUND, &json!("track_not_found")), "{method}");
+            assert_eq!((status, &json["error"]), (StatusCode::NOT_FOUND, &json!(error)), "{method}");
         }
         assert_eq!(s.track_id("Gone/a.flac"), id);
     }

@@ -227,14 +227,15 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
-    /** False only when the server answers that the track is gone. */
+    /** False only when the server answers that the track is gone, not when its file is missing for now. */
     suspend fun trackExists(remoteTrackId: String): Boolean {
         val req = Request.Builder().url("${baseUrl()}/api/v1/tracks/$remoteTrackId").get().build()
         return try {
             executeUnit(req)
             true
         } catch (e: ApiHttpException) {
-            if (e.statusCode == 404) false else throw e
+            if (e.statusCode != 404) throw e
+            e.message == "audio_file_missing"
         }
     }
 
