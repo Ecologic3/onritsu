@@ -74,6 +74,7 @@ data class TrackPatchDto(
     @SerialName("cover_base64") val coverBase64: String? = null,
     @SerialName("cover_mime") val coverMime: String? = null,
     @SerialName("clear_cover") val clearCover: Boolean = false,
+    @SerialName("clear_fields") val clearFields: List<String> = emptyList(),
 )
 
 @Serializable
@@ -103,6 +104,11 @@ data class RemotePlaylistDto(
 @Serializable
 data class PlaylistDetailDto(
     val playlist: RemotePlaylistDto,
+    val tracks: List<RemoteTrackDto> = emptyList(),
+)
+
+@Serializable
+data class SmartPlaylistDto(
     val tracks: List<RemoteTrackDto> = emptyList(),
 )
 
@@ -158,6 +164,7 @@ data class StatsResponseDto(
     @SerialName("total_plays") val totalPlays: Long = 0,
     @SerialName("total_listened_ms") val totalListenedMs: Long = 0,
     @SerialName("completed_plays") val completedPlays: Long = 0,
+    @SerialName("skipped_plays") val skippedPlays: Long = 0,
     @SerialName("top_tracks") val topTracks: List<TopTrackStatDto> = emptyList(),
     @SerialName("top_artists") val topArtists: List<TopArtistStatDto> = emptyList(),
 )
@@ -186,6 +193,9 @@ data class LibraryRecordDto(
     @SerialName("owner_user_id") val ownerUserId: String? = null,
     @SerialName("is_shared") val isShared: Boolean = false,
     @SerialName("track_count") val trackCount: Long = 0,
+    @SerialName("can_write") val canWrite: Boolean = true,
+    @SerialName("can_manage") val canManage: Boolean = false,
+    val available: Boolean = true,
 )
 
 @Serializable
@@ -199,6 +209,8 @@ data class ScanReportDto(
     val added: Int = 0,
     val updated: Int = 0,
     val removed: Int = 0,
+    val moved: Int = 0,
+    val restored: Int = 0,
     val skipped: Int = 0,
     val errors: Int = 0,
 )
@@ -209,6 +221,7 @@ data class ImportM3u8ResponseDto(
     val name: String,
     val matched: Int = 0,
     val unmatched: Int = 0,
+    @SerialName("unmatched_entries") val unmatchedEntries: List<String> = emptyList(),
 )
 
 @Serializable
@@ -284,7 +297,15 @@ data class ImporterTriggerResponseDto(
 )
 
 @Serializable
+data class UploadFailureDto(
+    val name: String,
+    val error: String,
+)
+
+@Serializable
 data class UploadResponseDto(
     val uploaded: List<String> = emptyList(),
+    val duplicates: List<String> = emptyList(),
     val failed: List<String> = emptyList(),
+    @SerialName("failed_details") val failedDetails: List<UploadFailureDto> = emptyList(),
 )

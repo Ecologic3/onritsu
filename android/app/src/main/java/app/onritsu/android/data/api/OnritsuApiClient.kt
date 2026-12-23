@@ -1,6 +1,10 @@
 package app.onritsu.android.data.api
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -13,40 +17,81 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class ApiHttpException(val statusCode: Int, message: String) : IOException(message)
+class ApiHttpException(
+    val statusCode: Int,
+    message: String,
+    val body: String = "",
+) : IOException(message)
+
+/** Runs a blocking OkHttp call that is aborted when the calling coroutine is cancelled. */
+internal suspend fun <T> OkHttpClient.executeCancellable(request: Request, block: (Response) -> T): T =
+    withContext(Dispatchers.IO) {
+        val call = newCall(request)
+        coroutineScope {
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    call.cancel()
+                }
+            }
+            try {
+                call.execute().use(block)
+            } finally {
+                watcher.cancel()
+            }
+        }
+    }
 
 class OnritsuApiClient(
     private val serverUrlProvider: () -> String,
     private val tokenProvider: () -> String?,
     private val onUnauthorized: (() -> Unit)? = null,
+    clientBuilder: OkHttpClient.Builder = OkHttpClient.Builder(),
 ) {
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
+    val httpClient: OkHttpClient = clientBuilder
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor { chain ->
-            val orig = chain.request()
-            val noAuth = orig.header(NO_AUTH_HEADER) != null
-            val builder = orig.newBuilder().removeHeader(NO_AUTH_HEADER)
-            val configuredBase = baseUrl().toHttpUrlOrNull()
-            val sameOrigin = configuredBase != null &&
-                orig.url.scheme == configuredBase.scheme &&
-                orig.url.host.equals(configuredBase.host, ignoreCase = true) &&
-                orig.url.port == configuredBase.port
+        .apply {
+            // First in the chain, so it also covers streams and covers.
+            interceptors().add(0) { chain ->
+                val orig = chain.request()
+                val noAuth = orig.header(NO_AUTH_HEADER) != null
+                val builder = orig.newBuilder().removeHeader(NO_AUTH_HEADER)
+                val configuredBase = baseUrl().toHttpUrlOrNull()
+                val sameOrigin = configuredBase != null &&
+                    orig.url.scheme == configuredBase.scheme &&
+                    orig.url.host.equals(configuredBase.host, ignoreCase = true) &&
+                    orig.url.port == configuredBase.port
 
-            val token = tokenProvider()?.takeIf { it.isNotBlank() }
-            if (!noAuth && sameOrigin && token != null && orig.header("Authorization") == null) {
-                builder.header("Authorization", "Bearer $token")
+                val token = tokenProvider()?.takeIf { it.isNotBlank() }
+                val sentToken = token.takeIf { !noAuth && sameOrigin && orig.header("Authorization") == null }
+                if (sentToken != null) builder.header("Authorization", "Bearer $sentToken")
+                val res = chain.proceed(builder.build())
+                // Only 401 ends a session, and only while the rejected token is still the current one.
+                if (res.code == 401 && sentToken != null && sentToken == tokenProvider() &&
+                    !orig.url.encodedPath.endsWith("/auth/logout")
+                ) {
+                    onUnauthorized?.invoke()
+                }
+                res
             }
-            chain.proceed(builder.build())
         }
+        .build()
+
+    /** The server reads and checks each file before it answers. */
+    private val uploadClient: OkHttpClient = httpClient.newBuilder()
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.MINUTES)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -62,35 +107,27 @@ class OnritsuApiClient(
 
     fun fileUrl(remoteTrackId: String): String = "${baseUrl()}/api/v1/tracks/$remoteTrackId/file"
 
-    fun coverUrl(remoteTrackId: String, size: Int = 512): String =
-        "${baseUrl()}/api/v1/tracks/$remoteTrackId/cover?size=$size"
+    fun coverUrl(remoteTrackId: String, size: Int = 512, coverHash: String? = null): String {
+        val base = "${baseUrl()}/api/v1/tracks/$remoteTrackId/cover?size=$size"
+        return if (coverHash.isNullOrBlank()) base else "$base&v=$coverHash"
+    }
 
-    private suspend inline fun <reified T> executeJson(request: Request, isAuthFlow: Boolean = false): T =
-        withContext(Dispatchers.IO) {
-            httpClient.newCall(request).execute().use { res ->
-                val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) {
-                    if (res.code == 401 && !isAuthFlow) {
-                        onUnauthorized?.invoke()
-                    }
-                    throw ApiHttpException(res.code, parseApiError(res.code, body))
-                }
-                json.decodeFromString<T>(body)
-            }
-        }
+    private fun requireSuccess(res: Response) {
+        if (res.isSuccessful) return
+        val body = res.body?.string().orEmpty()
+        throw ApiHttpException(res.code, parseApiError(res.code, body), body)
+    }
 
-    private suspend fun executeUnit(request: Request, isAuthFlow: Boolean = false) =
-        withContext(Dispatchers.IO) {
-            httpClient.newCall(request).execute().use { res ->
-                if (!res.isSuccessful) {
-                    val body = res.body?.string().orEmpty()
-                    if (res.code == 401 && !isAuthFlow) {
-                        onUnauthorized?.invoke()
-                    }
-                    throw ApiHttpException(res.code, parseApiError(res.code, body))
-                }
-            }
-        }
+    private suspend inline fun <reified T> executeJson(
+        request: Request,
+        client: OkHttpClient = httpClient,
+    ): T = client.executeCancellable(request) { res ->
+        requireSuccess(res)
+        json.decodeFromString<T>(res.body?.string().orEmpty())
+    }
+
+    private suspend fun executeUnit(request: Request) =
+        httpClient.executeCancellable(request) { res -> requireSuccess(res) }
 
     suspend fun health(serverUrl: String): HealthDto {
         val clean = serverUrl.trim().trimEnd('/')
@@ -99,7 +136,7 @@ class OnritsuApiClient(
             .header(NO_AUTH_HEADER, "1")
             .get()
             .build()
-        return executeJson(req, isAuthFlow = true)
+        return executeJson(req)
     }
 
     suspend fun login(serverUrl: String, username: String, password: String): LoginResponseDto {
@@ -114,7 +151,7 @@ class OnritsuApiClient(
             .header(NO_AUTH_HEADER, "1")
             .post(payload.toRequestBody(jsonMedia))
             .build()
-        return executeJson(req, isAuthFlow = true)
+        return executeJson(req)
     }
 
     suspend fun register(
@@ -135,7 +172,7 @@ class OnritsuApiClient(
             .header(NO_AUTH_HEADER, "1")
             .post(payload.toRequestBody(jsonMedia))
             .build()
-        return executeJson(req, isAuthFlow = true)
+        return executeJson(req)
     }
 
     suspend fun logout() {
@@ -143,7 +180,7 @@ class OnritsuApiClient(
             .url("${baseUrl()}/api/v1/auth/logout")
             .post("".toRequestBody(null))
             .build()
-        executeUnit(req, isAuthFlow = true)
+        executeUnit(req)
     }
 
     suspend fun me(): MeResponseDto {
@@ -188,6 +225,23 @@ class OnritsuApiClient(
             .get()
             .build()
         return executeJson(req)
+    }
+
+    /** False only when the server answers that the track is gone. */
+    suspend fun trackExists(remoteTrackId: String): Boolean {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/tracks/$remoteTrackId").get().build()
+        return try {
+            executeUnit(req)
+            true
+        } catch (e: ApiHttpException) {
+            if (e.statusCode == 404) false else throw e
+        }
+    }
+
+    /** Favorite track ids, newest favorite first. */
+    suspend fun favoriteTrackIds(): List<String> {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/smart-playlists/favorites").get().build()
+        return executeJson<SmartPlaylistDto>(req).tracks.map { it.id }
     }
 
     suspend fun patchTrack(remoteTrackId: String, patch: TrackPatchDto): RemoteTrackDto {
@@ -320,8 +374,11 @@ class OnritsuApiClient(
         executeUnit(req)
     }
 
-    suspend fun stats(range: String): StatsResponseDto {
-        val req = Request.Builder().url("${baseUrl()}/api/v1/stats?range=$range").get().build()
+    suspend fun stats(range: String, tzOffsetMinutes: Int): StatsResponseDto {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/stats?range=$range&tz_offset_minutes=$tzOffsetMinutes")
+            .get()
+            .build()
         return executeJson(req)
     }
 
@@ -387,43 +444,41 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
-    suspend fun uploadFilesToLibrary(
+    /** Sends one file per request, so each one gets its own result and can be retried alone. */
+    suspend fun uploadFile(
         libraryId: String,
-        files: List<Pair<String, File>>,
+        name: String,
+        content: RequestBody,
         subfolder: String = "",
     ): UploadResponseDto {
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
         if (subfolder.isNotBlank()) {
             multipart.addFormDataPart("subfolder", subfolder.trim())
         }
-        val octet = "application/octet-stream".toMediaType()
-        for ((name, file) in files) {
-            multipart.addFormDataPart("file", name, file.asRequestBody(octet))
-        }
+        multipart.addFormDataPart("file", name, content)
         val req = Request.Builder()
             .url("${baseUrl()}/api/v1/libraries/$libraryId/upload")
             .post(multipart.build())
             .build()
-        return executeJson(req)
+        return executeJson(req, uploadClient)
     }
 
-    suspend fun downloadFile(url: String, destFile: File) = withContext(Dispatchers.IO) {
+    /** Writes to a temporary file first. [checkSize] gets the length in bytes, or -1, and may refuse by throwing. */
+    suspend fun downloadFile(url: String, destFile: File, checkSize: (Long) -> Unit = {}) {
         destFile.parentFile?.mkdirs()
-        val tmp = File(destFile.parentFile, "${destFile.name}.${UUID.randomUUID()}.tmp")
+        val tmp = File(destFile.parentFile, "${destFile.name}.${UUID.randomUUID()}$PARTIAL_SUFFIX")
         try {
-            val req = Request.Builder().url(url).get().build()
-            httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    val body = res.body?.string().orEmpty()
-                    if (res.code == 401) onUnauthorized?.invoke()
-                    throw ApiHttpException(res.code, parseApiError(res.code, body))
-                }
+            httpClient.executeCancellable(Request.Builder().url(url).get().build()) { res ->
+                requireSuccess(res)
                 val body = res.body ?: throw IOException("Empty download body")
+                checkSize(body.contentLength())
                 tmp.outputStream().use { out -> body.byteStream().copyTo(out) }
             }
-            if (!tmp.renameTo(destFile)) {
-                tmp.copyTo(destFile, overwrite = true)
-                tmp.delete()
+            withContext(Dispatchers.IO) {
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
             }
         } catch (e: Throwable) {
             tmp.delete()
@@ -433,12 +488,18 @@ class OnritsuApiClient(
 
     companion object {
         private const val NO_AUTH_HEADER = "X-Onritsu-No-Auth"
+        const val PARTIAL_SUFFIX = ".tmp"
 
-        private val json = Json {
+        val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
             encodeDefaults = true
         }
+
+        /** The server also sends per-file reasons when it refuses a whole upload. */
+        fun parseUploadError(body: String): UploadResponseDto? =
+            runCatching { json.decodeFromString<UploadResponseDto>(body) }.getOrNull()
+                ?.takeIf { it.failed.isNotEmpty() || it.failedDetails.isNotEmpty() }
 
         fun parseApiError(code: Int, body: String): String {
             val parsed = runCatching {
