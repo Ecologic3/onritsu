@@ -37,7 +37,7 @@ SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of mor
 
 ### Missing, moved and unavailable files
 
-A scan never deletes a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). A file that was renamed or moved inside the library keeps its track ID (`moved`).
+A scan does not delete a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). After 30 days, a scan that finds the library folder in order removes the row for good. A file that was renamed or moved inside the library keeps its track ID (`moved`).
 
 If the root folder of a library is missing, empty after it had tracks, or unreadable, nothing in the database changes, and the library reports `available: false`.
 
@@ -78,15 +78,16 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET /libraries`: each item has `can_write` (scan, upload, edit tags, delete tracks), `can_manage` (delete the library, manage members) and `available`. Members with `write` get `can_write`. `can_manage` is for the library's owner, and for admins on shared or ownerless libraries.
 - `POST /libraries` (admins), `DELETE /libraries/{id}`
 - `GET/POST /libraries/{id}/members`, `DELETE /libraries/{id}/members/{user_id}`
-- `POST /libraries/{id}/scan`: report with `added`, `updated`, `removed`, `skipped`, `errors`, `moved`, `restored`. 409 `library_unavailable` if the root folder cannot be read.
-- `POST /libraries/{id}/upload`: multipart audio files, optional `subfolder`. Existing files are never overwritten: other content under the same name becomes `name (2).ext`, identical content is skipped. The reply lists `uploaded` (final relative paths), `duplicates`, `failed` and `failed_details` (`{name, error}` with `unsupported_format`, `unreadable_audio`, `write_failed` or `too_large`). 422 `no_valid_audio` if nothing was usable.
+- `POST /libraries/{id}/scan`: report with `added`, `updated`, `removed`, `skipped`, `errors`, `moved`, `restored`. `removed` counts tracks that were hidden. 409 `library_unavailable` if the root folder is missing, unreadable or unexpectedly empty; uploads, tag edits and track deletion answer the same.
+- `POST /libraries/{id}/upload`: multipart audio files, optional `subfolder`. Existing files are never overwritten: other content under the same name becomes `name (2).ext`, identical content is skipped. The reply lists `uploaded` (final relative paths), `duplicates`, `failed` and `failed_details` (`{name, error}` with `unsupported_format`, `unreadable_audio`, `write_failed` or `too_large`). 201 if something is new, 200 if there were only duplicates, 422 `no_valid_audio` if nothing was usable. The 422 reply lists the failures too.
 
 ### Tracks
 
 - `GET /tracks`: filters `library_id`, `artist`, `album`, `album_artist`, `no_album`, `folder`, `q`, `favorites`, and `limit`, `offset`
-- `GET /artists`, `GET /albums`, `GET /folders`
+- `GET /artists`, `GET /albums`: with `cover_track_id` and the matching `cover_hash`
+- `GET /folders`
 - `GET /tracks/{id}`, `DELETE /tracks/{id}` (deletes the file)
-- `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB.
+- `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. Errors: 400 `invalid_clear_field`, 404 `audio_file_missing`, 409 `audio_file_read_only`, 422 `tags_not_supported_for_format` (WebM).
 - `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus
 - `GET /tracks/{id}/file`: original file for offline copies
 - `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated

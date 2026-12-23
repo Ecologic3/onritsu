@@ -7,6 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 ### Your library is safe
 
 - A missing, empty or unreadable music folder no longer deletes tracks, playlist entries, favorites and plays. The library is marked as unavailable until the folder is back.
+- Tracks whose file is gone are hidden and come back with the file. They are only removed after 30 days.
 - Renamed and moved files keep their playlists, favorites and plays.
 - Uploads never overwrite an existing file, skip exact duplicates and refuse files that are not audio.
 - Only the owner of a library can delete it. Members with write access can still scan, upload and edit.
