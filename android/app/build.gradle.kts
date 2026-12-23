@@ -8,9 +8,9 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-/** Reads a CI override from a Gradle property (`-Ponritsu.x`) or an environment variable. */
-fun buildSetting(property: String, env: String): String? =
-    providers.gradleProperty(property).orElse(providers.environmentVariable(env)).orNull?.takeIf { it.isNotBlank() }
+/** Reads a CI override from a Gradle property (`-PNAME=value`), or else from the environment. */
+fun buildSetting(name: String): String? =
+    providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "app.onritsu.android"
@@ -21,8 +21,13 @@ android {
         applicationId = "app.onritsu.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = buildSetting("onritsu.versionCode", "ONRITSU_VERSION_CODE")?.toInt() ?: 1
-        versionName = buildSetting("onritsu.versionName", "ONRITSU_VERSION_NAME") ?: "0.1.0"
+        versionCode = buildSetting("ONRITSU_VERSION_CODE")?.toInt() ?: 1
+        versionName = buildSetting("ONRITSU_VERSION_NAME") ?: "0.1.0"
+        buildConfigField(
+            "String",
+            "DISCORD_APP_ID",
+            "\"${buildSetting("ONRITSU_DISCORD_APP_ID").orEmpty()}\"",
+        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -65,6 +70,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 
     packaging {
@@ -121,4 +130,6 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
