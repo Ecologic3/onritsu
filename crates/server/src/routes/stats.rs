@@ -1,6 +1,7 @@
 use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn};
 use crate::library::now_unix;
+use crate::routes::playlists::{internal_error, track_visible_with_conn};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -8,6 +9,14 @@ use axum::Json;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+const DAY_SECS: i64 = 86_400;
+/// 2000-01-01. Anything earlier is a device clock that was never set.
+const EARLIEST_PLAY: i64 = 946_684_800;
+/// How far a device clock may run ahead.
+const CLOCK_SKEW_SECS: i64 = 300;
+/// Presence outlives the calculated end of a track by this much before it counts as over.
+const NOW_PLAYING_GRACE_MS: i64 = 30_000;
 
 #[derive(Deserialize)]
 pub struct PlayEventInput {
@@ -36,6 +45,8 @@ pub struct RecordPlaysRequest {
 #[derive(Deserialize)]
 pub struct StatsQuery {
     pub range: Option<String>,
+    /// Minutes east of UTC, for the days of the daily buckets.
+    pub tz_offset_minutes: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -80,23 +91,56 @@ fn default_speed() -> f64 {
     1.0
 }
 
+/// Returns `(started_at, listened_ms, duration_ms)` within possible bounds, so that one wrong clock
+/// or counter cannot distort every total. `track_ms` is the length the library knows, 0 if none.
+pub(crate) fn clamp_play(
+    now: i64,
+    started_at: i64,
+    listened_ms: i64,
+    duration_ms: i64,
+    track_ms: i64,
+) -> (i64, i64, i64) {
+    const DAY_MS: i64 = DAY_SECS * 1000;
+    let started_at = if (EARLIEST_PLAY..=now + CLOCK_SKEW_SECS).contains(&started_at) {
+        started_at
+    } else {
+        now
+    };
+    let duration_ms = duration_ms.clamp(0, DAY_MS);
+    // At the slowest speed, 0.5x, a full listen takes twice the length of the track.
+    let longest = match if track_ms > 0 { track_ms } else { duration_ms } {
+        0 => DAY_MS,
+        length => length.saturating_mul(2),
+    };
+    (started_at, listened_ms.clamp(0, longest), duration_ms)
+}
+
 pub async fn record_plays(
     State(state): State<AppState>,
     user: AuthUser,
     Json(body): Json<RecordPlaysRequest>,
 ) -> impl IntoResponse {
-    let res = state.db.with_conn(|c| {
+    let now = now_unix();
+    let res = state.db.with_tx(|tx| {
         let mut recorded = 0usize;
         for ev in &body.plays {
-            if !track_accessible_with_conn(c, &user.id, &ev.track_id)? {
+            // A play of a track that went missing since is still history, so it is kept.
+            if !track_accessible_with_conn(tx, &user.id, &ev.track_id)? {
                 continue;
             }
+            let track_ms: i64 = tx.query_row(
+                "SELECT duration_ms FROM tracks WHERE id = ?1",
+                params![ev.track_id],
+                |r| r.get(0),
+            )?;
+            let (started_at, listened_ms, duration_ms) =
+                clamp_play(now, ev.started_at, ev.listened_ms, ev.duration_ms, track_ms);
             let id = ev
                 .id
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| Uuid::now_v7().to_string());
-            if let Ok(changed) = c.execute(
+            recorded += tx.execute(
                 "INSERT OR IGNORE INTO play_events
                  (id, user_id, track_id, started_at, listened_ms, duration_ms, completed, skipped, source)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -104,28 +148,21 @@ pub async fn record_plays(
                     id,
                     user.id,
                     ev.track_id,
-                    ev.started_at,
-                    ev.listened_ms.max(0),
-                    ev.duration_ms.max(0),
+                    started_at,
+                    listened_ms,
+                    duration_ms,
                     if ev.completed { 1 } else { 0 },
                     if ev.skipped { 1 } else { 0 },
                     ev.source,
                 ],
-            ) && changed > 0
-            {
-                recorded += 1;
-            }
+            )?;
         }
         Ok(recorded)
     });
 
     match res {
         Ok(recorded) => (StatusCode::OK, Json(serde_json::json!({ "recorded": recorded }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("record_plays", err),
     }
 }
 
@@ -137,21 +174,16 @@ pub async fn get_stats(
     let now = now_unix();
     let range = query.range.as_deref().unwrap_or("month");
     let since: i64 = match range {
-        "week" => now - 7 * 86_400,
-        "month" => now - 30 * 86_400,
-        "year" => now - 365 * 86_400,
+        "week" => now - 7 * DAY_SECS,
+        "month" => now - 30 * DAY_SECS,
+        "year" => now - 365 * DAY_SECS,
         _ => 0,
     };
+    let tz_offset_secs = query.tz_offset_minutes.unwrap_or(0).clamp(-14 * 60, 14 * 60) * 60;
 
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("get_stats", err),
     };
     if allowed_libs.is_empty() {
         return (
@@ -159,6 +191,7 @@ pub async fn get_stats(
             Json(serde_json::json!({
                 "range": range,
                 "total_plays": 0,
+                "skipped_plays": 0,
                 "total_listened_ms": 0,
                 "completed_plays": 0,
                 "top_tracks": [],
@@ -168,30 +201,37 @@ pub async fn get_stats(
         )
             .into_response();
     }
-    let libs_in = vec!["?"; allowed_libs.len()].join(", ");
+    // Play events of user ?1 since ?2, without future ones that older versions let through.
+    let source = format!(
+        "FROM play_events pe
+         JOIN tracks t ON t.id = pe.track_id
+         WHERE pe.user_id = ?1 AND pe.started_at BETWEEN ?2 AND ?3
+           AND t.missing_since IS NULL AND t.library_id IN ({})",
+        vec!["?"; allowed_libs.len()].join(", ")
+    );
 
     let res = state.db.with_conn(|c| {
         let mut base_values: Vec<rusqlite::types::Value> =
-            vec![user.id.clone().into(), since.into()];
+            vec![user.id.clone().into(), since.into(), (now + DAY_SECS).into()];
         base_values.extend(allowed_libs.iter().cloned().map(Into::into));
 
-        let (total_plays, total_listened_ms, completed_plays): (i64, i64, i64) = c.query_row(
-            &format!(
-                "SELECT COUNT(*), COALESCE(SUM(pe.listened_ms), 0), COALESCE(SUM(pe.completed), 0)
-                 FROM play_events pe
-                 JOIN tracks t ON t.id = pe.track_id
-                 WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})"
-            ),
-            params_from_iter(base_values.clone()),
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        // Time spent on a track counts even when it was skipped in the end. The play does not.
+        let (total_plays, skipped_plays, total_listened_ms, completed_plays): (i64, i64, i64, i64) = c
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(SUM(pe.skipped = 0), 0), COALESCE(SUM(pe.skipped <> 0), 0),
+                            COALESCE(SUM(pe.listened_ms), 0),
+                            COALESCE(SUM(pe.completed <> 0 AND pe.skipped = 0), 0)
+                     {source}"
+                ),
+                params_from_iter(base_values.clone()),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
 
         let mut tt_stmt = c.prepare(&format!(
             "SELECT t.id, t.title, t.artist, t.album, t.cover_hash IS NOT NULL,
                     COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
-             FROM play_events pe
-             JOIN tracks t ON t.id = pe.track_id
-             WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})
+             {source} AND pe.skipped = 0
              GROUP BY t.id
              ORDER BY plays DESC, listened_ms DESC
              LIMIT 15"
@@ -212,9 +252,7 @@ pub async fn get_stats(
 
         let mut ta_stmt = c.prepare(&format!(
             "SELECT t.artist, COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
-             FROM play_events pe
-             JOIN tracks t ON t.id = pe.track_id
-             WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})
+             {source} AND pe.skipped = 0
              GROUP BY t.artist
              ORDER BY listened_ms DESC, plays DESC
              LIMIT 12"
@@ -231,12 +269,10 @@ pub async fn get_stats(
 
         let mut daily_stmt = c.prepare(&format!(
             "SELECT day, plays, listened_ms FROM (
-                SELECT strftime('%Y-%m-%d', pe.started_at, 'unixepoch') AS day,
-                       COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
-                FROM play_events pe
-                JOIN tracks t ON t.id = pe.track_id
-                WHERE pe.user_id = ?1 AND pe.started_at >= ?2 AND t.library_id IN ({libs_in})
-                GROUP BY day
+                SELECT strftime('%Y-%m-%d', pe.started_at + ({tz_offset_secs}), 'unixepoch') AS day,
+                       SUM(pe.skipped = 0) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
+                {source}
+                GROUP BY day HAVING plays > 0
                 ORDER BY day DESC
                 LIMIT 60
              ) ORDER BY day ASC"
@@ -254,6 +290,7 @@ pub async fn get_stats(
         Ok(serde_json::json!({
             "range": range,
             "total_plays": total_plays,
+            "skipped_plays": skipped_plays,
             "total_listened_ms": total_listened_ms,
             "completed_plays": completed_plays,
             "top_tracks": top_tracks,
@@ -264,11 +301,7 @@ pub async fn get_stats(
 
     match res {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("get_stats", err),
     }
 }
 
@@ -279,7 +312,7 @@ pub async fn get_track_stats(
 ) -> impl IntoResponse {
     match state
         .db
-        .with_conn(|c| track_accessible_with_conn(c, &user.id, &track_id))
+        .with_conn(|c| track_visible_with_conn(c, &user.id, &track_id))
     {
         Ok(true) => {}
         Ok(false) => {
@@ -289,26 +322,23 @@ pub async fn get_track_stats(
             )
                 .into_response();
         }
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error("get_track_stats", err),
     }
     let res = state.db.with_conn(|c| {
         c.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(listened_ms), 0), COALESCE(SUM(completed), 0), MAX(started_at)
+            "SELECT COALESCE(SUM(skipped = 0), 0), COALESCE(SUM(skipped <> 0), 0),
+                    COALESCE(SUM(listened_ms), 0), COALESCE(SUM(completed <> 0 AND skipped = 0), 0),
+                    MAX(CASE WHEN skipped = 0 THEN started_at END)
              FROM play_events WHERE user_id = ?1 AND track_id = ?2",
             params![user.id, track_id],
             |r| {
                 Ok(serde_json::json!({
                     "track_id": track_id,
                     "plays": r.get::<_, i64>(0)?,
-                    "listened_ms": r.get::<_, i64>(1)?,
-                    "completed": r.get::<_, i64>(2)?,
-                    "last_played_at": r.get::<_, Option<i64>>(3)?,
+                    "skipped_plays": r.get::<_, i64>(1)?,
+                    "listened_ms": r.get::<_, i64>(2)?,
+                    "completed": r.get::<_, i64>(3)?,
+                    "last_played_at": r.get::<_, Option<i64>>(4)?,
                 }))
             },
         )
@@ -316,11 +346,7 @@ pub async fn get_track_stats(
 
     match res {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("get_track_stats", err),
     }
 }
 
@@ -332,7 +358,7 @@ pub async fn post_now_playing(
     if let Some(ref track_id) = body.track_id {
         match state
             .db
-            .with_conn(|c| track_accessible_with_conn(c, &user.id, track_id))
+            .with_conn(|c| track_visible_with_conn(c, &user.id, track_id))
         {
             Ok(true) => {}
             Ok(false) => {
@@ -342,13 +368,7 @@ pub async fn post_now_playing(
                 )
                     .into_response();
             }
-            Err(err) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": err.to_string() })),
-                )
-                    .into_response();
-            }
+            Err(err) => return internal_error("post_now_playing", err),
         }
     }
     let now = now_unix();
@@ -369,7 +389,7 @@ pub async fn post_now_playing(
                 body.track_id,
                 body.position_ms.max(0),
                 speed,
-                if body.playing { 1 } else { 0 },
+                if body.playing && body.track_id.is_some() { 1 } else { 0 },
                 body.source,
                 now,
             ],
@@ -378,12 +398,19 @@ pub async fn post_now_playing(
 
     match res {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("post_now_playing", err),
     }
+}
+
+/// Moves a reported position on by the time since the report. A client that vanished never says it
+/// stopped, so playback counts as over once the track must have ended.
+fn carry_now_playing(elapsed_ms: i64, position_ms: i64, duration_ms: i64, speed: f64) -> (i64, bool) {
+    let position = position_ms.saturating_add((elapsed_ms as f64 * speed) as i64);
+    let remaining_ms = ((duration_ms - position_ms).max(0) as f64 / speed) as i64;
+    (
+        position.min(duration_ms),
+        elapsed_ms <= remaining_ms + NOW_PLAYING_GRACE_MS,
+    )
 }
 
 pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
@@ -430,21 +457,20 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
             return Ok(serde_json::json!({ "playing": false, "track_id": null }));
         };
         if let Some(ref track_id) = r.track_id
-            && !track_accessible_with_conn(c, &user.id, track_id)?
+            && !track_visible_with_conn(c, &user.id, track_id)?
         {
             return Ok(serde_json::json!({ "playing": false, "track_id": null }));
         }
 
-        let elapsed_ms = ((now - r.updated_at).max(0) as f64 * 1000.0 * r.speed) as i64;
-        let carried = if r.playing {
-            let pos = r.position_ms + elapsed_ms;
-            if let Some(dur) = r.duration_ms {
-                pos.min(dur)
-            } else {
-                pos
-            }
+        let (position_ms, playing) = if r.playing {
+            carry_now_playing(
+                (now - r.updated_at).max(0) * 1000,
+                r.position_ms,
+                r.duration_ms.unwrap_or(0),
+                r.speed,
+            )
         } else {
-            r.position_ms
+            (r.position_ms, false)
         };
 
         Ok(serde_json::json!({
@@ -453,9 +479,9 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
             "artist": r.artist,
             "album": r.album,
             "duration_ms": r.duration_ms,
-            "position_ms": carried,
+            "position_ms": position_ms,
             "speed": r.speed,
-            "playing": r.playing,
+            "playing": playing,
             "source": r.source,
             "updated_at": r.updated_at,
         }))
@@ -463,10 +489,240 @@ pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> i
 
     match res {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error("get_now_playing", err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{json_body, minimal_wav_bytes, setup_owner_bearer, test_state};
+    use crate::{build_app, library};
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    struct Fixture {
+        _data: tempfile::TempDir,
+        _music: tempfile::TempDir,
+        state: AppState,
+        app: Router,
+        token: String,
+        tracks: Vec<String>,
+    }
+
+    impl Fixture {
+        /// A library with tracks "0", "1" and "2" that claim to be 200 seconds long.
+        async fn new() -> Self {
+            let (data, state) = test_state();
+            let music = tempfile::tempdir().unwrap();
+            for name in ["0", "1", "2"] {
+                std::fs::write(music.path().join(format!("{name}.wav")), minimal_wav_bytes()).unwrap();
+            }
+            let lib = library::create_library(&state.db, "Music", music.path(), None, true).unwrap();
+            library::scan_library(&state.db, &state.config.cache_dir(), &lib.id).unwrap();
+            let tracks = state
+                .db
+                .with_conn(|c| {
+                    c.execute("UPDATE tracks SET duration_ms = 200000, artist = 'Artist ' || title", [])?;
+                    let mut stmt = c.prepare("SELECT id FROM tracks ORDER BY rel_path")?;
+                    stmt.query_map([], |r| r.get(0))?.collect()
+                })
+                .unwrap();
+            let app = build_app(state.clone());
+            let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+            Self {
+                _data: data,
+                _music: music,
+                state,
+                app,
+                token,
+                tracks,
+            }
+        }
+
+        async fn call(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+            let res = self
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("/api/v1{uri}"))
+                        .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = res.status();
+            let has_json = res.headers().contains_key(header::CONTENT_TYPE);
+            (status, if has_json { json_body(res).await } else { Value::Null })
+        }
+
+        async fn play(&self, track: usize, started_at: i64, listened_ms: i64, skipped: bool) {
+            let (status, body) = self
+                .call(
+                    "POST",
+                    "/plays",
+                    json!({ "plays": [{
+                        "track_id": self.tracks[track],
+                        "started_at": started_at,
+                        "listened_ms": listened_ms,
+                        "duration_ms": 200_000,
+                        "completed": !skipped,
+                        "skipped": skipped,
+                    }] }),
+                )
+                .await;
+            assert_eq!((status, body), (StatusCode::OK, json!({ "recorded": 1 })));
+        }
+
+        async fn stats(&self, query: &str) -> Value {
+            let (status, body) = self.call("GET", &format!("/stats?{query}"), Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            body
+        }
+
+        fn sql(&self, sql: &str, args: impl rusqlite::Params) {
+            self.state.db.with_conn(|c| c.execute(sql, args)).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn skipped_plays_are_counted_apart() {
+        let f = Fixture::new().await;
+        let now = now_unix();
+        f.play(0, now, 200_000, false).await;
+        f.play(1, now, 60_000, true).await;
+        f.play(1, now, 30_000, true).await;
+
+        let stats = f.stats("range=week").await;
+        assert_eq!(stats["total_plays"], 1);
+        assert_eq!(stats["skipped_plays"], 2);
+        assert_eq!(stats["completed_plays"], 1);
+        assert_eq!(stats["total_listened_ms"], 290_000);
+        assert_eq!(stats["top_tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["top_tracks"][0]["track_id"], f.tracks[0]);
+        assert_eq!(stats["top_artists"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["daily"][0]["plays"], 1);
+
+        let (_, track) = f.call("GET", &format!("/stats/tracks/{}", f.tracks[1]), Value::Null).await;
+        assert_eq!(track["plays"], 0);
+        assert_eq!(track["skipped_plays"], 2);
+        assert_eq!(track["last_played_at"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn plays_of_missing_tracks_are_kept_but_hidden() {
+        let f = Fixture::new().await;
+        f.play(0, now_unix(), 200_000, false).await;
+        f.sql("UPDATE tracks SET missing_since = 1 WHERE id = ?1", params![f.tracks[0]]);
+        // An offline client delivers a play after the file went away.
+        f.play(0, now_unix(), 100_000, false).await;
+        f.play(1, now_unix(), 1000, false).await;
+
+        let stats = f.stats("range=all").await;
+        assert_eq!(stats["total_plays"], 1);
+        assert!(!stats.to_string().contains(&f.tracks[0]));
+        let uri = format!("/stats/tracks/{}", f.tracks[0]);
+        assert_eq!(f.call("GET", &uri, Value::Null).await.0, StatusCode::NOT_FOUND);
+
+        f.sql("UPDATE tracks SET missing_since = NULL", []);
+        assert_eq!(f.stats("range=all").await["total_plays"], 3);
+    }
+
+    #[tokio::test]
+    async fn impossible_times_are_clamped_and_old_ones_do_not_break_stats() {
+        let f = Fixture::new().await;
+        let now = now_unix();
+        f.play(0, now * 1000, i64::MAX, false).await;
+        f.play(0, -5, i64::MIN, false).await;
+        // Stored by a version that accepted anything. The day of this one is NULL.
+        f.sql(
+            "INSERT INTO play_events (id, user_id, track_id, started_at, listened_ms, duration_ms)
+             SELECT 'old', id, ?1, ?2, 1, 1 FROM users",
+            params![f.tracks[0], now * 1000],
+        );
+
+        let stats = f.stats("range=week").await;
+        assert_eq!(stats["total_plays"], 2);
+        assert_eq!(stats["total_listened_ms"], 400_000);
+        assert_eq!(stats["daily"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn clamps_plays_to_what_is_possible() {
+        let now = 1_800_000_000;
+        let started = |at| clamp_play(now, at, 0, 0, 0).0;
+        assert_eq!(started(now - 86_400), now - 86_400);
+        assert_eq!(started(now + 60), now + 60);
+        for wrong in [now + 3600, now * 1000, 0, -1, i64::MAX, i64::MIN] {
+            assert_eq!(started(wrong), now);
+        }
+        let listened = |ms, duration, track| clamp_play(now, now, ms, duration, track).1;
+        assert_eq!(listened(150_000, 100_000, 100_000), 150_000);
+        assert_eq!(listened(900_000, 900_000, 100_000), 200_000);
+        assert_eq!(listened(900_000, 100_000, 0), 200_000);
+        assert_eq!(listened(i64::MAX, 0, 0), DAY_SECS * 1000);
+        assert_eq!(listened(-1, 0, 0), 0);
+    }
+
+    #[tokio::test]
+    async fn daily_buckets_follow_the_clients_time_zone() {
+        let f = Fixture::new().await;
+        // The last UTC midnight, plus and minus half an hour.
+        let midnight = now_unix() / DAY_SECS * DAY_SECS - DAY_SECS;
+        f.play(0, midnight - 1800, 1000, false).await;
+        f.play(0, midnight + 1800, 1000, false).await;
+        let days = |stats: Value| -> Vec<i64> {
+            stats["daily"].as_array().unwrap().iter().map(|d| d["plays"].as_i64().unwrap()).collect()
+        };
+        assert_eq!(days(f.stats("range=week").await), [1, 1]);
+        assert_eq!(days(f.stats("range=week&tz_offset_minutes=60").await), [2]);
+        assert_eq!(days(f.stats("range=week&tz_offset_minutes=-60").await), [2]);
+        assert_eq!(days(f.stats("range=week&tz_offset_minutes=-9223372036854775808").await), [2]);
+    }
+
+    #[test]
+    fn now_playing_ends_with_the_track() {
+        // 100 s into a 200 s track.
+        assert_eq!(carry_now_playing(50_000, 100_000, 200_000, 1.0), (150_000, true));
+        assert_eq!(carry_now_playing(130_000, 100_000, 200_000, 1.0), (200_000, true));
+        assert_eq!(carry_now_playing(131_000, 100_000, 200_000, 1.0), (200_000, false));
+        assert_eq!(carry_now_playing(80_000, 100_000, 200_000, 2.0), (200_000, true));
+        assert_eq!(carry_now_playing(81_000, 100_000, 200_000, 2.0), (200_000, false));
+        assert_eq!(carry_now_playing(229_000, 100_000, 200_000, 0.5), (200_000, true));
+    }
+
+    #[tokio::test]
+    async fn now_playing_expires_and_hides_missing_tracks() {
+        let f = Fixture::new().await;
+        let report = json!({ "track_id": f.tracks[0], "position_ms": 0, "playing": true });
+        assert_eq!(f.call("POST", "/now-playing", report.clone()).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(f.call("GET", "/now-playing", Value::Null).await.1["playing"], true);
+
+        f.sql("UPDATE now_playing SET updated_at = updated_at - 231", []);
+        let (_, body) = f.call("GET", "/now-playing", Value::Null).await;
+        assert_eq!(body["playing"], false);
+        assert_eq!(body["track_id"], f.tracks[0]);
+
+        f.call("POST", "/now-playing", report.clone()).await;
+        f.sql("UPDATE tracks SET missing_since = 1", []);
+        let (_, body) = f.call("GET", "/now-playing", Value::Null).await;
+        assert_eq!(body, json!({ "playing": false, "track_id": null }));
+        assert_eq!(f.call("POST", "/now-playing", report).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn database_errors_stay_on_the_server() {
+        let f = Fixture::new().await;
+        f.sql("DROP TABLE play_events", []);
+        let (status, body) = f.call("GET", "/stats", Value::Null).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, json!({ "error": "internal_error" }));
     }
 }
