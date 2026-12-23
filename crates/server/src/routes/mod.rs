@@ -9,9 +9,9 @@ pub mod tracks;
 
 use crate::AppState;
 use crate::auth::{AuthUser, sliding_cookie_middleware};
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{StatusCode, Uri, header};
-use axum::middleware;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
@@ -28,25 +28,72 @@ struct HealthResponse {
     name: &'static str,
     version: &'static str,
     setup_required: bool,
-    track_count: i64,
 }
 
-async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {
-    let users = state
-        .db
-        .user_count()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let tracks = state
-        .db
-        .track_count()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+const UPLOAD_BODY_LIMIT: usize = 256 * 1024 * 1024;
+/// Tag edits carry the cover as base64.
+const TRACK_PATCH_BODY_LIMIT: usize = 12 * 1024 * 1024;
+
+const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
+    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    (header::X_FRAME_OPTIONS, "DENY"),
+    (header::REFERRER_POLICY, "same-origin"),
+    // Inline styles: Svelte writes style attributes. data and blob images: extracted artwork and
+    // cover previews.
+    (
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; \
+         worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; \
+         form-action 'self'; frame-ancestors 'none'",
+    ),
+];
+
+/// Logs the real error and answers `500 {"error":"internal_error"}`, so no SQLite or path text
+/// reaches clients.
+pub fn internal_error(context: &str, err: impl std::fmt::Display) -> Response {
+    tracing::error!("{context}: {err:#}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": "internal_error" })),
+    )
+        .into_response()
+}
+
+async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    for (name, value) in SECURITY_HEADERS {
+        res.headers_mut().insert(name, HeaderValue::from_static(value));
+    }
+    res
+}
+
+/// Gives bodies to the errors axum and bare status codes answer without JSON.
+async fn json_error_middleware(req: Request, next: Next) -> Response {
+    let res = next.run(req).await;
+    let error = match res.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        StatusCode::INTERNAL_SERVER_ERROR => "internal_error",
+        _ => return res,
+    };
+    let is_json = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+    if is_json {
+        return res;
+    }
+    (res.status(), Json(serde_json::json!({ "error": error }))).into_response()
+}
+
+async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, Response> {
+    let users = state.db.user_count().map_err(|err| internal_error("health", err))?;
 
     Ok(Json(HealthResponse {
         status: "ok",
         name: "onritsu",
         version: env!("CARGO_PKG_VERSION"),
         setup_required: users == 0,
-        track_count: tracks,
     }))
 }
 
@@ -66,19 +113,23 @@ struct ServerStatusResponse {
 async fn server_status(
     State(state): State<AppState>,
     _user: AuthUser,
-) -> Result<Json<ServerStatusResponse>, StatusCode> {
+) -> Result<Json<ServerStatusResponse>, Response> {
     let schema_version = state.db.schema_version().unwrap_or(1);
     let (total_tracks, analyzed_loudness, analyzed_waveform, library_count, user_count) = state
         .db
         .with_conn(|c| {
-            let total: i64 = c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?;
+            let total: i64 = c.query_row(
+                "SELECT COUNT(*) FROM tracks WHERE missing_since IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
             let loudness: i64 = c.query_row(
-                "SELECT COUNT(*) FROM tracks WHERE replay_gain_db IS NOT NULL",
+                "SELECT COUNT(*) FROM tracks WHERE replay_gain_db IS NOT NULL AND missing_since IS NULL",
                 [],
                 |r| r.get(0),
             )?;
             let wave: i64 = c.query_row(
-                "SELECT COUNT(*) FROM tracks WHERE waveform_blob IS NOT NULL",
+                "SELECT COUNT(*) FROM tracks WHERE waveform_blob IS NOT NULL AND missing_since IS NULL",
                 [],
                 |r| r.get(0),
             )?;
@@ -86,7 +137,7 @@ async fn server_status(
             let users: i64 = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
             Ok((total, loudness, wave, libs, users))
         })
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|err| internal_error("server_status", err))?;
 
     let cache_dir = state.config.cache_dir();
     let transcode_cache_bytes =
@@ -197,14 +248,15 @@ pub fn api_router() -> Router<AppState> {
         )
         .route(
             "/libraries/{id}/upload",
-            post(library::upload_to_library).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+            post(library::upload_to_library).layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
         )
         .route("/tracks", get(tracks::list_tracks))
         .route(
             "/tracks/{id}",
             get(tracks::get_track)
                 .patch(tracks::patch_track)
-                .delete(tracks::delete_track),
+                .delete(tracks::delete_track)
+                .layer(DefaultBodyLimit::max(TRACK_PATCH_BODY_LIMIT)),
         )
         .route("/tracks/{id}/stream", get(stream::stream_track))
         .route("/tracks/{id}/file", get(stream::download_track_file))
@@ -255,8 +307,98 @@ pub fn app_router(state: AppState) -> Router {
     Router::new()
         .nest(
             "/api/v1",
-            api_router().layer(middleware::from_fn(sliding_cookie_middleware)),
+            api_router()
+                .layer(middleware::from_fn(json_error_middleware))
+                .layer(middleware::from_fn(sliding_cookie_middleware)),
         )
         .fallback(serve_spa)
+        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::build_app;
+    use crate::tests::{json_body, minimal_wav_bytes, send, setup_owner_bearer, test_state};
+    use axum::http::{StatusCode, header};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn every_response_has_security_headers() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        for uri in ["/", "/assets/missing.js", "/api/v1/health", "/api/v1/tracks", "/api/v1/nope"] {
+            let res = send(&app, "GET", uri, None, None, None).await;
+            let headers = res.headers();
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
+            assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "{uri}");
+            assert_eq!(headers[header::REFERRER_POLICY], "same-origin", "{uri}");
+            let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+            assert!(csp.contains("script-src 'self';") && csp.contains("frame-ancestors 'none'"), "{csp}");
+            assert!(!csp.contains("  "), "{csp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_bodies_get_a_json_413_and_covers_fit() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let patch = async |mib: usize| {
+            let body = json!({ "cover_base64": "A".repeat(mib * 1024 * 1024) });
+            send(&app, "PATCH", "/api/v1/tracks/x", Some(&tok), None, Some(body)).await
+        };
+        assert_eq!(patch(6).await.status(), StatusCode::NOT_FOUND);
+
+        let playlist = json!({ "name": "A".repeat(3 * 1024 * 1024) });
+        for res in [
+            patch(13).await,
+            send(&app, "POST", "/api/v1/playlists", Some(&tok), None, Some(playlist)).await,
+        ] {
+            assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(json_body(res).await, json!({ "error": "payload_too_large" }));
+        }
+    }
+
+    #[tokio::test]
+    async fn internal_errors_do_not_leak_details() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        state
+            .db
+            .with_conn(|c| c.execute_batch("DROP TABLE importers; DROP TABLE invites; DROP TABLE play_events;"))
+            .unwrap();
+        for uri in ["/api/v1/importers", "/api/v1/importers/x/jobs", "/api/v1/admin/invites"] {
+            let res = send(&app, "GET", uri, Some(&tok), None, None).await;
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(json_body(res).await, json!({ "error": "internal_error" }), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn status_counts_skip_missing_tracks() {
+        let (_dir, state) = test_state();
+        let music = tempfile::tempdir().unwrap();
+        for name in ["a.wav", "b.wav"] {
+            std::fs::write(music.path().join(name), minimal_wav_bytes()).unwrap();
+        }
+        let lib = crate::library::create_library(&state.db, "Music", music.path(), None, true).unwrap();
+        crate::library::scan_library(&state.db, &state.config.cache_dir(), &lib.id).unwrap();
+        state
+            .db
+            .with_conn(|c| {
+                c.execute_batch(
+                    "UPDATE tracks SET replay_gain_db = 1.0, waveform_blob = x'00';
+                     UPDATE tracks SET missing_since = 1 WHERE rel_path = 'b.wav';",
+                )
+            })
+            .unwrap();
+        let app = build_app(state);
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let status = json_body(send(&app, "GET", "/api/v1/status", Some(&tok), None, None).await).await;
+        for field in ["total_tracks", "analyzed_loudness", "analyzed_waveform"] {
+            assert_eq!(status[field], 1, "{field}");
+        }
+    }
 }
