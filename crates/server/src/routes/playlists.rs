@@ -97,7 +97,7 @@ fn owns_playlist(c: &Connection, playlist_id: &str, user_id: &str) -> rusqlite::
     Ok(found.is_some())
 }
 
-fn insert_playlist(
+pub(crate) fn insert_playlist(
     c: &Connection,
     id: &str,
     user_id: &str,
