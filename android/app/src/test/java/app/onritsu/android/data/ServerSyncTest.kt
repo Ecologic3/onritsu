@@ -1,0 +1,328 @@
+package app.onritsu.android.data
+
+import app.onritsu.android.data.api.ApiHttpException
+import app.onritsu.android.data.db.PlayEventEntity
+import app.onritsu.android.data.db.PlaylistEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.io.IOException
+
+class ServerSyncTest : AndroidDataTest() {
+    private val db by lazy { inMemoryDatabase() }
+    private val dao by lazy { db.dao() }
+    private val server = FakeServer()
+    private val offline by lazy { OfflineStore(context, server.api, dao) }
+    private val edits by lazy { PlaylistEdits(db) { server.api.isConfigured() } }
+    private val messages = mutableListOf<String>()
+    private val sync by lazy { ServerSync(db, server.api, offline, edits) { messages += it } }
+
+    @Before
+    fun addTracks() {
+        for (id in listOf("a", "b", "c")) server.tracks[id] = FakeServer.Track(id)
+    }
+
+    @After
+    fun closeDatabase() = db.close()
+
+    /** Runs [action] once, right before the server answers [request]. */
+    private fun duringRequest(request: String, action: suspend () -> Unit) {
+        server.onRequest = { path ->
+            if (path == request) {
+                server.onRequest = {}
+                runBlocking { action() }
+            }
+        }
+    }
+
+    private suspend fun entries(playlistId: String) = dao.getPlaylistEntries(playlistId).map { it.trackId }
+
+    private suspend fun serverPlaylist(vararg tracks: String): PlaylistEntity {
+        server.playlists["p0"] = FakeServer.Playlist("Mix", tracks.toMutableList())
+        sync.sync()
+        return dao.getPlaylists().single { it.remoteId == "p0" }
+    }
+
+    private suspend fun offlineSync() {
+        server.reachable = false
+        val result = resultOf { sync.pushPlaylistEdits() }
+        assertTrue(result.exceptionOrNull() is IOException)
+        server.reachable = true
+    }
+
+    // Tracks, favorites and plays
+
+    @Test
+    fun aFavoriteToggledDuringASyncSurvivesAndReachesTheServer() = runBlocking {
+        sync.sync()
+        // The track list was already answered without the favorite when the user taps the heart.
+        duringRequest("GET /smart-playlists/favorites") { dao.setFavorite("remote_a", true, 5L, true) }
+        sync.sync()
+        assertTrue(dao.getTrackById("remote_a")!!.isFavorite)
+        assertTrue(dao.getTrackById("remote_a")!!.pendingFavoriteSync)
+
+        sync.pushFavorites()
+        assertEquals(listOf("a"), server.favorites)
+        assertFalse(dao.getTrackById("remote_a")!!.pendingFavoriteSync)
+    }
+
+    @Test
+    fun aFavoriteChangedWhileItIsBeingSentStaysPending() = runBlocking {
+        sync.sync()
+        dao.setFavorite("remote_a", true, 5L, true)
+        duringRequest("POST /favorites/a") { dao.setFavorite("remote_a", false, 0L, true) }
+        sync.pushFavorites()
+        assertTrue(dao.getTrackById("remote_a")!!.pendingFavoriteSync)
+        sync.pushFavorites()
+        assertEquals(emptyList<String>(), server.favorites)
+    }
+
+    @Test
+    fun aDownloadThatFinishesDuringASyncIsKept() = runBlocking {
+        sync.sync()
+        duringRequest("GET /smart-playlists/favorites") { offline.download(dao.getTrackById("remote_b")!!) }
+        sync.sync()
+        assertTrue(File(dao.getTrackById("remote_b")!!.offlinePath!!).isFile)
+    }
+
+    @Test
+    fun offlineFilesGoWithTheirServerTrack() = runBlocking {
+        server.tracks["b"] = FakeServer.Track("b", coverHash = "h1")
+        sync.sync()
+        offline.download(dao.getTrackById("remote_b")!!)
+        val row = dao.getTrackById("remote_b")!!
+        assertTrue(File(row.offlinePath!!).isFile && File(row.coverPath!!).isFile)
+
+        server.tracks.remove("b")
+        sync.sync()
+        assertNull(dao.getTrackById("remote_b"))
+        assertFalse(File(row.offlinePath!!).exists() || File(row.coverPath!!).exists())
+    }
+
+    @Test
+    fun aSavedTrackMissingFromTheListingIsOnlyDroppedWhenTheServerConfirmsIt() = runBlocking {
+        sync.sync()
+        offline.download(dao.getTrackById("remote_b")!!)
+        server.unlisted += "b"
+        sync.sync()
+        assertTrue(File(dao.getTrackById("remote_b")!!.offlinePath!!).isFile)
+    }
+
+    @Test
+    fun aChangedFileOrCoverIsReportedForRefreshAndReplaced() = runBlocking {
+        server.tracks["a"] = FakeServer.Track("a", size = 100L, coverHash = "old")
+        sync.sync()
+        offline.download(dao.getTrackById("remote_a")!!)
+        assertEquals(emptyList<Any>(), sync.sync().toRefresh)
+        val oldCover = File(dao.getTrackById("remote_a")!!.coverPath!!)
+
+        server.tracks["a"] = FakeServer.Track("a", size = 150L, coverHash = "new")
+        val outdated = sync.sync().toRefresh
+        assertEquals(listOf("remote_a"), outdated.map { it.id })
+        offline.download(outdated.single())
+
+        val row = dao.getTrackById("remote_a")!!
+        assertEquals(150L, File(row.offlinePath!!).length())
+        assertEquals("cover-new", File(row.coverPath!!).readText())
+        assertFalse(oldCover.exists())
+        assertEquals(emptyList<Any>(), sync.sync().toRefresh)
+    }
+
+    @Test
+    fun removesMoreTracksThanSqliteAcceptsInOneList() = runBlocking {
+        repeat(2_500) { server.tracks["t$it"] = FakeServer.Track("t$it") }
+        assertEquals(2_503, sync.sync().trackCount)
+        server.tracks.keys.removeAll { it.startsWith("t") }
+        sync.sync()
+        assertEquals(3, dao.getTracksBySource("remote").size)
+    }
+
+    @Test
+    fun favoritesKeepTheirOrderAcrossSyncs() = runBlocking {
+        server.favorites += listOf("c", "a", "b")
+        sync.sync()
+        val first = dao.observeFavoriteTracks().first()
+        assertEquals(listOf("remote_c", "remote_a", "remote_b"), first.map { it.id })
+        sync.sync()
+        assertEquals(first.map { it.favoritedAt }, dao.observeFavoriteTracks().first().map { it.favoritedAt })
+    }
+
+    @Test
+    fun playsMadeOfflineCountUntilTheServerHasThem() = runBlocking {
+        server.tracks["a"] = FakeServer.Track("a", playCount = 4)
+        sync.sync()
+        dao.insertPlayEvent(PlayEventEntity("e1", "remote_a", "a", 1L, 9_000L, 10_000L, completed = true, skipped = false))
+        dao.insertPlayEvent(PlayEventEntity("e2", "remote_a", "a", 2L, 9_000L, 10_000L, completed = false, skipped = true))
+        server.answer = { if (it == "POST /plays") 500 to """{"error":"internal_error"}""" else null }
+        sync.sync()
+        assertEquals(5, dao.getTrackById("remote_a")!!.playCount)
+        assertEquals(2, dao.getUnsyncedRemotePlays().size)
+
+        server.answer = { null }
+        sync.sync()
+        assertEquals(0, dao.getUnsyncedRemotePlays().size)
+        assertEquals(4, dao.getTrackById("remote_a")!!.playCount)
+    }
+
+    // Playlists
+
+    @Test
+    fun offlineEditsAreReplayedInOrder() = runBlocking {
+        val playlist = serverPlaylist("a", "b")
+        server.reachable = false
+        edits.add(playlist.id, listOf("remote_c"))
+        edits.remove(playlist.id, "remote_a")
+        edits.reorder(playlist.id, listOf("remote_c", "remote_b"))
+        edits.rename(playlist.id, "Renamed")
+        val made = edits.create("New")
+        edits.add(made.id, listOf("remote_a"))
+        assertTrue(resultOf { sync.sync() }.isFailure)
+        assertEquals(listOf("remote_c", "remote_b"), entries(playlist.id))
+
+        server.reachable = true
+        sync.sync()
+        assertEquals(listOf("c", "b"), server.playlists["p0"]!!.tracks)
+        assertEquals("Renamed", server.playlists["p0"]!!.name)
+        val created = dao.getPlaylistById(made.id)!!
+        assertEquals(listOf("a"), server.playlists[created.remoteId]!!.tracks)
+        assertEquals(listOf("remote_a"), entries(made.id))
+        assertEquals(0, dao.getPlaylistEdits().size)
+        assertEquals(2, dao.getPlaylists().size)
+    }
+
+    @Test
+    fun aSyncDoesNotOverwriteAnEditMadeWhileItRuns() = runBlocking {
+        val playlist = serverPlaylist("a", "b")
+        duringRequest("GET /playlists/p0") { edits.add(playlist.id, listOf("remote_c")) }
+        // The server answers with its own state, which does not have the new track.
+        sync.sync()
+        assertEquals(listOf("remote_a", "remote_b", "remote_c"), entries(playlist.id))
+        sync.sync()
+        assertEquals(listOf("a", "b", "c"), server.playlists["p0"]!!.tracks)
+        assertEquals(listOf("remote_a", "remote_b", "remote_c"), entries(playlist.id))
+    }
+
+    @Test
+    fun aDeletedPlaylistDoesNotComeBackBeforeTheServerKnows() = runBlocking {
+        val playlist = serverPlaylist("a")
+        duringRequest("GET /playlists/p0") { edits.delete(playlist.id) }
+        sync.sync()
+        assertEquals(0, dao.getPlaylists().size)
+        sync.sync()
+        assertEquals(0, server.playlists.size)
+        assertEquals(0, dao.getPlaylists().size)
+    }
+
+    @Test
+    fun onDeviceSongsStayInServerPlaylistsAtTheirPlace() = runBlocking {
+        dao.insertTracks(listOf(localTrack("local_1")))
+        val playlist = serverPlaylist("a", "b")
+        edits.add(playlist.id, listOf("local_1"))
+        assertEquals(0, dao.getPlaylistEdits().size)
+        edits.reorder(playlist.id, listOf("remote_a", "local_1", "remote_b"))
+        sync.sync()
+        assertEquals(listOf("a", "b"), server.playlists["p0"]!!.tracks)
+        assertEquals(listOf("remote_a", "local_1", "remote_b"), entries(playlist.id))
+
+        // Another client adds and removes tracks.
+        server.playlists["p0"]!!.tracks += "c"
+        server.playlists["p0"]!!.tracks -= "b"
+        sync.sync()
+        assertEquals(listOf("remote_a", "local_1", "remote_c"), entries(playlist.id))
+    }
+
+    @Test
+    fun aPlaylistWhoseCreationAnswerGotLostIsNotCreatedTwice() = runBlocking {
+        val made = edits.create("Lost")
+        server.answer = {
+            if (it == "POST /playlists") {
+                server.answer = { null }
+                server.playlists["px"] = FakeServer.Playlist("Lost")
+                throw IOException("connection reset")
+            } else {
+                null
+            }
+        }
+        assertTrue(resultOf { sync.pushPlaylistEdits() }.isFailure)
+        sync.pushPlaylistEdits()
+        assertEquals(setOf("px"), server.playlists.keys)
+        assertEquals("px", dao.getPlaylistById(made.id)!!.remoteId)
+    }
+
+    @Test
+    fun aPlaylistDeletedWhileItIsBeingCreatedGoesOnTheServerToo() = runBlocking {
+        val made = edits.create("Short")
+        duringRequest("POST /playlists") { edits.delete(made.id) }
+        sync.pushPlaylistEdits()
+        assertEquals(0, server.playlists.size)
+        assertEquals(0, dao.getPlaylistEdits().size)
+    }
+
+    @Test
+    fun aRefusedPlaylistStaysOnTheDeviceAndIsReported() = runBlocking {
+        val made = edits.create("Refused")
+        edits.add(made.id, listOf("remote_a"))
+        server.answer = { if (it == "POST /playlists") 400 to """{"error":"playlist name required"}""" else null }
+        sync.pushPlaylistEdits()
+        assertEquals("local", dao.getPlaylistById(made.id)!!.source)
+        assertEquals(0, dao.getPlaylistEdits().size)
+        assertEquals(listOf("Refused: playlist name required"), messages)
+        sync.sync()
+        assertEquals(listOf("remote_a"), entries(made.id))
+    }
+
+    @Test
+    fun repeatedReorderingSendsOnlyTheLastOrder() = runBlocking {
+        val playlist = serverPlaylist("a", "b", "c")
+        edits.reorder(playlist.id, listOf("remote_b", "remote_a", "remote_c"))
+        edits.reorder(playlist.id, listOf("remote_b", "remote_c", "remote_a"))
+        offlineSync()
+        edits.reorder(playlist.id, listOf("remote_c", "remote_b", "remote_a"))
+        server.requests.clear()
+        sync.pushPlaylistEdits()
+        assertEquals(1, server.requests.count { it == "PUT /playlists/p0/tracks" })
+        assertEquals(listOf("c", "b", "a"), server.playlists["p0"]!!.tracks)
+    }
+
+    @Test
+    fun anOldOrderDoesNotUndoChangesOfAnotherDevice() = runBlocking {
+        val playlist = serverPlaylist("a", "b")
+        edits.reorder(playlist.id, listOf("remote_b", "remote_a"))
+        offlineSync()
+        server.tracks["d"] = FakeServer.Track("d")
+        server.playlists["p0"]!!.tracks += listOf("c", "d")
+        server.playlists["p0"]!!.tracks -= "a"
+        sync.sync()
+        assertEquals(listOf("b", "c", "d"), server.playlists["p0"]!!.tracks)
+        assertEquals(listOf("remote_b", "remote_c", "remote_d"), entries(playlist.id))
+    }
+
+    // Session
+
+    @Test
+    fun only401OfTheCurrentTokenEndsTheSession() = runBlocking {
+        server.answer = { 403 to """{"error":"invalid_current_password"}""" }
+        val wrong = resultOf { server.api.changePassword("x", "y") }.exceptionOrNull() as ApiHttpException
+        assertEquals("invalid_current_password", wrong.message)
+        assertEquals(0, server.unauthorized)
+
+        // The answer to a request with the old token arrives after signing in again.
+        server.answer = {
+            server.token = "new"
+            401 to """{"error":"unauthorized"}"""
+        }
+        assertTrue(resultOf { server.api.me() }.isFailure)
+        assertEquals(0, server.unauthorized)
+
+        server.answer = { 401 to """{"error":"unauthorized"}""" }
+        assertTrue(resultOf { server.api.me() }.isFailure)
+        assertEquals(1, server.unauthorized)
+    }
+}

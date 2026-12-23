@@ -1,0 +1,180 @@
+package app.onritsu.android.data
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import app.onritsu.android.data.api.OnritsuApiClient
+import app.onritsu.android.data.db.OnritsuDatabase
+import app.onritsu.android.data.db.TrackEntity
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.util.Collections
+
+/** Base of tests that need Android's own SQLite, files or content resolver. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, manifest = Config.NONE)
+abstract class AndroidDataTest {
+    val context: Context get() = RuntimeEnvironment.getApplication()
+
+    fun inMemoryDatabase(): OnritsuDatabase =
+        Room.inMemoryDatabaseBuilder(context, OnritsuDatabase::class.java).allowMainThreadQueries().build()
+}
+
+fun localTrack(
+    id: String,
+    title: String = id,
+    artist: String = "Artist",
+    album: String? = null,
+    relPath: String = "$id.mp3",
+    durationMs: Long = 180_000L,
+    size: Long = 1_000L,
+) = TrackEntity(
+    id = id,
+    source = "local",
+    localUri = "content://media/external/audio/media/$id",
+    relPath = relPath,
+    format = relPath.substringAfterLast('.'),
+    durationMs = durationMs,
+    title = title,
+    artist = artist,
+    album = album,
+    fileSize = size,
+    fileModifiedAt = 1_000L,
+)
+
+/** A small in-memory server behind the real [OnritsuApiClient]. */
+class FakeServer : Interceptor {
+    data class Track(
+        val id: String,
+        val title: String = id,
+        val size: Long = 100L,
+        val coverHash: String? = null,
+        val playCount: Int = 0,
+    )
+
+    class Playlist(var name: String, val tracks: MutableList<String> = mutableListOf())
+
+    val tracks = LinkedHashMap<String, Track>()
+
+    /** Newest first. */
+    val favorites = mutableListOf<String>()
+    val playlists = LinkedHashMap<String, Playlist>()
+    val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    var token: String? = "token"
+    var reachable = true
+
+    /** Ids that exist but are left out of the listing. */
+    val unlisted = HashSet<String>()
+
+    /** Runs before a request is answered; the path includes the method, as in "GET /tracks". */
+    var onRequest: (String) -> Unit = {}
+
+    /** Overrides the answer when it returns a status and body. */
+    var answer: (String) -> Pair<Int, String>? = { null }
+    private var nextPlaylist = 1
+
+    var unauthorized = 0
+    val api = OnritsuApiClient(
+        serverUrlProvider = { "http://server" },
+        tokenProvider = { token },
+        onUnauthorized = { unauthorized++ },
+        clientBuilder = OkHttpClient.Builder().addInterceptor(this),
+    )
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val path = request.url.encodedPath.removePrefix("/api/v1")
+        val key = "${request.method} $path"
+        requests += key
+        onRequest(key)
+        if (!reachable) throw IOException("unreachable")
+        val (code, body) = answer(key) ?: respond(request, path)
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("")
+            .body(body.toResponseBody("application/json".toMediaType()))
+            .build()
+    }
+
+    private fun respond(request: Request, path: String): Pair<Int, String> {
+        val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
+        val parts = path.trim('/').split('/')
+        val ids = Regex(""""track_ids":\[(.*?)]""").find(body)?.groupValues?.get(1)
+            ?.split(',')?.map { it.trim('"') }?.filter { it.isNotEmpty() }.orEmpty()
+        val name = Regex(""""name":"(.*?)"""").find(body)?.groupValues?.get(1).orEmpty()
+        return when {
+            path == "/libraries" -> 200 to """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true}]}"""
+            path == "/tracks" -> {
+                val offset = request.url.queryParameter("offset")!!.toInt()
+                val limit = request.url.queryParameter("limit")!!.toInt()
+                val page = tracks.values.filter { it.id !in unlisted }.drop(offset).take(limit)
+                200 to """{"tracks":[${page.joinToString(",") { json(it) }}],"count":${page.size}}"""
+            }
+            path == "/smart-playlists/favorites" ->
+                200 to """{"tracks":[${favorites.mapNotNull { tracks[it] }.joinToString(",") { json(it) }}]}"""
+            parts[0] == "favorites" -> {
+                favorites.remove(parts[1])
+                if (request.method == "POST") favorites.add(0, parts[1])
+                200 to "{}"
+            }
+            parts[0] == "tracks" && parts.size == 2 -> tracks[parts[1]]?.let { 200 to json(it) } ?: NOT_FOUND
+            parts[0] == "tracks" && parts[2] == "file" ->
+                tracks[parts[1]]?.let { 200 to "x".repeat(it.size.toInt()) } ?: NOT_FOUND
+            parts[0] == "tracks" && parts[2] == "cover" -> 200 to "cover-${tracks[parts[1]]?.coverHash}"
+            path == "/plays" -> 200 to "{}"
+            path == "/playlists" && request.method == "GET" ->
+                200 to """{"playlists":[${playlists.keys.joinToString(",") { playlistJson(it) }}]}"""
+            path == "/playlists" -> {
+                val id = "p${nextPlaylist++}"
+                playlists[id] = Playlist(name)
+                201 to """{"playlist":${playlistJson(id)}}"""
+            }
+            parts[0] == "playlists" -> playlistRequest(request.method, parts, ids, name)
+            else -> 404 to """{"error":"no fake for $path"}"""
+        }
+    }
+
+    private fun playlistRequest(method: String, parts: List<String>, ids: List<String>, name: String): Pair<Int, String> {
+        val id = parts[1]
+        val playlist = playlists[id] ?: return NOT_FOUND
+        when {
+            parts.size == 2 && method == "GET" -> return 200 to """{"playlist":${playlistJson(id)},"tracks":[${
+                playlist.tracks.mapNotNull { tracks[it] }.joinToString(",") { json(it) }
+            }]}"""
+            parts.size == 2 && method == "PATCH" -> playlist.name = name
+            parts.size == 2 && method == "DELETE" -> playlists.remove(id)
+            method == "POST" -> playlist.tracks += ids.filter { it !in playlist.tracks }
+            method == "DELETE" -> playlist.tracks -= ids.toSet()
+            method == "PUT" -> {
+                playlist.tracks.clear()
+                playlist.tracks += ids
+            }
+        }
+        return 200 to "{}"
+    }
+
+    private fun playlistJson(id: String) =
+        """{"id":"$id","name":"${playlists[id]!!.name}","track_count":${playlists[id]!!.tracks.size}}"""
+
+    private fun json(t: Track) =
+        """{"id":"${t.id}","library_id":"lib","rel_path":"${t.id}.opus","file_size":${t.size},"format":"opus",
+        "duration_ms":1000,"title":"${t.title}","artist":"Artist","has_cover":${t.coverHash != null},
+        "cover_hash":${t.coverHash?.let { "\"$it\"" }},"is_favorite":${t.id in favorites},"play_count":${t.playCount}}"""
+
+    private companion object {
+        val NOT_FOUND = 404 to """{"error":"not_found"}"""
+    }
+}
