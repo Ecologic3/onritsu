@@ -8,6 +8,7 @@
   } from '../lib/api';
   import { formatDurationMs } from '../lib/format';
   import { player } from '../lib/player.svelte';
+  import VirtualList from './VirtualList.svelte';
 
   interface Props {
     onToggleFavorite: (track: Track) => void;
@@ -320,8 +321,8 @@
     {:else if activeTracks.length === 0}
       <div class="empty">Empty playlist.</div>
     {:else}
-      <div class="track-list">
-        {#each activeTracks as track, i (track.id)}
+      <VirtualList items={activeTracks} key={(t) => t.id} rowHeight={50} gap={4}>
+        {#snippet children(track, i)}
           <div class={['track-row', { playing: player.currentTrack?.id === track.id }]}>
             <button class="track-main" onclick={() => player.playList(activeTracks, i)}>
               <div class="thumb">
@@ -368,8 +369,8 @@
               {/if}
             </div>
           </div>
-        {/each}
-      </div>
+        {/snippet}
+      </VirtualList>
     {/if}
   {:else}
     <div class="head">
@@ -568,11 +569,6 @@
     border-radius: 9px;
     font-family: inherit;
     font-size: 0.88rem;
-  }
-  .track-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
   }
   .track-row {
     display: flex;
