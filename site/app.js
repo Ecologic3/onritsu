@@ -749,20 +749,7 @@
     }
   });
 
-  const io = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((en) => {
-        if (en.isIntersecting) {
-          en.target.classList.add('in');
-          io.unobserve(en.target);
-        }
-      });
-    },
-    { threshold: 0.02, rootMargin: '0px 0px 80px 0px' },
-  );
-  document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
-
-  // --- Living acoustic ribbon + edge-mote animation inside .btn-astra CTAs ---
+  // --- Animated .btn-astra buttons ---
   const astraFields = Array.from(document.querySelectorAll('.btn-astra')).map((btn) => {
     const canvas = btn.querySelector('.astra-canvas');
     const motes = Array.from({ length: 12 }, (_, idx) => ({
@@ -804,7 +791,7 @@
 
       f.hoverMix += ((f.hovered ? 1 : 0) - f.hoverMix) * Math.min(1, dt * 8);
 
-      // Interactive soft spotlight following cursor on hover
+      // Light spot under the pointer
       if (f.hoverMix > 0.02) {
         const gx = f.pointerX * w;
         const spot = ctx.createRadialGradient(gx, h * 0.5, 0, gx, h * 0.5, w * 0.55);
@@ -834,7 +821,7 @@
         ctx.stroke();
       }
 
-      // Subtle luminous motes drifting along the upper/lower glass edges
+      // Dots along the upper and lower edge
       const driftMult = 1 + f.hoverMix * 1.4;
       for (const m of f.motes) {
         m.x += m.vx * dt * driftMult;
