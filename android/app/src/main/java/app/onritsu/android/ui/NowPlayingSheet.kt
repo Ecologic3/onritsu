@@ -589,7 +589,8 @@ private fun AudioPage(model: MainViewModel, state: PlaybackUiState) {
         }
 
         // No bands means there is no equalizer to control: unsupported device, or nothing played yet.
-        val hasEqualizer = state.eqBands.isNotEmpty()
+        // Null until a player ran once, then the phone has told whether it has one.
+        val hasEqualizer = state.eqAvailable != false
         Column {
             SwitchRow(
                 label = "Equalizer",

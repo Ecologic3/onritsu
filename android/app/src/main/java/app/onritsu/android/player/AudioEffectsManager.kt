@@ -2,26 +2,26 @@ package app.onritsu.android.player
 
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
-import app.onritsu.android.data.AudioMath
 
-data class EqBandInfo(
-    val index: Int,
-    val centerFreqHz: Int,
-    val levelMb: Int,
-    val minMb: Int,
-    val maxMb: Int,
-)
-
-class AudioEffectsManager {
+/**
+ * Drives the platform equalizer and loudness enhancer. The band levels live here, not in the
+ * effect, so they survive a service restart and devices without an equalizer.
+ */
+class AudioEffectsManager(private var savedLevelsMb: List<Int>, private var eqEnabled: Boolean) {
     private var sessionId: Int = 0
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var equalizer: Equalizer? = null
 
-    fun attach(audioSessionId: Int, eqEnabled: Boolean, savedLevelsMb: List<Int>): List<EqBandInfo> {
-        if (audioSessionId == 0) return emptyList()
-        if (audioSessionId == sessionId && equalizer != null) {
-            return currentBands()
-        }
+    /** Whether this device has an equalizer, or null while no player was attached yet. */
+    var isAvailable: Boolean? = null
+        private set
+
+    /** Empty until the device's equalizer was seen once. */
+    var bands: List<EqBandInfo> = emptyList()
+        private set
+
+    fun attach(audioSessionId: Int) {
+        if (audioSessionId == 0 || audioSessionId == sessionId) return
         release()
         sessionId = audioSessionId
 
@@ -30,92 +30,58 @@ class AudioEffectsManager {
         }
         runCatching {
             val eq = Equalizer(0, audioSessionId)
-            val bands = eq.numberOfBands.toInt()
-            val range = eq.bandLevelRange
-            for (i in 0 until bands) {
-                val lvl = savedLevelsMb.getOrNull(i)
-                    ?.coerceIn(range[0].toInt(), range[1].toInt())
-                    ?: 0
-                eq.setBandLevel(i.toShort(), lvl.toShort())
-            }
-            eq.enabled = eqEnabled
             equalizer = eq
+            bands = EqModel.withLevels(readBands(eq), savedLevelsMb)
         }
-        return currentBands()
+        isAvailable = equalizer != null && bands.isNotEmpty()
+        pushBands()
+        setEqEnabled(eqEnabled)
     }
 
-    /**
-     * Applies EBU R128 loudness gain: returns volume multiplier in (0..1] for ExoPlayer,
-     * and drives [LoudnessEnhancer] for headroom-safe positive boosts.
-     */
-    fun applyEvenVolume(enabled: Boolean, gainDb: Double?): Float {
-        if (!enabled || gainDb == null) {
-            runCatching {
-                loudnessEnhancer?.setTargetGain(0)
-                loudnessEnhancer?.enabled = false
-            }
-            return 1.0f
-        }
-        val (scale, boostMb) = AudioMath.splitGainForAndroid(gainDb)
+    /** Applies the Even Volume gain in dB, or none for null, and returns the player volume. */
+    fun applyGain(gainDb: Double?): Float {
+        val gain = EqModel.outputGain(gainDb, eqEnabled && equalizer != null, bands)
         runCatching {
-            loudnessEnhancer?.setTargetGain(boostMb)
-            loudnessEnhancer?.enabled = boostMb > 0
+            loudnessEnhancer?.setTargetGain(gain.boostMb)
+            loudnessEnhancer?.enabled = gain.boostMb > 0
         }
-        return scale
+        return gain.volume
     }
 
     fun setEqEnabled(enabled: Boolean) {
+        eqEnabled = enabled
         runCatching { equalizer?.enabled = enabled }
     }
 
-    fun setBandLevel(bandIndex: Int, levelMb: Int): List<EqBandInfo> {
-        runCatching {
-            val eq = equalizer ?: return currentBands()
-            val range = eq.bandLevelRange
-            val clamped = levelMb.coerceIn(range[0].toInt(), range[1].toInt())
-            eq.setBandLevel(bandIndex.toShort(), clamped.toShort())
-        }
-        return currentBands()
+    fun setBandLevel(index: Int, levelMb: Int) = updateBands(EqModel.withLevel(bands, index, levelMb))
+
+    fun applyPreset(name: String) = updateBands(EqModel.preset(bands, name))
+
+    private fun updateBands(next: List<EqBandInfo>) {
+        if (next.isEmpty()) return
+        bands = next
+        savedLevelsMb = next.map { it.levelMb }
+        pushBands()
     }
 
-    fun applyPreset(name: String): List<EqBandInfo> {
-        val eq = equalizer ?: return emptyList()
-        val bands = eq.numberOfBands.toInt()
+    private fun pushBands() {
+        val eq = equalizer ?: return
+        bands.forEach { band ->
+            runCatching { eq.setBandLevel(band.index.toShort(), band.levelMb.toShort()) }
+        }
+    }
+
+    private fun readBands(eq: Equalizer): List<EqBandInfo> {
         val range = eq.bandLevelRange
-        val minMb = range[0].toInt()
-        val maxMb = range[1].toInt()
-
-        val curveDb = when (name) {
-            "Bass Boost" -> listOf(5.0, 3.0, 0.0, 0.5, 1.0)
-            "Vocal" -> listOf(-2.0, 1.0, 3.5, 2.0, -1.0)
-            "Treble" -> listOf(-1.0, 0.0, 1.0, 3.5, 4.5)
-            "Acoustic" -> listOf(2.0, 1.0, 1.5, 2.5, 1.5)
-            else -> List(bands) { 0.0 }
+        return (0 until eq.numberOfBands.toInt()).map { i ->
+            EqBandInfo(
+                index = i,
+                centerFreqHz = eq.getCenterFreq(i.toShort()) / 1000,
+                levelMb = 0,
+                minMb = range[0].toInt(),
+                maxMb = range[1].toInt(),
+            )
         }
-        for (i in 0 until bands) {
-            val mappedIdx = if (bands <= 1) 0 else (i * (curveDb.size - 1)) / (bands - 1)
-            val mb = (curveDb[mappedIdx] * 100.0).toInt().coerceIn(minMb, maxMb)
-            runCatching { eq.setBandLevel(i.toShort(), mb.toShort()) }
-        }
-        setEqEnabled(name != "Flat")
-        return currentBands()
-    }
-
-    fun currentBands(): List<EqBandInfo> {
-        val eq = equalizer ?: return emptyList()
-        return runCatching {
-            val range = eq.bandLevelRange
-            val count = eq.numberOfBands.toInt()
-            (0 until count).map { i ->
-                EqBandInfo(
-                    index = i,
-                    centerFreqHz = eq.getCenterFreq(i.toShort()) / 1000,
-                    levelMb = eq.getBandLevel(i.toShort()).toInt(),
-                    minMb = range[0].toInt(),
-                    maxMb = range[1].toInt(),
-                )
-            }
-        }.getOrDefault(emptyList())
     }
 
     fun release() {

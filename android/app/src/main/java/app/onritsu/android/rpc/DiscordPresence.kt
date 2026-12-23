@@ -1,5 +1,6 @@
 package app.onritsu.android.rpc
 
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,23 +9,27 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
+import app.onritsu.android.BuildConfig
 import app.onritsu.android.data.db.TrackEntity
 import org.json.JSONObject
 
 /**
- * Sends Discord "Listening to Music" Rich Presence directly through the Discord Android app's
+ * Sends Discord "Listening to Onritsu" Rich Presence directly through the Discord Android app's
  * local RPC binder service (`com.discord.socialsdk.rpc.IDiscordRpcService`), with zero
  * proprietary SDK dependency and zero third-party media URLs.
  *
  * Quiet no-op if Discord is not installed or RPC is disabled in Settings.
  */
+@SuppressLint("StaticFieldLeak") // boundContext is only ever the application context.
 object DiscordPresence {
     private const val DISCORD_PKG = "com.discord"
     private const val SVC = "com.discord.socialsdk.rpc.IDiscordRpcService"
     private const val CONN = "com.discord.socialsdk.rpc.IDiscordRpcConnection"
     private const val CB = "com.discord.socialsdk.rpc.IDiscordRpcCallback"
+    private const val APP_NAME = "Onritsu"
     private const val FALLBACK_ART = "music"
 
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
     private val clearSentinel = Any()
     private var pending: Any? = null
@@ -33,6 +38,7 @@ object DiscordPresence {
     private var boundContext: Context? = null
     private var service: IBinder? = null
     private var conn: IBinder? = null
+    private var connAppId = 0L
     private var nonce = 0
 
     private data class Wish(
@@ -92,7 +98,7 @@ object DiscordPresence {
         positionMs: Long,
         speed: Float,
     ) {
-        val appId = appIdRaw.trim().toLongOrNull() ?: return
+        val appId = resolveAppId(appIdRaw, BuildConfig.DISCORD_APP_ID) ?: return
         submit(
             context,
             Wish(
@@ -108,8 +114,14 @@ object DiscordPresence {
     }
 
     fun clear(context: Context) {
+        // Nothing to clear, so there is no need to start a thread on every pause.
+        if (synchronized(lock) { conn == null && !working }) return
         submit(context, clearSentinel)
     }
+
+    /** The ID from Settings wins over the one built into the app. Null turns presence off. */
+    internal fun resolveAppId(override: String, builtIn: String): Long? =
+        (override.trim().ifEmpty { builtIn.trim() }).toLongOrNull()
 
     private fun submit(context: Context, wish: Any) {
         val appCtx = context.applicationContext
@@ -158,7 +170,7 @@ object DiscordPresence {
     private fun ensureConnection(appCtx: Context, appId: Long): IBinder? {
         val svc: IBinder? = synchronized(lock) {
             val existing = conn
-            if (existing != null && existing.isBinderAlive) return existing
+            if (existing != null && existing.isBinderAlive && connAppId == appId) return existing
             conn = null
             if (!bound) {
                 val intent = Intent(SVC).setPackage(DISCORD_PKG)
@@ -185,7 +197,10 @@ object DiscordPresence {
             svc.transact(1, data, reply, 0)
             reply.readException()
             val c = reply.readStrongBinder()
-            synchronized(lock) { conn = c }
+            synchronized(lock) {
+                conn = c
+                connAppId = appId
+            }
             c
         } finally {
             data.recycle()
@@ -219,9 +234,9 @@ object DiscordPresence {
     private fun buildActivity(w: Wish): JSONObject {
         val start = w.atMs - (w.positionMs / w.speed).toLong()
         val activity = JSONObject()
-            .put("name", "Music")
+            .put("name", APP_NAME)
             .put("type", 2) // Listening
-            .put("status_display_type", 2)
+            .put("status_display_type", 2) // The song in the member list
             .put("details", clampDiscordText(w.title, "Unknown track"))
             .put("state", clampDiscordText(w.artist, "Unknown artist"))
 
@@ -232,7 +247,7 @@ object DiscordPresence {
 
         val assets = JSONObject()
             .put("large_image", FALLBACK_ART)
-            .put("large_text", clampDiscordText(w.album?.takeIf { it.isNotBlank() } ?: w.title, "Onritsu"))
+            .put("large_text", clampDiscordText(w.album?.takeIf { it.isNotBlank() } ?: w.title, APP_NAME))
         activity.put("assets", assets)
         return activity
     }
