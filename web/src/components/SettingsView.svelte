@@ -3,6 +3,7 @@
   import {
     api,
     type ApiKeyInfo,
+    type ApiKeyScope,
     type InviteInfo,
     type ServerStatus,
     type UserInfo,
@@ -22,8 +23,10 @@
   let invites = $state<InviteInfo[]>([]);
   let users = $state<UserSummary[]>([]);
   let serverStatus = $state<ServerStatus | null>(null);
+  let loadSeq = 0;
 
   let newKeyLabel = $state('');
+  let newKeyScope = $state<ApiKeyScope>('full');
   let createdKeyToken = $state<string | null>(null);
 
   let currentPassword = $state('');
@@ -35,8 +38,14 @@
   let inviteMaxUses = $state(1);
   let inviteHours = $state(72);
   let createdInviteUrl = $state<string | null>(null);
-  let copyNotice = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  let noticeTimer: number | null = null;
   let error = $state<string | null>(null);
+
+  const SCOPE_LABELS: Record<ApiKeyScope, string> = {
+    full: 'Full access',
+    now_playing: 'Now playing',
+  };
 
   const isAdmin = $derived(user.role === 'owner' || user.role === 'admin');
 
@@ -44,24 +53,39 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
   }
 
+  function showNotice(msg: string) {
+    notice = msg;
+    if (noticeTimer !== null) window.clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => {
+      notice = null;
+      noticeTimer = null;
+    }, 3000);
+  }
+
   async function loadAll() {
+    const seq = ++loadSeq;
     error = null;
     try {
-      const [k, st] = await Promise.all([api.listApiKeys(), api.status()]);
+      const [k, st, inv, u] = await Promise.all([
+        api.listApiKeys(),
+        api.status(),
+        isAdmin ? api.listInvites() : null,
+        isAdmin ? api.listUsers() : null,
+      ]);
+      if (seq !== loadSeq) return;
       apiKeys = k.api_keys;
       serverStatus = st;
-      if (isAdmin) {
-        const [inv, u] = await Promise.all([api.listInvites(), api.listUsers()]);
-        invites = inv.invites;
-        users = u.users;
-      }
+      invites = inv?.invites ?? [];
+      users = u?.users ?? [];
     } catch (err) {
+      if (seq !== loadSeq) return;
       error = err instanceof Error ? err.message : 'Failed loading account settings';
     }
   }
 
   async function handleChangePassword(e: Event) {
     e.preventDefault();
+    if (changingPw) return;
     if (newPassword.length < 8) {
       error = 'New password must be at least 8 characters.';
       return;
@@ -77,7 +101,7 @@
       currentPassword = '';
       newPassword = '';
       confirmPassword = '';
-      copyNotice = 'Password updated and other sessions signed out.';
+      showNotice('Password updated');
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed changing password';
     } finally {
@@ -124,7 +148,7 @@
     if (!newKeyLabel.trim()) return;
     error = null;
     try {
-      const res = await api.createApiKey(newKeyLabel.trim());
+      const res = await api.createApiKey(newKeyLabel.trim(), newKeyScope);
       createdKeyToken = res.token;
       newKeyLabel = '';
       await loadAll();
@@ -134,8 +158,13 @@
   }
 
   async function handleRevokeKey(id: string) {
-    await api.revokeApiKey(id);
-    await loadAll();
+    error = null;
+    try {
+      await api.revokeApiKey(id);
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed revoking API key';
+    }
   }
 
   async function handleCreateInvite(e: Event) {
@@ -151,25 +180,54 @@
   }
 
   async function handleDeleteInvite(id: string) {
-    await api.deleteInvite(id);
-    await loadAll();
+    error = null;
+    try {
+      await api.deleteInvite(id);
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed deleting invite';
+    }
+  }
+
+  /** navigator.clipboard only exists on https and localhost. */
+  function copyBySelection(val: string): boolean {
+    const area = document.createElement('textarea');
+    area.value = val;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+    }
   }
 
   async function copyText(val: string, label: string) {
+    let copied = false;
     try {
-      if (!navigator.clipboard) throw new Error('Clipboard API unavailable');
-      await navigator.clipboard.writeText(val);
-      copyNotice = `${label} copied to clipboard.`;
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(val);
+        copied = true;
+      }
     } catch {
-      copyNotice = `Could not auto-copy ${label} (HTTPS required) - select and copy manually.`;
+      // fall through to the selection copy
     }
-    window.setTimeout(() => {
-      copyNotice = null;
-    }, 3000);
+    if (copied || copyBySelection(val)) {
+      showNotice(`${label} copied`);
+    } else {
+      error = 'Copy failed';
+    }
   }
 
   onMount(() => {
     void loadAll();
+    return () => {
+      if (noticeTimer !== null) window.clearTimeout(noticeTimer);
+    };
   });
 </script>
 
@@ -183,10 +241,10 @@
   </div>
 
   {#if error}
-    <div class="banner err">{error}</div>
+    <div class="banner err" role="alert">{error}</div>
   {/if}
-  {#if copyNotice}
-    <div class="banner info">{copyNotice}</div>
+  {#if notice}
+    <div class="banner info" role="status">{notice}</div>
   {/if}
 
   <div class="card">
@@ -246,8 +304,12 @@
 
   <div class="card">
     <h2>API Keys</h2>
-    <form class="inline-form" onsubmit={handleCreateKey}>
+    <form class="key-form" onsubmit={handleCreateKey}>
       <input type="text" placeholder="Key label" bind:value={newKeyLabel} required />
+      <select bind:value={newKeyScope} aria-label="Access">
+        <option value="full">{SCOPE_LABELS.full}</option>
+        <option value="now_playing">{SCOPE_LABELS.now_playing}</option>
+      </select>
       <button type="submit" class="primary-btn">Create</button>
     </form>
 
@@ -266,6 +328,7 @@
         <div class="row">
           <div>
             <strong>{key.label}</strong>
+            <span class="pill">{SCOPE_LABELS[key.scope ?? 'full']}</span>
             <div class="muted mono">{key.id}</div>
           </div>
           <button class="ghost-btn danger" onclick={() => handleRevokeKey(key.id)}>Revoke</button>
@@ -284,8 +347,8 @@
           <option value="member">Member</option>
           <option value="admin">Admin</option>
         </select>
-        <input type="number" min="1" max="100" bind:value={inviteMaxUses} title="Max uses" />
-        <input type="number" min="1" max="8760" bind:value={inviteHours} title="Expires in hours" />
+        <input type="number" min="1" max="100" bind:value={inviteMaxUses} required title="Max uses" />
+        <input type="number" min="1" max="8760" bind:value={inviteHours} required title="Expires in hours" />
         <button type="submit" class="primary-btn">Generate</button>
       </form>
 
@@ -403,9 +466,9 @@
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     gap: 10px;
   }
-  .inline-form {
+  .key-form {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: 1fr auto auto;
     gap: 10px;
   }
   .invite-form {
@@ -521,6 +584,12 @@
   @media (max-width: 640px) {
     .invite-form {
       grid-template-columns: 1fr 1fr;
+    }
+    .key-form {
+      grid-template-columns: 1fr auto;
+    }
+    .key-form input {
+      grid-column: 1 / -1;
     }
   }
 </style>

@@ -3,78 +3,37 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+    />
     <title>Privacy Policy - Onritsu (音律)</title>
-    <meta name="description" content="Onritsu collects zero analytics, zero telemetry, zero ads, and zero third-party tracking." />
+    <meta name="description" content="What the Onritsu apps, a self-hosted Onritsu server and this website do with your data." />
     <meta property="og:site_name" content="Onritsu" />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://onritsu.app/privacy" />
     <meta property="og:title" content="Privacy Policy - Onritsu (音律)" />
-    <meta property="og:description" content="Zero analytics, zero telemetry, zero ads, and zero tracking." />
-    <meta property="og:image" content="https://ecologic3.github.io/onritsu/og.png" />
+    <meta property="og:description" content="No analytics, no telemetry, no ads, no tracking." />
+    <meta property="og:image" content="https://onritsu.app/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#4cc9f0" />
+    <meta name="theme-color" content="#0c0e13" />
+    <link rel="canonical" href="https://onritsu.app/privacy" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css" />
-    <style>
-      .doc {
-        max-width: 760px;
-        margin: 56px auto 96px;
-        padding: 36px;
-        border-radius: 16px;
-        background: var(--bg-elevated);
-        border: 1px solid var(--border);
-      }
-      .doc h1 {
-        margin: 0 0 8px;
-        font-size: 2rem;
-        letter-spacing: -0.03em;
-      }
-      .doc .meta {
-        font-family: var(--font-mono);
-        font-size: 0.78rem;
-        color: var(--accent);
-        margin-bottom: 28px;
-      }
-      .doc h2 {
-        margin: 26px 0 10px;
-        font-size: 1.12rem;
-        letter-spacing: -0.02em;
-      }
-      .doc p,
-      .doc li {
-        color: var(--text-muted);
-        font-size: 0.95rem;
-        line-height: 1.65;
-      }
-      .doc ul {
-        padding-left: 20px;
-      }
-      .doc code {
-        font-family: var(--font-mono);
-        font-size: 0.85em;
-        color: var(--text);
-        background: var(--bg-inset);
-        padding: 2px 6px;
-        border-radius: 5px;
-      }
-    </style>
+    <script src="theme.js"></script>
   </head>
   <body>
     <header class="nav">
       <div class="container nav-inner">
-        <a class="brand" href="index.html">
+        <a class="brand" href="/">
           <img src="icon.svg" alt="Onritsu" />
           <span>Onritsu</span>
           <span class="brand-jp">音律</span>
         </a>
         <div class="nav-actions">
-          <a class="btn" href="index.html">Back</a>
+          <a class="btn" href="/">Back</a>
         </div>
       </div>
     </header>
@@ -86,36 +45,48 @@
 
         <h2>Data We Collect</h2>
         <p>
-          <strong>None.</strong> Onritsu contains zero analytics, zero telemetry, zero crash-reporting SDKs, zero advertising SDKs, and zero third-party tracking. The Onritsu project does not operate a central server and never receives your personal data, listening history, or library metadata.
+          <strong>None.</strong> Onritsu has no analytics, no telemetry, no crash reporting, no ads and no third-party tracking. The project runs no central server and never receives your personal data, listening history or library.
         </p>
 
-        <h2>Local-Only (Standalone) Mode</h2>
+        <h2>Android Without a Server</h2>
         <ul>
-          <li>All audio files, metadata, playlists, favorites, and listening stats remain strictly on your device.</li>
-          <li>Onritsu makes zero network requests unless you explicitly enable optional online lyrics lookup.</li>
+          <li>Audio files, playlists, favorites and listening stats stay on your device. They are not part of Android's cloud backup.</li>
+          <li>The app makes no network requests unless you turn on online lyrics.</li>
         </ul>
 
-        <h2>Self-Hosted Server Mode (Optional)</h2>
+        <h2>With a Self-Hosted Server (Optional)</h2>
         <ul>
-          <li>If you connect Onritsu to a self-hosted server, credentials, session tokens (encrypted on Android with Android Keystore AES-GCM), playlists, favorites, and play history are transmitted exclusively to the server URL you enter.</li>
-          <li>That server is operated by you or your server administrator and is governed by their policies.</li>
+          <li>Your sign-in, playlists, favorites, play history, the track you are playing and files you upload go to the server address you enter, and nowhere else.</li>
+          <li>The sign-in is stored on Android encrypted with the Android Keystore, and in browsers as a cookie that scripts cannot read.</li>
+          <li>The server is run by you or by the person who invited you. Their rules apply, and an administrator of the server can access the data on it.</li>
+          <li>If an administrator adds an external importer, the searches and links you enter there are sent to that importer.</li>
         </ul>
 
-        <h2>Optional Online Lyrics (LRCLIB)</h2>
+        <h2>Online Lyrics (Optional)</h2>
         <p>
-          Online lyrics lookup via <a href="https://lrclib.net" target="_blank" rel="noreferrer" style="color:var(--accent)">LRCLIB</a> is <strong>off by default</strong>. When enabled, track metadata (title, artist, album, duration) is queried against <code>lrclib.net</code> only when no local <code>.lrc</code> or <code>.txt</code> file exists.
+          Lookup through <a href="https://lrclib.net" target="_blank" rel="noreferrer">LRCLIB</a> is <strong>off by default</strong>. When it is on and a track has no local <code>.lrc</code> or <code>.txt</code> file, the title, artist, album and duration are sent to <code>lrclib.net</code>. With a server, the request comes from the server. Without one, it comes from your phone.
+        </p>
+
+        <h2>Discord Status (Optional)</h2>
+        <p>
+          <strong>Off by default.</strong> When you turn it on, the title, artist, album and position of the current track are handed to the Discord app on the same device, and Discord shows them on your profile. Discord's own privacy policy applies to that.
         </p>
 
         <h2>Android Permissions</h2>
         <ul>
-          <li><code>READ_MEDIA_AUDIO</code> / <code>READ_EXTERNAL_STORAGE</code>: Scan and play local audio files on your device.</li>
-          <li><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code> &amp; <code>POST_NOTIFICATIONS</code>: Background playback and lock-screen media controls.</li>
-          <li><code>INTERNET</code>: Optional connection to your self-hosted Onritsu server or opt-in LRCLIB lyrics.</li>
+          <li><code>READ_MEDIA_AUDIO</code> / <code>READ_EXTERNAL_STORAGE</code>: find and play audio files on your device.</li>
+          <li><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code> &amp; <code>POST_NOTIFICATIONS</code>: background playback and lock-screen controls.</li>
+          <li><code>INTERNET</code>: your self-hosted server and online lyrics.</li>
         </ul>
+
+        <h2>This Website</h2>
+        <p>
+          The site sets no cookies and loads nothing from other domains. The demo player keeps its theme, track and position in your browser's local storage. The site is hosted on GitHub Pages, and <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection" target="_blank" rel="noreferrer">GitHub logs visitors' IP addresses</a> for security purposes.
+        </p>
 
         <h2>Contact</h2>
         <p>
-          Questions or privacy requests: <a href="https://github.com/Ecologic3/onritsu/issues" target="_blank" rel="noreferrer" style="color:var(--accent)">github.com/Ecologic3/onritsu/issues</a>.
+          Questions or privacy requests: <a href="mailto:privacy@onritsu.app">privacy@onritsu.app</a>.
         </p>
       </article>
     </main>

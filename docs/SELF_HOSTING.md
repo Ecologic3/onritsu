@@ -1,6 +1,6 @@
 # Self-Hosting Onritsu
 
-Onritsu ships as a single Rust binary with the Svelte 5 Web PWA embedded inside it, backed by SQLite in WAL mode (zero external database required).
+Onritsu is one Rust binary with the web app inside and an SQLite database. No other services are needed, only `ffmpeg`.
 
 ## Quickstart with Docker Compose
 
@@ -10,6 +10,7 @@ services:
     image: ghcr.io/ecologic3/onritsu:latest
     container_name: onritsu
     restart: unless-stopped
+    user: "1000:1000" # owner of the two folders below
     ports:
       - "8080:8080"
     environment:
@@ -19,22 +20,53 @@ services:
       RUST_LOG: "info"
     volumes:
       - ./data:/data
-      - /path/to/your/music:/music # mount :ro if you don't want in-app tag editing/uploads
+      - /path/to/your/music:/music # :ro turns off uploads, tag editing and deleting tracks
 ```
 
-Start the server:
-
 ```bash
+mkdir -p data
 docker compose up -d
 ```
 
-Open `http://<your-server>:8080` and finish the 1-click owner setup wizard.
+Open `http://<your-server>:8080` and create the owner account.
 
-## Reverse Proxy (TLS) Notes
+To build the image yourself, use `docker/docker-compose.yml`. It takes `MUSIC_DIR`, `DATA_DIR`, `PUID` and `PGID` from the environment:
 
-Always serve Onritsu over HTTPS when exposing it beyond `localhost` (required for PWA install, Clipboard API, and secure session cookies).
+```bash
+cd docker
+mkdir -p data
+MUSIC_DIR=/srv/media/music docker compose up -d
+```
 
-### Nginx snippet
+### File ownership
+
+The container runs as user and group 1000, not as root. Older images ran as root and left files that belong to root in the data folder. The container then stops and names the file it cannot write. Fix the owner once:
+
+```bash
+docker compose down
+sudo chown -R 1000:1000 ./data
+docker compose up -d
+```
+
+If your folders belong to another user, put that user into `user:` instead. The music folder only has to be readable. For uploads, tag edits and deleting tracks it must also be writable.
+
+### Health check
+
+The image checks `GET /api/v1/health` every 30 seconds. `docker ps` shows the result.
+
+## Without Docker
+
+The release archives contain one binary for Linux on x86_64 or arm64 (glibc 2.36 or newer). Install `ffmpeg` next to it: without it there is no loudness, no waveform and no transcoding.
+
+```bash
+ONRITSU_DATA_DIR=/var/lib/onritsu ONRITSU_MUSIC_DIR=/srv/music ./onritsu-server
+```
+
+## Reverse Proxy (TLS)
+
+Use HTTPS as soon as the server is reachable from outside the machine. Browsers need it to install the web app and to copy to the clipboard, and it protects the session cookie.
+
+### Nginx
 
 ```nginx
 location / {
@@ -43,11 +75,11 @@ location / {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     client_max_body_size 256M;
-    proxy_buffering off; # preserves instant HTTP Range audio seeking
+    proxy_buffering off;
 }
 ```
 
-### Caddy snippet
+### Caddy
 
 ```caddyfile
 music.example.com {
@@ -55,30 +87,66 @@ music.example.com {
 }
 ```
 
+### Trusted proxies
+
+Failed logins are counted per username and client address. Behind a proxy the server only sees the proxy, so it reads the client address from `X-Forwarded-For`, but only when the connection comes from an address in `ONRITSU_TRUSTED_PROXIES`. The default is loopback, which fits a proxy on the same machine talking to a server outside Docker.
+
+With Docker the proxy's connection arrives from the Docker network instead. Without this setting all clients share one address, and one person's failed logins lock that username for everybody:
+
+```yaml
+    ports:
+      - "127.0.0.1:8080:8080" # only the proxy on this machine can connect
+    environment:
+      ONRITSU_TRUSTED_PROXIES: "127.0.0.1,172.16.0.0/12"
+```
+
+List only addresses that belong to your proxy. Anyone who connects from a trusted address can choose the client address the server sees.
+
+### Private certificate authority
+
+Onritsu for Android accepts certificates from authorities you installed on the phone: Settings, search for "CA certificate", and install the root certificate of your authority. The certificate must name the host you enter in the app. Desktop browsers use the certificate store of the system or the browser. The Discord script takes the file in `ONRITSU_CA_FILE`.
+
 ## Environment Variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `ONRITSU_BIND` | `127.0.0.1:8080` | Bind address and port |
-| `ONRITSU_DATA_DIR` | `./data` | SQLite database (`onritsu.db`), cover cache, and Opus transcode cache |
-| `ONRITSU_MUSIC_DIR` | *(unset)* | Optional folder to auto-register as a shared library on startup |
-| `ONRITSU_PUBLIC_URL` | *(derived from bind addr)* | Canonical base URL passed to sidecar importers as the upload callback target |
-| `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | LRU disk cap (MiB, min `64`) for cached Opus transcodes |
-| `RUST_LOG` | `info` | Tracing log filter (`error`, `warn`, `info`, `debug`) |
+| `ONRITSU_BIND` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address and port |
+| `ONRITSU_DATA_DIR` | `./data` (`/data` in Docker) | Database (`onritsu.db`), cover cache and transcode cache |
+| `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup |
+| `ONRITSU_PUBLIC_URL` | *(from the listen address)* | Base URL that importers use to send files back |
+| `ONRITSU_TRUSTED_PROXIES` | loopback | Comma-separated IP addresses or CIDR ranges whose `X-Forwarded-For` is believed |
+| `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | Size limit of the transcode cache in MiB, at least `64` |
+| `RUST_LOG` | `info` | Log level (`error`, `warn`, `info`, `debug`) |
+
+## When the Music Folder Is Missing
+
+An unmounted disk or network share does not cost you anything. If the root folder of a library is gone, empty or unreadable, the scan stops, the database stays as it is, and the library is marked as unavailable. Mount the folder again and rescan.
+
+If single files disappear, their tracks are hidden everywhere, but playlist entries, favorites and plays are kept and come back with the file. Renaming or moving a file inside the library keeps all of that too.
+
+In Docker, start the container after the disk is mounted. Docker otherwise mounts the empty folder underneath and does not notice the disk later.
 
 ## Backups
 
-Your audio files remain untouched in your music directory. To back up playlists, users, favorites, and play history, snapshot `<ONRITSU_DATA_DIR>/onritsu.db` using SQLite's online backup command:
+The database holds accounts, playlists, favorites, plays and settings. It is open while the server runs, so use SQLite's backup command instead of copying the file:
 
 ```bash
-sqlite3 /data/onritsu.db ".backup '/backups/onritsu-$(date +%F).db'"
+sqlite3 ./data/onritsu.db ".backup './onritsu-$(date +%F).db'"
 ```
+
+`<data>/cache` can be rebuilt and needs no backup. Tags and covers are in your music files, so back up the music folder as well.
+
+To restore, stop the server, replace `onritsu.db`, delete `onritsu.db-wal` and `onritsu.db-shm`, and start it again. Make a backup before you update to a new version: the database is upgraded on the first start, and an older server refuses to open it afterwards.
+
+Android without a server keeps its data on the phone and is not part of Google's backup. Use the export in Settings.
 
 ## External HTTP Sidecar Importer Protocol
 
-Onritsu core never bundles media downloaders. Admins may optionally register external HTTP services in **Upload & Import** that implement these four endpoints (authenticated with `Authorization: Bearer <shared_secret>` when configured):
+Onritsu contains no media downloaders. Admins can register an external HTTP service in **Import** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
 
 - `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true}`
 - `GET /search?q=<query>` -> `{"items": [{"id": "...", "title": "...", "artist": "...", "duration_ms": 180000}]}`
-- `POST /import` -> receives `{"id": "...", "url": "...", "library_id": "...", "callback_upload_url": "...", "callback_token": "..."}` and uploads finished audio files via multipart `POST` to `callback_upload_url` using `Authorization: Bearer <callback_token>`
+- `POST /import` receives `{"id": "...", "url": "...", "library_id": "...", "callback_upload_url": "...", "callback_token": "..."}` and returns `{"job_id": "..."}`
 - `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "..."}]}`
+
+The importer sends finished files as multipart `POST` to `callback_upload_url` with `Authorization: Bearer <callback_token>`. The token can only upload, only to that library, and expires after 24 hours. The upload never overwrites: a file that already exists with the same content is listed in `duplicates`, one with other content is stored as `name (2).ext`. Treat both as success.

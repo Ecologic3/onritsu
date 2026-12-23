@@ -6,89 +6,138 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_NDK_VERSION: "4.1.2"
+  NDK_VERSION: "29.0.14206865"
+  BUILD_TOOLS_VERSION: "36.0.0"
 
 jobs:
-  firewall-gate:
-    runs-on: ubuntu-latest
+  preflight:
+    name: Version and signing secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      minor: ${{ steps.version.outputs.minor }}
+      stable: ${{ steps.version.outputs.stable }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Enforce clean-core firewall before release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: python3 scripts/release-version.py "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+      - name: Require the Android signing secrets
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if grep -rnE "yt-dlp|yt_dlp|ytmusicapi|i\.ytimg\.com" crates/ web/src/ android/app/src/ docker/; then
-            echo "ERROR: Prohibited downloader/platform scraper reference detected!"
+          missing=()
+          for name in ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Release stopped, nothing was published. Missing repository secrets: ${missing[*]}. See docs/PLAY_STORE_CHECKLIST.md, section 4."
             exit 1
           fi
 
-  docker:
-    needs: firewall-gate
-    runs-on: ubuntu-latest
+  checks:
+    name: Checks
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  server:
+    name: Server (${{ matrix.arch }})
+    needs: [preflight, checks]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            binary: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            binary: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      BINARY: ${{ matrix.binary }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      - name: Build and push multi-arch Docker image
-        uses: docker/build-push-action@v6
+          persist-credentials: false
+      - run: python3 scripts/release-version.py "$GITHUB_REF_NAME" --apply
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  server-binary:
-    needs: firewall-gate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci && npm --prefix web run build
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p onritsu-server
-      - name: Package Linux x86_64 server tarball
+          load: true
+          tags: onritsu:${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.preflight.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - run: ./docker/smoke-test.sh "onritsu:$ARCH" "$VERSION"
+      - name: Package the image and the binary inside it
         run: |
-          mkdir -p dist
-          cp target/release/onritsu-server dist/
-          cp LICENSE README.md dist/
-          tar -czf onritsu-server-linux-x86_64.tar.gz -C dist .
-      - uses: actions/upload-artifact@v4
+          mkdir -p image assets "onritsu-server-$VERSION"
+          docker save "onritsu:$ARCH" | gzip > "image/onritsu-$ARCH.tar.gz"
+          container="$(docker create "onritsu:$ARCH")"
+          docker cp "$container:/usr/local/bin/onritsu-server" "onritsu-server-$VERSION/"
+          docker rm "$container"
+          cp LICENSE README.md docs/SELF_HOSTING.md "onritsu-server-$VERSION/"
+          tar -czf "assets/onritsu-server-$VERSION-linux-$BINARY.tar.gz" "onritsu-server-$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-linux-x86_64
-          path: onritsu-server-linux-x86_64.tar.gz
+          name: image-${{ matrix.arch }}
+          path: image
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-server-${{ matrix.arch }}
+          path: assets
+          if-no-files-found: error
+          retention-days: 7
 
-  android-apk:
-    needs: firewall-gate
-    runs-on: ubuntu-latest
+  android:
+    name: Android
+    needs: [preflight, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ONRITSU_VERSION_NAME: ${{ needs.preflight.outputs.version }}
+      ONRITSU_VERSION_CODE: ${{ needs.preflight.outputs.version_code }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Build Android release APK & Play Store AAB
+      - name: Install NDK, build tools and Rust targets
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal \
+            --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+      - name: Build the JNI library
+        run: ./scripts/build-android-ffi.sh
+      - name: Build signed APK and Play Store bundle
         working-directory: android
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -96,28 +145,80 @@ jobs:
           ONRITSU_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ONRITSU_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/onritsu-release.jks"
-            export ONRITSU_KEYSTORE_PATH="$RUNNER_TEMP/onritsu-release.jks"
-          fi
-          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
-      - uses: actions/upload-artifact@v4
+          export ONRITSU_KEYSTORE_PATH="$RUNNER_TEMP/onritsu-release.jks"
+          trap 'rm -f "$ONRITSU_KEYSTORE_PATH"' EXIT
+          (umask 077 && base64 -d <<<"$ANDROID_KEYSTORE_B64" > "$ONRITSU_KEYSTORE_PATH")
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon \
+            "-PONRITSU_VERSION_NAME=$ONRITSU_VERSION_NAME" "-PONRITSU_VERSION_CODE=$ONRITSU_VERSION_CODE"
+      - name: Check signature, version and JNI library
+        run: |
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt2" dump badging "$apk" > badging.txt
+          grep -qF "versionCode='$ONRITSU_VERSION_CODE' versionName='$ONRITSU_VERSION_NAME'" badging.txt \
+            || { echo "::error::APK does not carry version $ONRITSU_VERSION_NAME ($ONRITSU_VERSION_CODE)"; head -1 badging.txt; exit 1; }
+          unzip -l "$apk" > apk.txt
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -q "lib/$abi/libonritsu_core_ffi.so" apk.txt || { echo "::error::no JNI library for $abi"; exit 1; }
+          done
+          mkdir assets
+          cp "$apk" "assets/onritsu-$ONRITSU_VERSION_NAME.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "assets/onritsu-$ONRITSU_VERSION_NAME.aab"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-apk
-          path: |
-            android/app/build/outputs/apk/release/*.apk
-            android/app/build/outputs/bundle/release/*.aab
+          name: assets-android
+          path: assets
+          if-no-files-found: error
+          retention-days: 7
 
-  publish-release:
-    needs: [docker, server-binary, android-apk]
-    runs-on: ubuntu-latest
+  publish:
+    name: Publish
+    needs: [preflight, server, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      MINOR: ${{ needs.preflight.outputs.minor }}
+      STABLE: ${{ needs.preflight.outputs.stable }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: release-assets
+          pattern: assets-*
+          path: assets
           merge-multiple: true
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          generate_release_notes: true
-          files: release-assets/*
+          pattern: image-*
+          path: image
+          merge-multiple: true
+      - name: Push the Docker image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          parts=()
+          for arch in amd64 arm64; do
+            docker load -i "image/onritsu-$arch.tar.gz"
+            docker tag "onritsu:$arch" "$image:$VERSION-$arch"
+            docker push "$image:$VERSION-$arch"
+            parts+=("$image:$VERSION-$arch")
+          done
+          tags=(-t "$image:$VERSION")
+          if [ "$STABLE" = true ]; then
+            tags+=(-t "$image:$MINOR" -t "$image:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${parts[@]}"
+          docker logout ghcr.io
+      - name: Create the GitHub release
+        run: |
+          (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          kind=(--prerelease --latest=false)
+          if [ "$STABLE" = true ]; then
+            kind=(--latest)
+          fi
+          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "Onritsu $VERSION" "${kind[@]}"

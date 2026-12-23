@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { api, type Track } from '../lib/api';
+  import { onMount } from 'svelte';
+  import { api, errorLabel, type ClearableTrackField, type Track } from '../lib/api';
+
+  // The server takes 12 MiB per request. Base64 adds a third, the tags need a little too.
+  const MAX_COVER_BYTES = ((12 * 1024 - 64) * 1024 * 3) / 4;
+  const SHRUNK_COVER_PX = 2048;
 
   interface Props {
     track: Track;
@@ -14,13 +19,17 @@
   let artist = $state('');
   let albumArtist = $state('');
   let album = $state('');
-  let trackNumber = $state('');
-  let discNumber = $state('');
-  let year = $state('');
+  let trackNumber = $state<number | null>(null);
+  let discNumber = $state<number | null>(null);
+  let year = $state<number | null>(null);
   let genre = $state('');
   let coverBase64 = $state<string | undefined>(undefined);
   let coverMime = $state<string | undefined>(undefined);
+  let coverBusy = $state(false);
+  let coverInput: HTMLInputElement | null = $state(null);
   let clearCover = $state(false);
+  let dialogEl: HTMLElement | null = $state(null);
+  let coverSeq = 0;
   let saving = $state(false);
   let deleting = $state(false);
   let error = $state<string | null>(null);
@@ -30,44 +39,92 @@
     artist = track.artist;
     albumArtist = track.album_artist ?? '';
     album = track.album ?? '';
-    trackNumber = track.track_number != null ? String(track.track_number) : '';
-    discNumber = track.disc_number != null ? String(track.disc_number) : '';
-    year = track.year != null ? String(track.year) : '';
+    trackNumber = track.track_number;
+    discNumber = track.disc_number;
+    year = track.year;
     genre = track.genre ?? '';
-    coverBase64 = undefined;
-    coverMime = undefined;
     clearCover = false;
+    dropCover();
   });
 
-  function handleCoverFile(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    coverMime = file.type || 'image/jpeg';
+  function dropCover() {
+    coverSeq += 1;
+    coverBase64 = undefined;
+    coverMime = undefined;
+    coverBusy = false;
+    if (coverInput) coverInput.value = '';
+  }
+
+  async function shrinkCover(file: File): Promise<Blob | null> {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, SHRUNK_COVER_PX / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+  }
+
+  function readDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function handleCoverFile(e: Event) {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) {
+      dropCover();
+      return;
+    }
+    const seq = ++coverSeq;
+    coverBase64 = undefined;
     clearCover = false;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        coverBase64 = reader.result;
+    coverBusy = true;
+    error = null;
+    try {
+      const cover = file.size > MAX_COVER_BYTES ? await shrinkCover(file) : file;
+      const data = cover && cover.size <= MAX_COVER_BYTES ? await readDataUrl(cover) : null;
+      if (seq !== coverSeq) return;
+      if (cover && data) {
+        coverBase64 = data;
+        coverMime = cover.type || 'image/jpeg';
+        coverBusy = false;
+      } else {
+        dropCover();
+        error = 'Cover is too large';
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      if (seq !== coverSeq) return;
+      dropCover();
+      error = errorLabel('invalid_cover_image');
+    }
   }
 
   async function handleSave(e: Event) {
     e.preventDefault();
+    if (saving || deleting || coverBusy) return;
     saving = true;
     error = null;
+    const clearable = {
+      album: album.trim() || undefined,
+      album_artist: albumArtist.trim() || undefined,
+      genre: genre.trim() || undefined,
+      year: year ?? undefined,
+      track_number: trackNumber ?? undefined,
+      disc_number: discNumber ?? undefined,
+    };
+    const fields = Object.keys(clearable) as ClearableTrackField[];
     try {
       const updated = await api.patchTrack(track.id, {
         title: title.trim() || undefined,
         artist: artist.trim() || undefined,
-        album_artist: albumArtist.trim(),
-        album: album.trim(),
-        track_number: trackNumber ? Number(trackNumber) : undefined,
-        disc_number: discNumber ? Number(discNumber) : undefined,
-        year: year ? Number(year) : undefined,
-        genre: genre.trim(),
+        ...clearable,
+        clear_fields: fields.filter((f) => clearable[f] === undefined && track[f] !== null),
         cover_base64: coverBase64,
         cover_mime: coverMime,
         clear_cover: clearCover,
@@ -75,6 +132,7 @@
       onSaved(updated);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed saving tags';
+      dialogEl?.focus();
     } finally {
       saving = false;
     }
@@ -92,21 +150,60 @@
       onDeleted(track.id);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed deleting track';
+      dialogEl?.focus();
     } finally {
       deleting = false;
     }
   }
+
+  function handleKeydown(e: KeyboardEvent) {
+    // Keeps the player shortcuts of the page behind the dialog quiet.
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'Escape') {
+      onClose();
+      return;
+    }
+    if (e.key !== 'Tab' || !dialogEl) return;
+    const items = dialogEl.querySelectorAll<HTMLElement>('button:enabled, input:enabled');
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === dialogEl)) {
+      e.preventDefault();
+      last?.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first?.focus();
+    }
+  }
+
+  onMount(() => {
+    const opener = document.activeElement;
+    dialogEl?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  });
 </script>
 
-<div class="backdrop">
+<div
+  class="backdrop"
+  bind:this={dialogEl}
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="tag-editor-title"
+  tabindex="-1"
+  onkeydown={handleKeydown}
+>
   <div class="modal">
     <div class="head">
-      <h2>Edit Tags</h2>
-      <button class="close" onclick={onClose}>✕</button>
+      <h2 id="tag-editor-title">Edit Tags</h2>
+      <button type="button" class="close" onclick={onClose} aria-label="Close">✕</button>
     </div>
 
     {#if error}
-      <div class="err">{error}</div>
+      <div class="err" role="alert">{error}</div>
     {/if}
 
     <form onsubmit={handleSave} class="form">
@@ -152,10 +249,19 @@
       <div class="cover-row">
         <label class="file-label">
           <span>Cover Art</span>
-          <input type="file" accept="image/jpeg,image/png,image/webp" onchange={handleCoverFile} />
+          <input
+            bind:this={coverInput}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onchange={handleCoverFile}
+          />
         </label>
         <label class="check-row">
-          <input type="checkbox" bind:checked={clearCover} />
+          <input
+            type="checkbox"
+            bind:checked={clearCover}
+            onchange={() => { if (clearCover) dropCover(); }}
+          />
           <span>Remove cover</span>
         </label>
       </div>
@@ -173,7 +279,7 @@
         {/if}
         <div class="actions-right">
           <button type="button" class="ghost" onclick={onClose}>Cancel</button>
-          <button type="submit" class="primary" disabled={saving || deleting}>
+          <button type="submit" class="primary" disabled={saving || deleting || coverBusy}>
             {saving ? 'Writing file...' : 'Save Tags'}
           </button>
         </div>
@@ -191,10 +297,13 @@
     place-items: center;
     padding: 20px;
     z-index: 70;
+    outline: none;
   }
   .modal {
     width: 100%;
     max-width: 500px;
+    max-height: 100%;
+    overflow-y: auto;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 14px;
@@ -218,6 +327,10 @@
     color: var(--text-muted);
     padding: 4px 8px;
   }
+  .close:focus-visible {
+    outline: 2px solid var(--accent);
+    border-radius: 6px;
+  }
   .err {
     padding: 9px 12px;
     border-radius: 8px;
@@ -232,12 +345,12 @@
   }
   .two {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
   .three {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
   }
   label {
@@ -255,6 +368,7 @@
     padding: 8px 10px;
     border-radius: 8px;
     font-size: 0.88rem;
+    width: 100%;
   }
   .cover-row {
     display: flex;

@@ -143,23 +143,6 @@
     },
   ];
 
-  const QUICKSTART = {
-    docker: `git clone https://github.com/Ecologic3/onritsu.git
-cd onritsu/docker
-
-ONRITSU_MUSIC_DIR=/srv/media/music docker compose up -d
-
-# Open http://localhost:8080 -> create owner account -> press Play`,
-    binary: `npm --prefix web ci && npm --prefix web run build
-cargo build --release -p onritsu-server
-
-ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
-    android: `1. Install app-release.apk from GitHub Releases (or Google Play)
-2. Tap "Scan Device" or "Add Folder" in Settings
-3. Full offline playback: waveforms, synced .lrc lyrics,
-   EBU R128 loudness, EQ, speed control, and 3x1 Glance widget`,
-  };
-
   function makePeaks(seed) {
     const out = [];
     let s = seed * 9301 + 49297;
@@ -190,7 +173,8 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   let activeIdx = Number.isInteger(saved?.trackIdx) && saved.trackIdx >= 0 && saved.trackIdx < TRACKS.length
     ? saved.trackIdx
     : 0;
-  let playing = true;
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let playing = !motionQuery.matches;
   let progress = typeof saved?.progress === 'number' && saved.progress >= 0 && saved.progress < 0.99
     ? saved.progress
     : 0;
@@ -198,9 +182,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   let speed = typeof saved?.speed === 'number' && saved.speed >= 0.5 && saved.speed <= 2.0
     ? saved.speed
     : 1.0;
-  let theme = saved?.theme === 'light' || saved?.theme === 'dark'
-    ? saved.theme
-    : (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+  let theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
   let activePreset = typeof saved?.eqPreset === 'string' && (saved.eqPreset === '' || EQ_PRESETS[saved.eqPreset])
     ? saved.eqPreset
     : 'Bass Boost';
@@ -514,7 +496,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   function renderEqBars(phase = 0) {
     document.querySelectorAll('.eq-bar-fill').forEach((el, idx) => {
       const base = eqTarget[idx] || 50;
-      const bounce = playing ? Math.sin(phase * 3.1 + idx * 0.85) * 9 + Math.cos(phase * 1.9 - idx) * 5 : 0;
+      const bounce = playing && !motionQuery.matches ? Math.sin(phase * 3.1 + idx * 0.85) * 9 + Math.cos(phase * 1.9 - idx) * 5 : 0;
       el.style.height = `${Math.max(12, Math.min(96, base + bounce))}%`;
     });
   }
@@ -609,6 +591,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     if (soundLabel) soundLabel.textContent = audioEnabled ? 'Sound on' : 'Sound off';
 
     updatePlaybackFrame(performance.now() / 1000);
+    syncMotion();
   }
 
   function bindWaveScrub(canvas) {
@@ -704,6 +687,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       document.querySelectorAll('.eq-chip').forEach((c) => c.classList.toggle('active', c === chip));
       applyEqToAudio();
       saveState();
+      renderEqBars(performance.now() / 1000);
     });
   });
 
@@ -735,7 +719,6 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
   });
 
   const themeBtn = document.getElementById('theme-toggle');
-  root.dataset.theme = theme;
   if (themeBtn) themeBtn.textContent = theme === 'dark' ? 'Light' : 'Dark';
   themeBtn?.addEventListener('click', () => {
     theme = theme === 'dark' ? 'light' : 'dark';
@@ -746,29 +729,25 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     updatePlaybackFrame(performance.now() / 1000);
   });
 
-  const termCode = document.getElementById('term-code');
-  let activeTerm = 'android';
-  function renderTerm() {
-    if (termCode) termCode.textContent = QUICKSTART[activeTerm];
-  }
   document.querySelectorAll('.term-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
-      activeTerm = tab.dataset.tab;
-      document.querySelectorAll('.term-tab').forEach((t) => t.classList.toggle('active', t === tab));
-      renderTerm();
+      document.querySelectorAll('.term-tab').forEach((t) => {
+        t.classList.toggle('active', t === tab);
+        t.setAttribute('aria-pressed', String(t === tab));
+      });
+      document.querySelectorAll('.term-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab.dataset.tab));
     });
   });
   document.getElementById('copy-term')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     try {
-      await navigator.clipboard.writeText(QUICKSTART[activeTerm]);
+      await navigator.clipboard.writeText(document.querySelector('.term-panel.active code').innerText);
       btn.textContent = 'Copied';
       setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
     } catch {
       btn.textContent = 'Select & Copy';
     }
   });
-  renderTerm();
 
   const io = new IntersectionObserver(
     (entries) => {
@@ -858,10 +837,8 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
       // Subtle luminous motes drifting along the upper/lower glass edges
       const driftMult = 1 + f.hoverMix * 1.4;
       for (const m of f.motes) {
-        if (!reducedMotion) {
-          m.x += m.vx * dt * driftMult;
-          if (m.x > 1.05) m.x = -0.05;
-        }
+        m.x += m.vx * dt * driftMult;
+        if (m.x > 1.05) m.x = -0.05;
         const mx = m.x * w;
         const my = (m.y + Math.sin(phase * 1.6 + m.phase) * 0.05) * h;
         const alpha = (0.28 + 0.45 * (0.5 + 0.5 * Math.sin(phase * 2.4 + m.phase))) * (0.85 + 0.35 * f.hoverMix);
@@ -873,31 +850,60 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     }
   }
 
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let lastTs = performance.now();
-  let lastSaveTs = lastTs;
+  let lastTs = 0;
+  let lastSaveTs = 0;
+  let frame = 0;
+  let slowTimer = null;
+
+  function advance(dt, phase, now) {
+    progress += (dt * speed) / TRACKS[activeIdx].duration;
+    if (progress >= 1) {
+      switchTrack(activeIdx + 1);
+      return;
+    }
+    updatePlaybackFrame(phase);
+    if (now - lastSaveTs > 1500) {
+      lastSaveTs = now;
+      saveState();
+    }
+  }
 
   function tick(now) {
     const dt = Math.min(0.05, (now - lastTs) / 1000);
     lastTs = now;
     const phase = now / 1000;
-
-    if (playing && !reducedMotion) {
-      progress += (dt * speed) / TRACKS[activeIdx].duration;
-      if (progress >= 1) {
-        switchTrack(activeIdx + 1);
-      } else {
-        updatePlaybackFrame(phase);
-        if (now - lastSaveTs > 1500) {
-          lastSaveTs = now;
-          saveState();
-        }
-      }
-    }
-
+    if (playing) advance(dt, phase, now);
     renderAstraButtons(dt, phase);
-    requestAnimationFrame(tick);
+    frame = requestAnimationFrame(tick);
   }
+
+  // Reduced motion: no animation loop, only the playback position, once a second, after Play is pressed.
+  function syncMotion() {
+    if (!motionQuery.matches) {
+      clearInterval(slowTimer);
+      slowTimer = null;
+      if (!frame) {
+        lastTs = performance.now();
+        frame = requestAnimationFrame(tick);
+      }
+      return;
+    }
+    cancelAnimationFrame(frame);
+    frame = 0;
+    renderAstraButtons(0, 0);
+    if (playing && !slowTimer) {
+      slowTimer = setInterval(() => advance(1, 0, performance.now()), 1000);
+    } else if (!playing) {
+      clearInterval(slowTimer);
+      slowTimer = null;
+    }
+  }
+
+  motionQuery.addEventListener('change', () => {
+    if (motionQuery.matches) playing = false;
+    syncUi();
+    syncAudioPlayback();
+  });
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -919,7 +925,9 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server`,
     }
   });
 
-  window.addEventListener('resize', () => updatePlaybackFrame(performance.now() / 1000));
+  window.addEventListener('resize', () => {
+    updatePlaybackFrame(performance.now() / 1000);
+    if (motionQuery.matches) renderAstraButtons(0, 0);
+  });
   syncUi();
-  requestAnimationFrame(tick);
 })();
