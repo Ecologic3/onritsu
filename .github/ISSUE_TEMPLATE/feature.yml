@@ -1,0 +1,21 @@
+name: Feature request
+description: Something you miss
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+  - type: checkboxes
+    id: firewall
+    attributes:
+      label: Scope
+      options:
+        - label: This does not ask for downloading from streaming platforms
+          required: true
