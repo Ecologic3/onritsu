@@ -12,3 +12,6 @@ state
 *.db-wal
 .env
 .env.local
+.claude
+docs
+site
