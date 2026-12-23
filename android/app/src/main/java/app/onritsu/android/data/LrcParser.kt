@@ -3,20 +3,20 @@ package app.onritsu.android.data
 import app.onritsu.android.data.api.SyncedLineDto
 
 object LrcParser {
-    private val TIMESTAMP_REGEX = Regex("""\[(\d+):(\d+(?:\.\d+)?)\]""")
+    private val LEADING_TIMESTAMP = Regex("""^\[\s*(\d+)\s*:\s*(\d+(?:\.\d+)?)\s*]""")
 
+    /** Only timestamps at the start of a line count, like on the server. */
     fun parse(raw: String): List<SyncedLineDto> {
         val out = mutableListOf<SyncedLineDto>()
         for (line in raw.lineSequence()) {
-            val trimmed = line.trim()
-            val matches = TIMESTAMP_REGEX.findAll(trimmed).toList()
-            if (matches.isEmpty()) continue
-            val text = trimmed.replace(TIMESTAMP_REGEX, "").trim()
-            for (m in matches) {
-                val mins = m.groupValues[1].toDoubleOrNull() ?: continue
-                val secs = m.groupValues[2].toDoubleOrNull() ?: continue
-                out += SyncedLineDto(t = (mins * 60.0 + secs).coerceAtLeast(0.0), text = text)
+            var rest = line.trim()
+            val stamps = mutableListOf<Double>()
+            while (true) {
+                val match = LEADING_TIMESTAMP.find(rest) ?: break
+                stamps += match.groupValues[1].toDouble() * 60.0 + match.groupValues[2].toDouble()
+                rest = rest.substring(match.range.last + 1)
             }
+            stamps.forEach { out += SyncedLineDto(t = it, text = rest.trim()) }
         }
         return out.sortedBy { it.t }
     }
