@@ -1,34 +1,35 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type StatsResponse } from '../lib/api';
+  import { nav } from '../lib/nav.svelte';
+  import { page } from '../lib/page.svelte';
   import { player } from '../lib/player.svelte';
-
-  interface Props {
-    onOpenArtist?: (artist: string) => void;
-  }
-
-  let { onOpenArtist }: Props = $props();
+  import { ui } from '../lib/ui.svelte';
+  import LoadError from './LoadError.svelte';
 
   type Range = 'week' | 'month' | 'year' | 'all';
 
+  const RANGES: Array<[Range, string]> = [
+    ['week', 'Week'],
+    ['month', 'Month'],
+    ['year', 'Year'],
+    ['all', 'All time'],
+  ];
+
   let range = $state<Range>('month');
   let stats = $state<StatsResponse | null>(null);
-  let error = $state<string | null>(null);
+  let error = $state<unknown>(null);
   let loadSeq = 0;
 
   async function playTopTrack(trackId: string) {
-    error = null;
     try {
-      const tr = await api.track(trackId);
-      player.playList([tr], 0);
+      player.playList([await api.track(trackId)], 0, page.source);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Unable to play track';
+      ui.fail(err, 'This song cannot be played');
     }
   }
 
-  const maxDailyPlays = $derived(
-    stats && stats.daily.length > 0 ? Math.max(1, ...stats.daily.map((d) => d.plays)) : 1,
-  );
+  const most = (rows: Array<{ plays: number }>) => Math.max(1, ...rows.map((r) => r.plays));
 
   async function load(r: Range) {
     const seq = ++loadSeq;
@@ -40,7 +41,7 @@
     } catch (err) {
       if (seq !== loadSeq) return;
       stats = null;
-      error = err instanceof Error ? err.message : 'Failed loading stats';
+      error = err;
     }
   }
 
@@ -56,252 +57,102 @@
   });
 </script>
 
-<section class="stats">
-  <div class="head">
-    <h1>Listening Stats</h1>
-    <div class="range-tabs">
-      {#each ['week', 'month', 'year', 'all'] as r (r)}
-        <button
-          class={['tab-btn', { active: range === r }]}
-          onclick={() => load(r as Range)}
-        >
-          {r}
-        </button>
+{#snippet total(label: string, value: string | number)}
+  <div class="entry"><span class="grow">{label}</span><span class="value num">{value}</span></div>
+{/snippet}
+
+{#snippet rank(name: string, plays: number, max: number, open: () => void)}
+  <button class="entry" onclick={open}>
+    <span class="grow cut">{name}</span>
+    <span class="meter"><span style:width={`${(plays / max) * 100}%`}></span></span>
+    <span class="plays num">{plays}</span>
+  </button>
+{/snippet}
+
+<div class="ranges">
+  {#each RANGES as [value, label] (value)}
+    <button
+      class={['text-btn', { quiet: range !== value }]}
+      aria-pressed={range === value}
+      onclick={() => void load(value)}
+    >{label}</button>
+  {/each}
+</div>
+
+{#if error}
+  <LoadError {error} onRetry={() => void load(range)} />
+{:else if stats}
+  {@render total('Plays', stats.total_plays)}
+  {@render total('Listening time', formatHoursMinutes(stats.total_listened_ms))}
+  {@render total('Completed', stats.completed_plays)}
+  {@render total('Skipped', stats.skipped_plays ?? 0)}
+
+  {#if stats.daily.length > 0}
+    <h2 class="heading">Daily activity</h2>
+    <div class="days">
+      {#each stats.daily as { day, plays } (day)}
+        <div title={`${day}: ${plays}`} style:height={`${Math.max(3, (plays / most(stats!.daily)) * 100)}%`}></div>
       {/each}
     </div>
-  </div>
-
-  {#if error}
-    <div class="err" role="alert">{error}</div>
-  {/if}
-  {#if stats}
-    <div class="summary-grid">
-      <div class="card">
-        <span class="label">Total Plays</span>
-        <strong class="val accent">{stats.total_plays}</strong>
-      </div>
-      <div class="card">
-        <span class="label">Listening Time</span>
-        <strong class="val">{formatHoursMinutes(stats.total_listened_ms)}</strong>
-      </div>
-      <div class="card">
-        <span class="label">Completed</span>
-        <strong class="val">{stats.completed_plays}</strong>
-      </div>
-      <div class="card">
-        <span class="label">Skipped</span>
-        <strong class="val">{stats.skipped_plays ?? 0}</strong>
-      </div>
+    <div class="span num">
+      <span>{stats.daily[0].day}</span>
+      {#if stats.daily.length > 1}<span>{stats.daily.at(-1)!.day}</span>{/if}
     </div>
-
-    {#if stats.daily.length > 0}
-      <div class="card">
-        <h2>Daily Activity</h2>
-        <div class="bars">
-          {#each stats.daily as d (d.day)}
-            <div class="bar-col" title={`${d.day}: ${d.plays} plays`}>
-              <div class="bar-fill" style={`height: ${Math.max(8, (d.plays / maxDailyPlays) * 100)}%`}></div>
-              <span class="bar-label">{d.day.slice(5)}</span>
-            </div>
-          {/each}
-        </div>
-      </div>
-    {/if}
-
-    <div class="two-col">
-      <div class="card">
-        <h2>Top Tracks</h2>
-        {#each stats.top_tracks as t, idx (t.track_id)}
-          <button type="button" class="rank-row interactive" onclick={() => void playTopTrack(t.track_id)}>
-            <span class="rank">{idx + 1}</span>
-            <div class="meta">
-              <div class="title">{t.title}</div>
-              <div class="sub">{t.artist}</div>
-            </div>
-            <span class="count">{t.plays} plays</span>
-          </button>
-        {:else}
-          <div class="muted">No plays.</div>
-        {/each}
-      </div>
-
-      <div class="card">
-        <h2>Top Artists</h2>
-        {#each stats.top_artists as a, idx (a.artist)}
-          <button
-            type="button"
-            class={['rank-row', { interactive: Boolean(onOpenArtist) }]}
-            onclick={() => onOpenArtist?.(a.artist)}
-          >
-            <span class="rank">{idx + 1}</span>
-            <div class="meta">
-              <div class="title">{a.artist}</div>
-              <div class="sub">{formatHoursMinutes(a.listened_ms)}</div>
-            </div>
-            <span class="count">{a.plays} plays</span>
-          </button>
-        {:else}
-          <div class="muted">No plays.</div>
-        {/each}
-      </div>
-    </div>
-  {:else if !error}
-    <div class="muted">Loading...</div>
   {/if}
-</section>
+
+  {#if stats.top_tracks.length > 0}
+    <h2 class="heading">Top songs</h2>
+    {#each stats.top_tracks as t (t.track_id)}
+      {@render rank(`${t.artist} - ${t.title}`, t.plays, most(stats.top_tracks), () => void playTopTrack(t.track_id))}
+    {/each}
+  {/if}
+  {#if stats.top_artists.length > 0}
+    <h2 class="heading">Top artists</h2>
+    {#each stats.top_artists as a (a.artist)}
+      {@render rank(a.artist, a.plays, most(stats.top_artists), () => nav.go({ tab: 'artists', artist: a.artist }))}
+    {/each}
+  {/if}
+{/if}
 
 <style>
-  .stats {
+  .ranges {
     display: flex;
-    flex-direction: column;
-    gap: 16px;
+    padding-inline: calc(var(--inset) - 8px);
   }
-  .head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
+  .meter {
+    flex: none;
+    width: 38%;
+    height: 6px;
+    background: var(--idle);
   }
-  h1 {
-    margin: 0;
-    font-size: 1.65rem;
-  }
-  h2 {
-    margin: 0 0 12px;
-    font-size: 1rem;
-  }
-  .range-tabs {
-    display: flex;
-    gap: 6px;
-  }
-  .tab-btn {
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--text-muted);
-    padding: 6px 12px;
-    border-radius: 8px;
-    cursor: pointer;
-    text-transform: capitalize;
-    font-size: 0.84rem;
-  }
-  .tab-btn.active {
-    background: var(--accent-soft);
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-  .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 12px;
-  }
-  .two-col {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 14px;
-  }
-  .card {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 16px;
-  }
-  .label {
+  .meter span {
     display: block;
-    font-size: 0.74rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
-    margin-bottom: 6px;
-  }
-  .val {
-    font-family: var(--font-mono);
-    font-size: 1.35rem;
-  }
-  .val.accent {
-    color: var(--accent);
-  }
-  .bars {
-    display: flex;
-    align-items: flex-end;
-    gap: 6px;
-    height: 120px;
-    overflow-x: auto;
-    padding-top: 8px;
-  }
-  .bar-col {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-end;
     height: 100%;
-    min-width: 28px;
-    gap: 6px;
-  }
-  .bar-fill {
-    width: 18px;
-    border-radius: 5px 5px 0 0;
     background: var(--accent);
   }
-  .bar-label {
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
-    color: var(--text-muted);
+  .plays {
+    flex: none;
+    min-width: 28px;
+    color: var(--muted);
+    text-align: end;
   }
-  .rank-row {
-    width: 100%;
-    background: transparent;
-    border: none;
-    border-bottom: 1px solid var(--border);
-    color: inherit;
-    text-align: left;
-    font: inherit;
+  .days {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px 6px;
-    border-radius: 6px;
+    align-items: flex-end;
+    gap: 2px;
+    height: 96px;
+    margin: 8px var(--inset) 0;
   }
-  .rank-row.interactive {
-    cursor: pointer;
-  }
-  .rank-row.interactive:hover {
-    background: var(--bg-hover);
-  }
-  .rank-row:last-child {
-    border-bottom: none;
-  }
-  .rank {
-    width: 22px;
-    text-align: center;
-    font-family: var(--font-mono);
-    color: var(--text-muted);
-    font-size: 0.82rem;
-  }
-  .meta {
+  .days div {
     flex: 1;
-    min-width: 0;
+    max-width: 40px;
+    background: var(--accent);
   }
-  .title {
-    font-size: 0.9rem;
-    font-weight: 500;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .sub {
-    font-size: 0.78rem;
-    color: var(--text-muted);
-  }
-  .count {
-    font-family: var(--font-mono);
-    font-size: 0.78rem;
-    color: var(--accent);
-  }
-  .muted {
-    color: var(--text-muted);
-    font-size: 0.86rem;
-  }
-  .err {
-    color: var(--danger);
+  .span {
+    display: flex;
+    justify-content: space-between;
+    margin: 6px var(--inset) 0;
+    color: var(--muted);
+    font-size: 12.5px;
   }
 </style>

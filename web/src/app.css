@@ -1,66 +1,264 @@
-:root,
-:root[data-theme='dark'] {
-  --bg: #0c0e13;
-  --bg-elevated: #141821;
-  --bg-hover: #1c2230;
-  --player-bg: rgba(16, 20, 29, 0.94);
-  --border: rgba(255, 255, 255, 0.08);
+@import './font.css';
+
+@property --accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #4cc9f0;
+}
+
+:root {
+  color-scheme: dark;
+  --base-bg: #0c0e13;
+  --base-up: #141821;
+  --base-hover: #1c2230;
+  --line: rgba(255, 255, 255, 0.08);
   --text: #f2f4f8;
-  --text-muted: #98a2b3;
-  --wave-inactive: rgba(255, 255, 255, 0.18);
-  --wave-hover: rgba(255, 255, 255, 0.45);
+  --muted: #98a2b3;
+  --idle: rgba(255, 255, 255, 0.2);
+  --heart: #fb7185;
   --danger: #fca5a5;
-  --danger-bg: rgba(248, 113, 113, 0.12);
-  --danger-border: rgba(248, 113, 113, 0.35);
-  /* Dynamic album-art accent variables (updated at runtime per playing track) */
+  --on-accent: #091018;
+  /* Follows the cover of the playing song, see lib/appearance.svelte.ts. */
   --accent: #4cc9f0;
-  --accent-soft: rgba(76, 201, 240, 0.14);
-  --radius: 12px;
-  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --soft: color-mix(in srgb, var(--accent) 20%, transparent);
+  --bg: color-mix(in srgb, var(--accent) 4%, var(--base-bg));
+  --up: color-mix(in srgb, var(--accent) 8%, var(--base-up));
+  --hover: color-mix(in srgb, var(--accent) 13%, var(--base-hover));
+  --inset: 20px;
+  --bar: 0px;
+  transition: --accent 600ms;
 }
 
 :root[data-theme='light'] {
-  --bg: #f6f8fb;
-  --bg-elevated: #ffffff;
-  --bg-hover: #edf1f7;
-  --player-bg: rgba(255, 255, 255, 0.94);
-  --border: rgba(15, 23, 42, 0.11);
+  color-scheme: light;
+  --base-bg: #f6f8fb;
+  --base-up: #ffffff;
+  --base-hover: #edf1f7;
+  --line: rgba(15, 23, 42, 0.11);
   --text: #101828;
-  --text-muted: #475467;
-  --wave-inactive: rgba(15, 23, 42, 0.16);
-  --wave-hover: rgba(15, 23, 42, 0.38);
+  --muted: #475467;
+  --idle: rgba(15, 23, 42, 0.18);
+  --heart: #e11d48;
   --danger: #dc2626;
-  --danger-bg: rgba(220, 38, 38, 0.09);
-  --danger-border: rgba(220, 38, 38, 0.32);
-  --accent: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.13);
+  --on-accent: #ffffff;
+  --accent: #056ea7;
 }
 
 * {
   box-sizing: border-box;
+  min-width: 0;
 }
 
 html,
 body {
-  margin: 0;
-  padding: 0;
   height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+  font: 15px/1.4 Roboto, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  -webkit-text-size-adjust: 100%;
 }
 
 #app {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
+  height: 100dvh;
 }
 
-/* Most buttons use `all: unset`, which also drops the focus ring. */
-button:focus-visible,
-canvas:focus-visible {
-  outline: 2px solid var(--accent) !important;
-  outline-offset: 2px !important;
+button,
+input {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+input {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+input[type='range'] {
+  height: 28px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+input[type='search']::-webkit-search-cancel-button {
+  filter: grayscale(1);
+}
+
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--idle) transparent;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  color: var(--muted);
+}
+
+.icon-btn:hover:enabled {
+  color: var(--text);
+}
+
+.icon-btn.on,
+.icon-btn.on:hover:enabled {
+  color: var(--accent);
+}
+
+.text-btn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 8px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.text-btn.danger {
+  color: var(--danger);
+}
+
+.text-btn.quiet {
+  color: var(--muted);
+}
+
+/* Small label over a group of entries. */
+.heading {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 12px var(--inset) 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.heading > span {
+  flex: 1;
+}
+
+/* One line of a page that is not a song list. */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 4px var(--inset);
+}
+
+.entry > .grow {
+  flex: 1;
+}
+
+.entry .value,
+.entry .sub {
+  color: var(--muted);
+}
+
+.entry .sub {
+  display: block;
+  font-size: 12.5px;
+}
+
+.entry .value {
+  max-width: 60%;
+  text-align: end;
+}
+
+button.entry:hover:enabled {
+  background: var(--hover);
+}
+
+.empty {
+  padding: 40px var(--inset);
+  color: var(--muted);
+}
+
+.empty .text-btn {
+  display: block;
+  padding: 0;
+}
+
+.fail {
+  color: var(--danger);
+}
+
+.field {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.field input {
+  display: block;
+  width: 100%;
+  height: 42px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: 16px;
+}
+
+.field input:focus {
+  border-color: var(--accent);
+}
+
+.field input:focus-visible {
+  outline: none;
+}
+
+@media (max-width: 860px) {
+  :root {
+    --inset: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  :root {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }

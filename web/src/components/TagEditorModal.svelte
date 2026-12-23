@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { api, errorLabel, type ClearableTrackField, type Track } from '../lib/api';
+  import { ui } from '../lib/ui.svelte';
+  import Dialog from './Dialog.svelte';
+  import SwitchRow from './SwitchRow.svelte';
 
   // The server takes 12 MiB per request. Base64 adds a third, the tags need a little too.
   const MAX_COVER_BYTES = ((12 * 1024 - 64) * 1024 * 3) / 4;
@@ -9,7 +11,7 @@
   interface Props {
     track: Track;
     onSaved: (updated: Track) => void;
-    onDeleted?: (trackId: string) => void;
+    onDeleted: (trackId: string) => void;
     onClose: () => void;
   }
 
@@ -25,10 +27,10 @@
   let genre = $state('');
   let coverBase64 = $state<string | undefined>(undefined);
   let coverMime = $state<string | undefined>(undefined);
+  let coverName = $state('');
   let coverBusy = $state(false);
   let coverInput: HTMLInputElement | null = $state(null);
   let clearCover = $state(false);
-  let dialogEl: HTMLElement | null = $state(null);
   let coverSeq = 0;
   let saving = $state(false);
   let deleting = $state(false);
@@ -93,6 +95,7 @@
       if (cover && data) {
         coverBase64 = data;
         coverMime = cover.type || 'image/jpeg';
+        coverName = file.name;
         coverBusy = false;
       } else {
         dropCover();
@@ -105,8 +108,7 @@
     }
   }
 
-  async function handleSave(e: Event) {
-    e.preventDefault();
+  async function handleSave() {
     if (saving || deleting || coverBusy) return;
     saving = true;
     error = null;
@@ -132,290 +134,82 @@
       onSaved(updated);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed saving tags';
-      dialogEl?.focus();
     } finally {
       saving = false;
     }
   }
 
   async function handleDelete() {
-    if (!onDeleted) return;
-    if (!window.confirm(`Permanently delete "${track.title}" from disk and library?`)) {
-      return;
-    }
+    if (!(await ui.confirm(`Delete the file of "${track.title}"?`, 'Delete'))) return;
     deleting = true;
     error = null;
     try {
       await api.deleteTrack(track.id);
       onDeleted(track.id);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed deleting track';
-      dialogEl?.focus();
+      error = err instanceof Error ? err.message : 'Failed deleting the file';
     } finally {
       deleting = false;
     }
   }
-
-  function handleKeydown(e: KeyboardEvent) {
-    // Keeps the player shortcuts of the page behind the dialog quiet.
-    e.stopPropagation();
-    if (e.isComposing) return;
-    if (e.key === 'Escape') {
-      onClose();
-      return;
-    }
-    if (e.key !== 'Tab' || !dialogEl) return;
-    const items = dialogEl.querySelectorAll<HTMLElement>('button:enabled, input:enabled');
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === dialogEl)) {
-      e.preventDefault();
-      last?.focus();
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault();
-      first?.focus();
-    }
-  }
-
-  onMount(() => {
-    const opener = document.activeElement;
-    dialogEl?.focus();
-    return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  });
 </script>
 
-<div
-  class="backdrop"
-  bind:this={dialogEl}
-  role="dialog"
-  aria-modal="true"
-  aria-labelledby="tag-editor-title"
-  tabindex="-1"
-  onkeydown={handleKeydown}
->
-  <div class="modal">
-    <div class="head">
-      <h2 id="tag-editor-title">Edit Tags</h2>
-      <button type="button" class="close" onclick={onClose} aria-label="Close">✕</button>
-    </div>
-
-    {#if error}
-      <div class="err" role="alert">{error}</div>
-    {/if}
-
-    <form onsubmit={handleSave} class="form">
-      <label>
-        <span>Title</span>
-        <input type="text" bind:value={title} required />
-      </label>
-      <div class="two">
-        <label>
-          <span>Artist</span>
-          <input type="text" bind:value={artist} required />
-        </label>
-        <label>
-          <span>Album Artist</span>
-          <input type="text" bind:value={albumArtist} />
-        </label>
-      </div>
-      <div class="two">
-        <label>
-          <span>Album</span>
-          <input type="text" bind:value={album} />
-        </label>
-        <label>
-          <span>Genre</span>
-          <input type="text" bind:value={genre} />
-        </label>
-      </div>
-      <div class="three">
-        <label>
-          <span>Track #</span>
-          <input type="number" min="0" bind:value={trackNumber} />
-        </label>
-        <label>
-          <span>Disc #</span>
-          <input type="number" min="0" bind:value={discNumber} />
-        </label>
-        <label>
-          <span>Year</span>
-          <input type="number" min="0" max="2999" bind:value={year} />
-        </label>
-      </div>
-
-      <div class="cover-row">
-        <label class="file-label">
-          <span>Cover Art</span>
-          <input
-            bind:this={coverInput}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            onchange={handleCoverFile}
-          />
-        </label>
-        <label class="check-row">
-          <input
-            type="checkbox"
-            bind:checked={clearCover}
-            onchange={() => { if (clearCover) dropCover(); }}
-          />
-          <span>Remove cover</span>
-        </label>
-      </div>
-
-      <div class="actions">
-        {#if onDeleted}
-          <button
-            type="button"
-            class="danger-btn"
-            disabled={saving || deleting}
-            onclick={handleDelete}
-          >
-            {deleting ? 'Deleting...' : 'Delete File'}
-          </button>
-        {/if}
-        <div class="actions-right">
-          <button type="button" class="ghost" onclick={onClose}>Cancel</button>
-          <button type="submit" class="primary" disabled={saving || deleting || coverBusy}>
-            {saving ? 'Writing file...' : 'Save Tags'}
-          </button>
-        </div>
-      </div>
-    </form>
+<Dialog title="Edit tags" {onClose} onSubmit={() => void handleSave()}>
+  {#if error}<div class="fail" role="alert">{error}</div>{/if}
+  <label class="field">Title<input type="text" bind:value={title} required /></label>
+  <label class="field">Artist<input type="text" bind:value={artist} required /></label>
+  <label class="field">Album<input type="text" bind:value={album} /></label>
+  <label class="field">Album artist<input type="text" bind:value={albumArtist} /></label>
+  <label class="field">Genre<input type="text" bind:value={genre} /></label>
+  <div class="three">
+    <label class="field">Year<input type="number" min="0" max="2999" bind:value={year} /></label>
+    <label class="field">Track<input type="number" min="0" bind:value={trackNumber} /></label>
+    <label class="field">Disc<input type="number" min="0" bind:value={discNumber} /></label>
   </div>
-</div>
+  <div class="flat">
+    <button type="button" class="entry" onclick={() => coverInput?.click()}>
+      <span class="grow">Cover</span>
+      <span class="value cut">{coverBusy ? 'Reading' : coverBase64 ? coverName : 'Choose file'}</span>
+    </button>
+    <input
+      bind:this={coverInput}
+      hidden
+      type="file"
+      accept="image/jpeg,image/png,image/webp"
+      onchange={handleCoverFile}
+    />
+    {#if track.has_cover}
+      <SwitchRow
+        label="Remove cover"
+        checked={clearCover}
+        onChange={(on) => {
+          clearCover = on;
+          if (on) dropCover();
+        }}
+      />
+    {/if}
+  </div>
+  {#snippet actions()}
+    <button type="button" class="text-btn danger delete" disabled={saving || deleting} onclick={() => void handleDelete()}>
+      Delete file
+    </button>
+    <button type="button" class="text-btn quiet" onclick={onClose}>Cancel</button>
+    <button type="submit" class="text-btn" disabled={saving || deleting || coverBusy}>
+      {saving ? 'Saving' : 'Save'}
+    </button>
+  {/snippet}
+</Dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.7);
-    display: grid;
-    place-items: center;
-    padding: 20px;
-    z-index: 70;
-    outline: none;
-  }
-  .modal {
-    width: 100%;
-    max-width: 500px;
-    max-height: 100%;
-    overflow-y: auto;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 22px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  h2 {
-    margin: 0;
-    font-size: 1.15rem;
-  }
-  .close {
-    all: unset;
-    cursor: pointer;
-    color: var(--text-muted);
-    padding: 4px 8px;
-  }
-  .close:focus-visible {
-    outline: 2px solid var(--accent);
-    border-radius: 6px;
-  }
-  .err {
-    padding: 9px 12px;
-    border-radius: 8px;
-    background: var(--danger-bg);
-    color: var(--danger);
-    font-size: 0.84rem;
-  }
-  .form {
-    display: flex;
-    flex-direction: column;
-    gap: 11px;
-  }
-  .two {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
   .three {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: 14px;
   }
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    font-size: 0.78rem;
-    color: var(--text-muted);
+  .flat {
+    --inset: 0px;
   }
-  input[type='text'],
-  input[type='number'] {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 8px 10px;
-    border-radius: 8px;
-    font-size: 0.88rem;
-    width: 100%;
-  }
-  .cover-row {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-top: 4px;
-  }
-  .check-row {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-  }
-  .actions {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    margin-top: 8px;
-  }
-  .actions-right {
-    display: flex;
-    gap: 10px;
-    margin-left: auto;
-  }
-  .danger-btn {
-    border: 1px solid var(--danger-border);
-    background: transparent;
-    color: var(--danger);
-    cursor: pointer;
-    padding: 9px 13px;
-    border-radius: 9px;
-  }
-  .primary {
-    border: none;
-    cursor: pointer;
-    background: var(--accent);
-    color: #091018;
-    font-weight: 700;
-    padding: 9px 16px;
-    border-radius: 9px;
-  }
-  .ghost {
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text);
-    cursor: pointer;
-    padding: 9px 14px;
-    border-radius: 9px;
+  .delete {
+    margin-inline-end: auto;
   }
 </style>

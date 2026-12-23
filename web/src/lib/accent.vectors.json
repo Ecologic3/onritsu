@@ -1,0 +1,12 @@
+[
+  {"accent": "#4cc9f0", "dark": "#4cc9f0", "light": "#2e718c"},
+  {"accent": "#0284c7", "dark": "#2896cf", "light": "#056ea7"},
+  {"accent": "#8c3535", "dark": "#b47c7c", "light": "#8c3535"},
+  {"accent": "#8bc34a", "dark": "#8bc34a", "light": "#54763b"},
+  {"accent": "#8f7bff", "dark": "#8f7bff", "light": "#695dbf"},
+  {"accent": "#ff7a59", "dark": "#ff7a59", "light": "#9f5345"},
+  {"accent": "#1a1aa6", "dark": "#8181ce", "light": "#1a1aa6"},
+  {"accent": "#f5f5dc", "dark": "#f5f5dc", "light": "#606567"},
+  {"accent": "#8c8c8c", "dark": "#8c8c8c", "light": "#67696e"},
+  {"accent": "#ffe600", "dark": "#ffe600", "light": "#706a18"}
+]

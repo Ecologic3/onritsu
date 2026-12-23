@@ -2,15 +2,18 @@
   import { onMount } from 'svelte';
   import { ApiError, api, errorLabel, type UserInfo } from '../lib/api';
   import { formatSeconds } from '../lib/format';
+  import Icon from './Icon.svelte';
 
   interface Props {
     setupRequired: boolean;
     defaultMusicDir: string | null;
     libraryCount?: number;
+    /** The server could not be asked. */
+    failure: string | null;
     onAuthenticated: (user: UserInfo) => void;
   }
 
-  let { setupRequired, defaultMusicDir, libraryCount = 0, onAuthenticated }: Props = $props();
+  let { setupRequired, defaultMusicDir, libraryCount = 0, failure, onAuthenticated }: Props = $props();
 
   let mode = $state<'login' | 'register'>('login');
   let username = $state('');
@@ -93,187 +96,111 @@
   }
 </script>
 
-<div class="auth-wrap">
-  <div class="auth-card">
-    <div class="brand">
-      <img src="/icon.svg" alt="Onritsu" class="logo" />
-      <h1>Onritsu</h1>
-    </div>
+<main class="scroll">
+  <form onsubmit={handleSubmit}>
+    <h1><Icon name="logo" />Onritsu</h1>
 
     {#if lockedSecs > 0}
-      <div class="err">
+      <div class="fail">
         <span role="alert">{errorLabel('too_many_attempts')}.</span>
         Try again in {formatSeconds(lockedSecs)}
       </div>
-    {:else if error}
-      <div class="err" role="alert">{error}</div>
+    {:else if error || failure}
+      <div class="fail" role="alert">{error ?? failure}</div>
     {/if}
 
-    <form onsubmit={handleSubmit} class="form">
-      {#if !setupRequired && mode === 'register'}
-        <label>
-          <span>Invite Code</span>
-          <input type="text" bind:value={inviteCode} placeholder="onr_inv_..." required />
-        </label>
+    {#if !setupRequired && mode === 'register'}
+      <label class="field">Invite code<input type="text" bind:value={inviteCode} autocomplete="off" required /></label>
+    {/if}
+
+    {#if !createdOwner}
+      <label class="field">
+        Username
+        <input type="text" bind:value={username} autocomplete="username" minlength="2" required />
+      </label>
+      <label class="field">
+        Password
+        <input
+          type="password"
+          bind:value={password}
+          autocomplete={setupRequired || mode === 'register' ? 'new-password' : 'current-password'}
+          minlength={setupRequired || mode === 'register' ? 8 : 1}
+          required
+        />
+      </label>
+    {/if}
+
+    {#if setupRequired && libraryCount === 0}
+      <label class="field">Library name<input type="text" bind:value={libraryName} /></label>
+      <label class="field">
+        Music folder (optional)
+        <input type="text" bind:value={libraryPath} placeholder="/music" />
+      </label>
+    {/if}
+
+    <button class="submit" type="submit" disabled={busy}>
+      {#if createdOwner}
+        {libraryPath.trim() ? 'Add library' : 'Continue'}
+      {:else if setupRequired || mode === 'register'}
+        Create account
+      {:else}
+        Sign in
       {/if}
-
-      {#if !createdOwner}
-        <label>
-          <span>Username</span>
-          <input type="text" bind:value={username} autocomplete="username" minlength="2" required />
-        </label>
-
-        <label>
-          <span>Password</span>
-          <input
-            type="password"
-            bind:value={password}
-            autocomplete={setupRequired || mode === 'register' ? 'new-password' : 'current-password'}
-            minlength={setupRequired || mode === 'register' ? 8 : 1}
-            required
-          />
-        </label>
-      {/if}
-
-      {#if setupRequired && libraryCount === 0}
-        <div class="divider">Music folder (optional)</div>
-        <label>
-          <span>Library Name</span>
-          <input type="text" bind:value={libraryName} placeholder="Music" />
-        </label>
-        <label>
-          <span>Folder Path</span>
-          <input type="text" bind:value={libraryPath} placeholder="/music" />
-        </label>
-      {/if}
-
-      <button class="submit" type="submit" disabled={busy}>
-        {#if busy}
-          Working...
-        {:else if createdOwner}
-          {libraryPath.trim() ? 'Add Library' : 'Continue'}
-        {:else if setupRequired}
-          Create Owner Account
-        {:else if mode === 'register'}
-          Create Account
-        {:else}
-          Sign In
-        {/if}
-      </button>
-    </form>
-
+    </button>
     {#if !setupRequired}
-      <div class="toggle">
-        {#if mode === 'login'}
-          <button type="button" class="link-btn" onclick={() => { mode = 'register'; error = null; lockedUntil = 0; }}>
-            Have an invite code? Register
-          </button>
-        {:else}
-          <button type="button" class="link-btn" onclick={() => { mode = 'login'; error = null; lockedUntil = 0; }}>
-            Already have an account? Sign in
-          </button>
-        {/if}
-      </div>
+      <button
+        type="button"
+        class="text-btn"
+        onclick={() => {
+          mode = mode === 'login' ? 'register' : 'login';
+          error = null;
+          lockedUntil = 0;
+        }}
+      >{mode === 'login' ? 'Use an invite code' : 'Sign in'}</button>
     {/if}
-  </div>
-</div>
+  </form>
+</main>
 
 <style>
-  .auth-wrap {
-    min-height: 100vh;
+  main {
     display: grid;
-    place-items: center;
+    height: 100%;
     padding: 24px;
-    background: radial-gradient(circle at top center, var(--accent-soft), transparent 48%), var(--bg);
+    background: radial-gradient(circle at top right, var(--soft), transparent 60%), var(--bg);
   }
-  .auth-card {
-    width: 100%;
-    max-width: 410px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 28px;
+  form {
     display: flex;
     flex-direction: column;
-    gap: 18px;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-  }
-  .logo {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
+    gap: 16px;
+    width: 100%;
+    max-width: 340px;
+    margin: auto;
   }
   h1 {
-    margin: 0;
-    font-size: 1.4rem;
-    letter-spacing: -0.02em;
-  }
-  .err {
-    padding: 10px 12px;
-    border-radius: 9px;
-    background: var(--danger-bg);
-    border: 1px solid var(--danger-border);
-    color: var(--danger);
-    font-size: 0.85rem;
-  }
-  .form {
+    --icon: 28px;
     display: flex;
-    flex-direction: column;
+    align-items: center;
     gap: 12px;
+    margin: 0 0 8px;
+    font-size: 25px;
+    font-weight: 700;
   }
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 0.82rem;
-    color: var(--text-muted);
-  }
-  input {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 10px 12px;
-    border-radius: 9px;
-    font-size: 0.92rem;
-    outline: none;
-  }
-  input:focus {
-    border-color: var(--accent);
-  }
-  .divider {
-    margin-top: 6px;
-    font-size: 0.76rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
+  h1 :global(svg) {
+    color: var(--accent);
   }
   .submit {
-    margin-top: 6px;
-    border: none;
-    cursor: pointer;
+    height: 46px;
+    margin-top: 8px;
     background: var(--accent);
-    color: #091018;
+    border-radius: 4px;
+    color: var(--on-accent);
     font-weight: 700;
-    padding: 11px 16px;
-    border-radius: 10px;
-    font-size: 0.94rem;
-  }
-  .submit:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-  .toggle {
     text-align: center;
   }
-  .link-btn {
-    background: none;
-    border: none;
-    color: var(--accent);
-    cursor: pointer;
-    font-size: 0.85rem;
+  .submit:focus-visible {
+    outline-offset: 2px;
+  }
+  .text-btn {
+    align-self: center;
   }
 </style>

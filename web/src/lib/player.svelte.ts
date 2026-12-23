@@ -1,4 +1,5 @@
 import { api, type LyricsResponse, type StreamQuality, type Track } from './api';
+import { appearance } from './appearance.svelte';
 import {
   appendTracks,
   createOrder,
@@ -18,6 +19,12 @@ import { PlayOutbox, newEventId, type PlayEvent } from './playOutbox';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+/** The list that is playing. */
+export interface PlaySource {
+  page: string;
+  name: string;
+}
+
 export const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
 export const EQ_PRESETS: Record<string, number[]> = {
@@ -30,73 +37,6 @@ export const EQ_PRESETS: Record<string, number[]> = {
 
 const PRELOAD_SECS = 12;
 const MIN_LISTENED_MS = 8000;
-
-let accentRequestSeq = 0;
-
-function applyAccentColor(hex: string, rgb: [number, number, number]) {
-  const root = document.documentElement;
-  root.style.setProperty('--accent', hex);
-  root.style.setProperty('--accent-soft', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.16)`);
-}
-
-function resetAccentColor() {
-  accentRequestSeq += 1;
-  document.documentElement.style.removeProperty('--accent');
-  document.documentElement.style.removeProperty('--accent-soft');
-}
-
-function extractAccentFromCover(url: string) {
-  const reqId = ++accentRequestSeq;
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    if (reqId !== accentRequestSeq) return;
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = 16;
-      canvas.height = 16;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, 16, 16);
-      const { data } = ctx.getImageData(0, 0, 16, 16);
-
-      let bestR = 76;
-      let bestG = 201;
-      let bestB = 240;
-      let bestScore = -1;
-
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        const max = Math.max(r, g, b);
-        const min = Math.min(r, g, b);
-        const sat = max === 0 ? 0 : (max - min) / max;
-        const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-        const score = sat * 2.0 + (1 - Math.abs(luma - 0.58));
-        if (luma > 0.18 && luma < 0.92 && score > bestScore) {
-          bestScore = score;
-          bestR = r;
-          bestG = g;
-          bestB = b;
-        }
-      }
-
-      const boost = Math.max(1, 140 / Math.max(bestR, bestG, bestB, 1));
-      const r = Math.min(255, Math.round(bestR * boost));
-      const g = Math.min(255, Math.round(bestG * boost));
-      const b = Math.min(255, Math.round(bestB * boost));
-      const hex = `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
-      applyAccentColor(hex, [r, g, b]);
-    } catch {
-      if (reqId === accentRequestSeq) resetAccentColor();
-    }
-  };
-  img.onerror = () => {
-    if (reqId === accentRequestSeq) resetAccentColor();
-  };
-  img.src = url;
-}
 
 function readStoredBool(key: string, fallback: boolean): boolean {
   try {
@@ -159,6 +99,7 @@ class PlayerStore {
   index = $derived(this.order.index);
   shuffle = $derived(this.order.natural !== null);
   currentTrack = $derived<Track | null>(this.order.entries[this.order.index]?.track ?? null);
+  source = $state.raw<PlaySource | null>(null);
   playing = $state<boolean>(false);
   currentTime = $state<number>(0);
   duration = $state<number>(0);
@@ -275,7 +216,7 @@ class PlayerStore {
       el.addEventListener('error', () => {
         if (deckIdx !== this.activeDeck || !this.currentTrack) return;
         this.playing = false;
-        this.error = 'Playback failed for this track';
+        this.error = 'This song cannot be played';
         void this.reportNowPlaying(false);
         this.updateMediaSessionState();
       });
@@ -410,11 +351,7 @@ class PlayerStore {
   }
 
   private updateMediaMetadata(track: Track) {
-    if (track.has_cover) {
-      extractAccentFromCover(api.coverUrl(track.id, 128, track.cover_hash));
-    } else {
-      resetAccentColor();
-    }
+    appearance.followCover(track.has_cover ? api.coverUrl(track.id, 128, track.cover_hash) : null);
 
     if (!('mediaSession' in navigator)) return;
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -766,14 +703,16 @@ class PlayerStore {
     this.activeAudio.pause();
   }
 
-  playList(tracks: Track[], startIndex = 0) {
+  playList(tracks: Track[], startIndex = 0, source: PlaySource | null = null) {
     if (tracks.length === 0) return;
+    this.source = source;
     this.flushPlayEvent(false, true);
     this.startTrack(createOrder(tracks, startIndex, this.shuffle), true);
   }
 
-  playShuffled(tracks: Track[]) {
+  playShuffled(tracks: Track[], source: PlaySource | null = null) {
     if (tracks.length === 0) return;
+    this.source = source;
     this.flushPlayEvent(false, true);
     const start = Math.floor(Math.random() * tracks.length);
     this.startTrack(createOrder(tracks, start, true), true);
@@ -785,18 +724,14 @@ class PlayerStore {
     void this.reportNowPlaying(false);
   }
 
-  enqueue(track: Track) {
-    this.enqueueAll([track]);
-  }
-
-  enqueueAll(tracks: Track[]) {
+  enqueue(tracks: Track[]) {
     if (this.currentTrack) this.order = appendTracks(this.order, tracks);
-    else this.playList(tracks, 0);
+    else this.playList(tracks);
   }
 
-  playNext(track: Track) {
-    if (this.currentTrack) this.order = insertNext(this.order, track);
-    else this.playList([track], 0);
+  playNext(tracks: Track[]) {
+    if (this.currentTrack) this.order = insertNext(this.order, tracks);
+    else this.playList(tracks);
   }
 
   playIndex(idx: number) {
@@ -1060,6 +995,10 @@ class PlayerStore {
     }
   }
 
+  setFavorite(trackId: string, value: boolean) {
+    this.updateTracks((t) => (t.id === trackId ? { ...t, is_favorite: value } : t));
+  }
+
   updateTrack(updated: Track) {
     this.updateTracks((t) => (t.id === updated.id ? updated : t));
     if (this.currentTrack?.id === updated.id) {
@@ -1095,6 +1034,7 @@ class PlayerStore {
   private resetPlayback() {
     this.cancelReport();
     this.order = emptyOrder(this.shuffle);
+    this.source = null;
     this.planned = null;
     this.preloadedId = null;
     if (this.decks) {
@@ -1123,7 +1063,7 @@ class PlayerStore {
         // ignore
       }
     }
-    resetAccentColor();
+    appearance.followCover(null);
   }
 
   removeTrackById(trackId: string) {

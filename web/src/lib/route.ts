@@ -1,17 +1,20 @@
 export const TABS = [
-  'home',
   'songs',
+  'playlists',
+  'queue',
   'artists',
   'albums',
   'folders',
-  'playlists',
   'stats',
-  'import',
-  'libraries',
+  'add',
   'settings',
 ] as const;
 
 export type Tab = (typeof TABS)[number];
+
+export const SETTINGS_PAGES = ['libraries', 'status', 'users', 'invites', 'keys'] as const;
+
+export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 
 export interface AlbumRef {
   artist: string;
@@ -21,12 +24,14 @@ export interface AlbumRef {
 
 export interface Route {
   tab: Tab;
+  /** Filter of the shown list. */
   query?: string;
   artist?: string;
   album?: AlbumRef;
   folder?: string;
   /** Id of a playlist or kind of a smart playlist. */
   playlist?: string;
+  settings?: SettingsPage;
 }
 
 function decode(part: string): string {
@@ -37,8 +42,8 @@ function decode(part: string): string {
   }
 }
 
-/** `#/songs?q=x`, `#/artists/Name`, `#/albums/Artist/Name`, `#/folders/a/b`, `#/playlists/id` */
-export function formatRoute(route: Route): string {
+/** The address without the filter. */
+export function pageOf(route: Route): string {
   const parts: string[] = [route.tab];
   if (route.artist !== undefined) parts.push(route.artist);
   if (route.album) {
@@ -47,23 +52,32 @@ export function formatRoute(route: Route): string {
   }
   if (route.folder) parts.push(...route.folder.split('/').filter(Boolean));
   if (route.playlist) parts.push(route.playlist);
-  const query = route.query ? `?q=${encodeURIComponent(route.query)}` : '';
-  return `#/${parts.map(encodeURIComponent).join('/')}${query}`;
+  if (route.settings) parts.push(route.settings);
+  return `#/${parts.map(encodeURIComponent).join('/')}`;
+}
+
+/** `#/songs?q=x`, `#/artists/Name`, `#/albums/Artist/Name`, `#/folders/a/b`, `#/playlists/id` */
+export function formatRoute(route: Route): string {
+  return pageOf(route) + (route.query ? `?q=${encodeURIComponent(route.query)}` : '');
+}
+
+function parsePage(path: string): Route {
+  const [name, ...rest] = path.split('/').map(decode);
+  const tab = TABS.find((t) => t === name) ?? 'songs';
+  if (rest.length > 0) {
+    if (tab === 'artists') return { tab, artist: rest[0] };
+    if (tab === 'albums') return { tab, album: { artist: rest[0], name: rest[1] ?? null } };
+    if (tab === 'folders') return { tab, folder: rest.join('/') };
+    if (tab === 'playlists') return { tab, playlist: rest[0] };
+    const settings = SETTINGS_PAGES.find((p) => p === rest[0]);
+    if (tab === 'settings' && settings) return { tab, settings };
+  }
+  return { tab: tab === 'playlists' ? 'songs' : tab };
 }
 
 export function parseRoute(hash: string): Route {
   const [path, search = ''] = hash.replace(/^#\/?/, '').split('?', 2);
-  const [name, ...rest] = path.split('/').map(decode);
-  const tab = TABS.find((t) => t === name) ?? 'songs';
-  if (tab === 'songs') {
-    const query = new URLSearchParams(search).get('q');
-    return query ? { tab, query } : { tab };
-  }
-  if (tab === 'artists' && rest.length > 0) return { tab, artist: rest[0] };
-  if (tab === 'albums' && rest.length > 0) {
-    return { tab, album: { artist: rest[0], name: rest[1] ?? null } };
-  }
-  if (tab === 'folders' && rest.length > 0) return { tab, folder: rest.join('/') };
-  if (tab === 'playlists' && rest.length > 0) return { tab, playlist: rest[0] };
-  return { tab };
+  const route = parsePage(path);
+  const query = new URLSearchParams(search).get('q');
+  return query ? { ...route, query } : route;
 }

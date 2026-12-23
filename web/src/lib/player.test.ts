@@ -139,7 +139,8 @@ beforeEach(() => {
   vi.stubGlobal('removeEventListener', () => {});
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('document', {
-    documentElement: { style: { setProperty() {}, removeProperty() {} } },
+    documentElement: { style: { setProperty() {} }, dataset: {} },
+    querySelector: () => null,
   });
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => store.get(k) ?? null,
@@ -221,7 +222,7 @@ describe('queue', () => {
     player.removeFromQueue(3);
     player.removeFromQueue(2);
     player.removeFromQueue(1);
-    player.enqueue(track('late'));
+    player.enqueue([track('late')]);
     deck.finish();
     await flush();
     expect(player.currentTrack?.id).toBe('late');
@@ -237,7 +238,7 @@ describe('queue', () => {
     deck.duration = 6;
     deck.fire('loadedmetadata');
     deck.playTo(4);
-    player.playNext(track('wish'));
+    player.playNext([track('wish')]);
     deck.finish();
     await flush();
     expect(player.currentTrack?.id).toBe('wish');

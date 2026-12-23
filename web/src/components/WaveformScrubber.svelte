@@ -10,6 +10,10 @@
     onScrub?: (sec: number | null) => void;
   }
 
+  const BAR_WIDTH = 2.5;
+  const BAR_GAP = 1.5;
+  const COLOR_FADE_MS = 650;
+
   let { peaks, currentTime, duration, onSeek, onScrub }: Props = $props();
   let canvasEl: HTMLCanvasElement | null = $state(null);
   let hoverRatio = $state<number | null>(null);
@@ -35,13 +39,23 @@
     return () => ro.disconnect();
   });
 
-  // The canvas reads its colours from CSS variables, which change with theme and cover.
+  // The canvas reads its colors from CSS variables. They change with theme and cover, slowly.
   $effect(() => {
+    let frame = 0;
     const observer = new MutationObserver(() => {
-      redraw += 1;
+      cancelAnimationFrame(frame);
+      const until = performance.now() + COLOR_FADE_MS;
+      const step = () => {
+        redraw += 1;
+        if (performance.now() < until) frame = requestAnimationFrame(step);
+      };
+      step();
     });
     observer.observe(document.documentElement, { attributeFilter: ['style', 'data-theme'] });
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   });
 
   $effect(() => {
@@ -61,39 +75,41 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const bars = peaks && peaks.length > 0 ? peaks : Array.from({ length: 80 }, () => 0.25);
     const styles = getComputedStyle(document.documentElement);
-    const accent = styles.getPropertyValue('--accent').trim() || '#4cc9f0';
-    const inactive = styles.getPropertyValue('--wave-inactive').trim() || 'rgba(255, 255, 255, 0.18)';
-    const hoverColor = styles.getPropertyValue('--wave-hover').trim() || 'rgba(255, 255, 255, 0.45)';
-    const gap = 1.5;
-    const barW = Math.max(1.5, (width - gap * (bars.length - 1)) / bars.length);
+    const played = styles.getPropertyValue('--accent');
+    const idle = styles.getPropertyValue('--idle');
+    const hovered = styles.getPropertyValue('--muted');
+    const bars = Math.floor((width + BAR_GAP) / (BAR_WIDTH + BAR_GAP));
 
-    for (let i = 0; i < bars.length; i++) {
-      const ratio = (i + 0.5) / bars.length;
-      const amp = Math.max(0.1, Math.min(1, bars[i]));
-      const h = Math.max(3, amp * (height - 4));
-      const x = i * (barW + gap);
-      const y = (height - h) / 2;
-
-      if (ratio <= progress) {
-        ctx.fillStyle = accent;
-      } else if (hoverRatio !== null && ratio <= hoverRatio) {
-        ctx.fillStyle = hoverColor;
-      } else {
-        ctx.fillStyle = inactive;
-      }
-      ctx.beginPath();
-      ctx.roundRect(x, y, barW, h, 2);
-      ctx.fill();
+    for (let i = 0; i < bars; i++) {
+      const ratio = (i + 0.5) / bars;
+      const h = Math.max(2, peakAt(i, bars) * height * 0.96);
+      if (ratio <= progress) ctx.fillStyle = played;
+      else ctx.fillStyle = hoverRatio !== null && ratio <= hoverRatio ? hovered : idle;
+      ctx.fillRect(i * (BAR_WIDTH + BAR_GAP), (height - h) / 2, BAR_WIDTH, h);
     }
   });
+
+  /** The highest peak in the share of one bar. */
+  function peakAt(bar: number, bars: number): number {
+    if (!peaks || peaks.length === 0) return 0.25;
+    const from = Math.floor((bar / bars) * peaks.length);
+    const to = Math.max(from + 1, Math.floor(((bar + 1) / bars) * peaks.length));
+    return Math.min(1, Math.max(...peaks.slice(from, to)));
+  }
 
   function ratioFromEvent(e: PointerEvent): number {
     if (!canvasEl) return 0;
     const rect = canvasEl.getBoundingClientRect();
     if (rect.width <= 0) return 0;
     return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
+    if (!step || duration <= 0) return;
+    e.preventDefault();
+    onSeek(Math.max(0, Math.min(duration, currentTime + step)));
   }
 
   function handlePointerDown(e: PointerEvent) {
@@ -136,6 +152,7 @@
 <canvas
   bind:this={canvasEl}
   class="wave"
+  onkeydown={handleKeydown}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={finishDrag}
@@ -145,7 +162,7 @@
   }}
   role="slider"
   tabindex="0"
-  aria-label="Waveform seek bar"
+  aria-label="Position"
   aria-valuemin={0}
   aria-valuemax={Math.round(duration)}
   aria-valuenow={Math.round(progress * duration)}
@@ -155,7 +172,7 @@
 <style>
   .wave {
     width: 100%;
-    height: 30px;
+    height: 56px;
     cursor: pointer;
     display: block;
     touch-action: none;

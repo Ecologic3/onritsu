@@ -130,7 +130,7 @@ describe('shuffle', () => {
 describe('queue edits', () => {
   it('play next really plays next, shuffled or not', () => {
     for (const shuffle of [false, true]) {
-      const order = insertNext(createOrder(songs(6), 2, shuffle, seeded(4)), 'x');
+      const order = insertNext(createOrder(songs(6), 2, shuffle, seeded(4)), ['x']);
       const next = nextOrder(order, false)!;
       expect(current(next)).toBe('x');
       expect(names(unshuffleOrder(order))).toEqual(['s0', 's1', 's2', 'x', 's3', 's4', 's5']);

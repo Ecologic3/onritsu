@@ -11,6 +11,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "devDependencies": {
+    "@fontsource/roboto": "4.5.8",
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
     "svelte": "^5.29.0",
     "svelte-check": "^4.1.6",

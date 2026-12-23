@@ -151,16 +151,19 @@ export function jumpTo<T>(order: PlayOrder<T>, target: number): PlayOrder<T> {
   return { ...order, entries, index, played };
 }
 
-export function insertNext<T>(order: PlayOrder<T>, track: T): PlayOrder<T> {
-  const entry = makeEntry(track);
-  const entries = [...order.entries];
-  entries.splice(order.index + 1, 0, entry);
+export function insertNext<T>(order: PlayOrder<T>, tracks: T[]): PlayOrder<T> {
+  const added = tracks.map(makeEntry);
+  const { entries, index } = order;
   let natural = order.natural;
   if (natural) {
-    const at = natural.indexOf(order.entries[order.index]?.key) + 1;
-    natural = [...natural.slice(0, at), entry.key, ...natural.slice(at)];
+    const at = natural.indexOf(entries[index]?.key) + 1;
+    natural = [...natural.slice(0, at), ...added.map((e) => e.key), ...natural.slice(at)];
   }
-  return { ...order, entries, natural };
+  return {
+    ...order,
+    entries: [...entries.slice(0, index + 1), ...added, ...entries.slice(index + 1)],
+    natural,
+  };
 }
 
 export function appendTracks<T>(order: PlayOrder<T>, tracks: T[]): PlayOrder<T> {
