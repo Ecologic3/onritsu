@@ -107,7 +107,7 @@ jobs:
         run: ./gradlew :app:lintRelease :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
       - name: Release APK contains the JNI library
         run: |
-          unzip -l android/app/build/outputs/apk/release/app-release-unsigned.apk > apk.txt
+          unzip -l android/app/build/outputs/apk/release/*.apk > apk.txt
           for abi in arm64-v8a armeabi-v7a x86_64; do
             grep -q "lib/$abi/libonritsu_core_ffi.so" apk.txt || { echo "::error::no JNI library for $abi"; exit 1; }
           done
