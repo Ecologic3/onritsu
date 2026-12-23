@@ -63,6 +63,7 @@ pub struct ArtistSummary {
     pub track_count: i64,
     pub album_count: i64,
     pub cover_track_id: Option<String>,
+    pub cover_hash: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -73,6 +74,7 @@ pub struct AlbumSummary {
     pub track_count: i64,
     pub total_duration_ms: i64,
     pub cover_track_id: Option<String>,
+    pub cover_hash: Option<String>,
     pub is_singles: bool,
 }
 
@@ -216,7 +218,8 @@ pub async fn list_tracks(
                        COALESCE(t.album, '') COLLATE NOCASE ASC,
                        COALESCE(t.disc_number, 0) ASC,
                        COALESCE(t.track_number, 0) ASC,
-                       t.title COLLATE NOCASE ASC
+                       t.title COLLATE NOCASE ASC,
+                       t.id ASC
               LIMIT ? OFFSET ?",
         );
         values.push(limit.into());
@@ -578,14 +581,18 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
 
     let res = state.db.with_conn(|c| {
         let sql = format!(
-            "SELECT artist,
-                    COUNT(*) AS track_count,
-                    COUNT(DISTINCT NULLIF(album, '')) AS album_count,
-                    MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
-             FROM tracks
-             WHERE missing_since IS NULL AND library_id IN ({})
-             GROUP BY artist
-             ORDER BY artist COLLATE NOCASE ASC",
+            "SELECT a.artist, a.track_count, a.album_count, a.cover_track_id, c.cover_hash
+             FROM (
+                 SELECT artist,
+                        COUNT(*) AS track_count,
+                        COUNT(DISTINCT NULLIF(album, '')) AS album_count,
+                        MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
+                 FROM tracks
+                 WHERE missing_since IS NULL AND library_id IN ({})
+                 GROUP BY artist
+             ) a
+             LEFT JOIN tracks c ON c.id = a.cover_track_id
+             ORDER BY a.artist COLLATE NOCASE ASC, a.artist ASC",
             in_clause(allowed_libs.len())
         );
         let values: Vec<rusqlite::types::Value> = allowed_libs.into_iter().map(Into::into).collect();
@@ -596,6 +603,7 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
                 track_count: r.get(1)?,
                 album_count: r.get(2)?,
                 cover_track_id: r.get(3)?,
+                cover_hash: r.get(4)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -622,17 +630,22 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
 
     let res = state.db.with_conn(|c| {
         let sql = format!(
-            "SELECT COALESCE(NULLIF(TRIM(album), ''), 'Singles') AS album_name,
-                    COALESCE(NULLIF(album_artist, ''), artist) AS display_artist,
-                    MAX(year) AS year,
-                    COUNT(*) AS track_count,
-                    SUM(duration_ms) AS total_duration_ms,
-                    MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id,
-                    CASE WHEN album IS NULL OR TRIM(album) = '' THEN 1 ELSE 0 END AS is_singles
-             FROM tracks
-             WHERE missing_since IS NULL AND library_id IN ({})
-             GROUP BY album_name, display_artist, is_singles
-             ORDER BY album_name COLLATE NOCASE ASC, display_artist COLLATE NOCASE ASC, is_singles ASC",
+            "SELECT a.album_name, a.display_artist, a.year, a.track_count, a.total_duration_ms,
+                    a.cover_track_id, a.is_singles, c.cover_hash
+             FROM (
+                 SELECT COALESCE(NULLIF(TRIM(album), ''), 'Singles') AS album_name,
+                        COALESCE(NULLIF(album_artist, ''), artist) AS display_artist,
+                        MAX(year) AS year,
+                        COUNT(*) AS track_count,
+                        SUM(duration_ms) AS total_duration_ms,
+                        MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id,
+                        CASE WHEN album IS NULL OR TRIM(album) = '' THEN 1 ELSE 0 END AS is_singles
+                 FROM tracks
+                 WHERE missing_since IS NULL AND library_id IN ({})
+                 GROUP BY album_name, display_artist, is_singles
+             ) a
+             LEFT JOIN tracks c ON c.id = a.cover_track_id
+             ORDER BY a.album_name COLLATE NOCASE ASC, a.display_artist COLLATE NOCASE ASC, a.is_singles ASC",
             in_clause(allowed_libs.len())
         );
         let values: Vec<rusqlite::types::Value> = allowed_libs.into_iter().map(Into::into).collect();
@@ -646,6 +659,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
                 total_duration_ms: r.get(4)?,
                 cover_track_id: r.get(5)?,
                 is_singles: r.get::<_, i64>(6)? != 0,
+                cover_hash: r.get(7)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -753,5 +767,320 @@ pub async fn list_folders(
         )
             .into_response(),
         Err(err) => internal_error("folder query", err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::library::{create_library, scan_library};
+    use crate::tests::{json_body, minimal_wav_bytes, register_member, send, setup_owner_bearer, test_state};
+    use crate::{AppState, build_app};
+    use axum::Router;
+    use axum::http::StatusCode;
+    use base64::Engine;
+    use onritsu_core::read_track_metadata;
+    use rusqlite::params;
+    use serde_json::{Value, json};
+    use std::io::Cursor;
+    use std::path::Path;
+    use tempfile::{TempDir, tempdir};
+
+    struct Server {
+        _data: TempDir,
+        music: TempDir,
+        state: AppState,
+        app: Router,
+        token: String,
+        library: String,
+    }
+
+    /// Starts with a scanned library that holds `files`, copied from the test fixtures.
+    async fn server_with(files: &[(&str, &str)]) -> Server {
+        let (data, state) = test_state();
+        let app = build_app(state.clone());
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let music = tempdir().unwrap();
+        for (fixture, path) in files {
+            let path = music.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if *fixture == "wav" {
+                std::fs::write(path, minimal_wav_bytes()).unwrap();
+            } else {
+                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures");
+                std::fs::copy(fixtures.join(fixture), path).unwrap();
+            }
+        }
+        let library = create_library(&state.db, "Music", music.path(), None, true).unwrap().id;
+        scan_library(&state.db, &state.config.cache_dir(), &library).unwrap();
+        Server {
+            _data: data,
+            music,
+            state,
+            app,
+            token,
+            library,
+        }
+    }
+
+    impl Server {
+        async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+            self.call_as(&self.token, method, uri, body).await
+        }
+
+        async fn call_as(&self, token: &str, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+            let uri = format!("/api/v1{uri}");
+            let res = send(&self.app, method, &uri, Some(token), None, body).await;
+            let status = res.status();
+            let json = if status == StatusCode::NO_CONTENT { Value::Null } else { json_body(res).await };
+            (status, json)
+        }
+
+        async fn get(&self, uri: &str) -> Value {
+            let (status, json) = self.call("GET", uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {json}");
+            json
+        }
+
+        fn track_id(&self, rel_path: &str) -> String {
+            self.state
+                .db
+                .with_conn(|c| {
+                    c.query_row("SELECT id FROM tracks WHERE rel_path = ?1", params![rel_path], |r| r.get(0))
+                })
+                .unwrap()
+        }
+    }
+
+    fn paths(json: &Value) -> Vec<&str> {
+        let tracks = json["tracks"].as_array().unwrap();
+        tracks.iter().map(|t| t["rel_path"].as_str().unwrap()).collect()
+    }
+
+    fn png(size: u32) -> Vec<u8> {
+        let mut seed = 1u32;
+        let img = image::RgbImage::from_fn(size, size, |_, _| {
+            image::Rgb(std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            }))
+        });
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[tokio::test]
+    async fn missing_tracks_are_hidden_everywhere() {
+        let s = server_with(&[("tagged.flac", "Gone/a.flac"), ("wav", "b.wav")]).await;
+        let id = s.track_id("Gone/a.flac");
+        assert_eq!(s.get("/tracks").await["count"], 2);
+        assert_eq!(s.get("/artists").await["artists"].as_array().unwrap().len(), 2);
+
+        std::fs::remove_file(s.music.path().join("Gone/a.flac")).unwrap();
+        scan_library(&s.state.db, &s.state.config.cache_dir(), &s.library).unwrap();
+        assert_eq!(paths(&s.get("/tracks").await), ["b.wav"]);
+        assert_eq!(s.get("/artists").await["artists"].as_array().unwrap().len(), 1);
+        assert_eq!(s.get("/albums").await["albums"].as_array().unwrap().len(), 1);
+        let root = s.get("/folders").await;
+        assert_eq!((root["folders"].as_array().unwrap().len(), paths(&root)), (0, vec!["b.wav"]));
+        assert_eq!(s.get("/libraries").await["libraries"][0]["track_count"], 1);
+
+        let uri = format!("/tracks/{id}");
+        for (method, body) in [("GET", None), ("PATCH", Some(json!({ "title": "x" }))), ("DELETE", None)] {
+            let (status, json) = s.call(method, &uri, body).await;
+            assert_eq!((status, &json["error"]), (StatusCode::NOT_FOUND, &json!("track_not_found")), "{method}");
+        }
+        assert_eq!(s.track_id("Gone/a.flac"), id);
+    }
+
+    #[tokio::test]
+    async fn pages_of_equal_tracks_neither_repeat_nor_skip() {
+        let files: Vec<(&str, String)> = (0..9).map(|n| ("tagged.mp3", format!("{n}/same.mp3"))).collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(f, p)| (*f, p.as_str())).collect();
+        let s = server_with(&files).await;
+        let mut seen = Vec::new();
+        for offset in 0..9 {
+            let page = s.get(&format!("/tracks?limit=1&offset={offset}")).await;
+            seen.push(page["tracks"][0]["id"].as_str().unwrap().to_string());
+        }
+        assert!(seen.is_sorted() && seen.windows(2).all(|w| w[0] != w[1]), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn folders_match_names_exactly() {
+        let s = server_with(&[
+            ("wav", "100%/a.wav"),
+            ("wav", "100x/b.wav"),
+            ("wav", "a_b/c.wav"),
+            ("wav", "a_b/Čaj/d.wav"),
+            ("wav", "a_b/Čaj/e.wav"),
+            ("wav", "axb/f.wav"),
+            ("wav", "A_B/g.wav"),
+            ("wav", "a_b0.wav"),
+            ("wav", "a_b.wav"),
+        ])
+        .await;
+        let root = s.get("/folders").await;
+        let names: Vec<&str> =
+            root["folders"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["100%", "100x", "A_B", "a_b", "axb"]);
+        assert_eq!(root["folders"][3]["track_count"], 3);
+        assert_eq!(paths(&root), ["a_b.wav", "a_b0.wav"]);
+
+        let sub = s.get("/folders?path=a_b/").await;
+        assert_eq!(sub["path"], "a_b");
+        assert_eq!(sub["folders"], json!([{ "name": "Čaj", "path": "a_b/Čaj", "track_count": 2 }]));
+        assert_eq!(paths(&sub), ["a_b/c.wav"]);
+        assert_eq!(
+            paths(&s.get("/folders?path=a_b/%C4%8Caj").await),
+            ["a_b/Čaj/d.wav", "a_b/Čaj/e.wav"]
+        );
+        assert_eq!(paths(&s.get("/tracks?folder=100%25").await), ["100%/a.wav"]);
+        assert_eq!(s.get("/tracks?folder=a_b").await["count"], 3);
+    }
+
+    #[tokio::test]
+    async fn tag_edit_clears_and_keeps_fields() {
+        let s = server_with(&[("tagged.flac", "a.flac")]).await;
+        let uri = format!("/tracks/{}", s.track_id("a.flac"));
+        let filled = json!({
+            "album": "Album", "album_artist": "Band", "track_number": 3, "disc_number": 1,
+            "year": 1999, "genre": "Rock"
+        });
+        let (status, before) = s.call("PATCH", &uri, Some(filled.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        for (field, value) in filled.as_object().unwrap() {
+            assert_eq!(&before[field], value, "{field}");
+        }
+
+        let body = json!({
+            "title": "Edited",
+            "artist": null,
+            "clear_fields": ["album", "album_artist", "track_number", "disc_number", "year", "genre"]
+        });
+        let (status, after) = s.call("PATCH", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_eq!(after["title"], "Edited");
+        assert_eq!(after["artist"], before["artist"]);
+        assert_eq!(after["cover_hash"], before["cover_hash"]);
+        for field in ["album", "album_artist", "track_number", "disc_number", "year", "genre"] {
+            assert_eq!(after[field], Value::Null, "{field}");
+        }
+        let on_disk = read_track_metadata(&s.music.path().join("a.flac")).unwrap();
+        assert_eq!((on_disk.title.as_str(), on_disk.album, on_disk.year), ("Edited", None, None));
+
+        let (status, json) = s.call("PATCH", &uri, Some(json!({ "clear_fields": ["lyrics"] }))).await;
+        assert_eq!((status, &json["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_clear_field")));
+        let (status, json) = s.call("PATCH", &uri, Some(json!({ "clear_fields": null }))).await;
+        assert_eq!((status, &json["title"]), (StatusCode::OK, &json!("Edited")));
+    }
+
+    #[tokio::test]
+    async fn large_covers_are_stored_and_clearing_removes_them() {
+        let s = server_with(&[("wav", "a.wav"), ("tagged.flac", "b.flac")]).await;
+        let id = s.track_id("a.wav");
+        let uri = format!("/tracks/{id}");
+        let cover = png(1100);
+        assert!(cover.len() > 3 * 1024 * 1024);
+        let (status, edited) = s.call("PATCH", &uri, Some(json!({ "cover_base64": base64(&cover) }))).await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        let hash = edited["cover_hash"].as_str().unwrap().to_string();
+
+        // Artists and albums say which cover their track id stands for.
+        for (list, name) in [("artists", "Unknown Artist"), ("albums", "Singles")] {
+            let json = s.get(&format!("/{list}")).await;
+            let entry = json[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == name && e["artist"] != "Tester")
+                .unwrap();
+            assert_eq!((&entry["cover_track_id"], &entry["cover_hash"]), (&json!(id), &json!(hash)), "{list}");
+        }
+
+        let too_large = json!({ "cover_base64": "A".repeat(13 * 1024 * 1024) });
+        let (status, json) = s.call("PATCH", &uri, Some(too_large)).await;
+        assert_eq!((status, json), (StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "payload_too_large" })));
+        let (status, json) = s.call("PATCH", &uri, Some(json!({ "cover_base64": "bm90IGFuIGltYWdl" }))).await;
+        assert_eq!((status, &json["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_cover_image")));
+
+        let covers = s.state.config.cache_dir().join("covers");
+        let cached = || {
+            std::fs::read_dir(&covers)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(&hash))
+                .count()
+        };
+        assert!(cached() > 0);
+        let (status, cleared) = s.call("PATCH", &uri, Some(json!({ "clear_cover": true }))).await;
+        assert_eq!((status, &cleared["cover_hash"]), (StatusCode::OK, &Value::Null));
+        assert!(read_track_metadata(&s.music.path().join("a.wav")).unwrap().cover.is_none());
+        assert_eq!(cached(), 0);
+        let artists = s.get("/artists").await;
+        let entry = artists["artists"].as_array().unwrap().iter().find(|e| e["name"] == "Unknown Artist").unwrap();
+        assert_eq!((&entry["cover_track_id"], &entry["cover_hash"]), (&Value::Null, &Value::Null));
+    }
+
+    #[tokio::test]
+    async fn edits_need_write_access_and_a_library_that_is_there() {
+        let s = server_with(&[("tagged.mp3", "a.mp3"), ("audio.webm", "b.webm")]).await;
+        let (member, member_id) = register_member(&s.app, &s.token, "neon").await;
+        let uri = format!("/tracks/{}", s.track_id("a.mp3"));
+        let edit = |title: &str| Some(json!({ "title": title }));
+        for (method, body) in [("PATCH", edit("x")), ("DELETE", None)] {
+            assert_eq!(s.call_as(&member, method, &uri, body).await.0, StatusCode::FORBIDDEN);
+        }
+        s.state
+            .db
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO library_members (library_id, user_id, permission) VALUES (?1, ?2, 'write')",
+                    params![s.library, member_id],
+                )
+            })
+            .unwrap();
+        assert_eq!(s.call_as(&member, "PATCH", &uri, edit("Mine")).await.0, StatusCode::OK);
+
+        let webm = format!("/tracks/{}", s.track_id("b.webm"));
+        let (status, json) = s.call("PATCH", &webm, edit("x")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(json["error"], "tags_not_supported_for_format");
+
+        // A lost drive must not turn a deletion or an edit into lost data.
+        let away = s.music.path().with_extension("away");
+        std::fs::rename(s.music.path(), &away).unwrap();
+        for (method, body) in [("PATCH", edit("y")), ("DELETE", None)] {
+            let (status, json) = s.call(method, &uri, body).await;
+            assert_eq!((status, &json["error"]), (StatusCode::CONFLICT, &json!("library_unavailable")));
+        }
+        std::fs::rename(&away, s.music.path()).unwrap();
+        assert_eq!(s.get(&uri).await["title"], "Mine");
+        assert_eq!(s.call_as(&member, "DELETE", &uri, None).await.0, StatusCode::NO_CONTENT);
+        assert!(!s.music.path().join("a.mp3").exists());
+        assert_eq!(s.get("/tracks").await["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn skipped_plays_are_not_counted() {
+        let s = server_with(&[("wav", "a.wav")]).await;
+        let id = s.track_id("a.wav");
+        s.state
+            .db
+            .with_conn(|c| {
+                for (event, skipped) in [("1", 0), ("2", 1), ("3", 0)] {
+                    c.execute(
+                        "INSERT INTO play_events (id, user_id, track_id, started_at, listened_ms, duration_ms, skipped)
+                         SELECT ?1, u.id, ?2, 1, 1000, 1000, ?3 FROM users u",
+                        params![event, id, skipped],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(s.get(&format!("/tracks/{id}")).await["play_count"], 2);
     }
 }

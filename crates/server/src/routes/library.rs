@@ -657,3 +657,297 @@ pub async fn remove_library_member(
         Err(err) => internal_error("library members", err),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{json_body, minimal_wav_bytes, register_member, send, setup_owner_bearer, test_state};
+    use crate::build_app;
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use serde_json::{Value, json};
+    use tempfile::{TempDir, tempdir};
+    use tokio_util::io::ReaderStream;
+    use tower::ServiceExt;
+
+    struct Server {
+        _data: TempDir,
+        music: TempDir,
+        state: AppState,
+        app: Router,
+        token: String,
+        library: String,
+    }
+
+    async fn server() -> Server {
+        let (data, state) = test_state();
+        let app = build_app(state.clone());
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let music = tempdir().unwrap();
+        let library = create_library(&state.db, "Music", music.path(), None, true).unwrap().id;
+        Server {
+            _data: data,
+            music,
+            state,
+            app,
+            token,
+            library,
+        }
+    }
+
+    /// One part of a multipart body: field name, file name and content.
+    type Part<'a> = (&'a str, Option<&'a str>, &'a [u8]);
+
+    impl Server {
+        async fn call(&self, token: &str, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+            let uri = format!("/api/v1{uri}");
+            let res = send(&self.app, method, &uri, Some(token), None, body).await;
+            let status = res.status();
+            let json = if status == StatusCode::NO_CONTENT { Value::Null } else { json_body(res).await };
+            (status, json)
+        }
+
+        async fn upload_as(&self, token: &str, parts: &[Part<'_>]) -> (StatusCode, Value) {
+            let mut body = Vec::new();
+            for (name, file_name, content) in parts {
+                let file_name = file_name.map(|f| format!("; filename=\"{f}\"")).unwrap_or_default();
+                let head = format!(
+                    "--XX\r\nContent-Disposition: form-data; name=\"{name}\"{file_name}\r\n\r\n"
+                );
+                body.extend_from_slice(head.as_bytes());
+                body.extend_from_slice(content);
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(b"--XX--\r\n");
+            // Arrives piece by piece, as over a network.
+            let (mut client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move { client.write_all(&body).await });
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/libraries/{}/upload", self.library))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XX")
+                .body(Body::from_stream(ReaderStream::new(server)))
+                .unwrap();
+            let res = self.app.clone().oneshot(req).await.unwrap();
+            (res.status(), json_body(res).await)
+        }
+
+        async fn upload(&self, parts: &[Part<'_>]) -> (StatusCode, Value) {
+            self.upload_as(&self.token, parts).await
+        }
+
+        /// Everything below the library folder, hidden entries included.
+        fn files(&self) -> Vec<String> {
+            fn walk(dir: &StdPath, root: &StdPath, out: &mut Vec<String>) {
+                for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                    let path = entry.path();
+                    out.push(path.strip_prefix(root).unwrap().to_str().unwrap().to_string());
+                    if path.is_dir() {
+                        walk(&path, root, out);
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(self.music.path(), self.music.path(), &mut out);
+            out.sort();
+            out
+        }
+    }
+
+    /// A readable file that differs from other lengths of itself.
+    fn wav(extra_samples: usize) -> Vec<u8> {
+        let mut bytes = minimal_wav_bytes();
+        bytes.resize(bytes.len() + extra_samples * 2, 0);
+        let data = (bytes.len() - 44) as u32;
+        bytes[4..8].copy_from_slice(&(data + 36).to_le_bytes());
+        bytes[40..44].copy_from_slice(&data.to_le_bytes());
+        bytes
+    }
+
+    #[tokio::test]
+    async fn upload_never_replaces_a_file() {
+        let s = server().await;
+        let original = wav(0);
+        std::fs::write(s.music.path().join("song.wav"), &original).unwrap();
+
+        let other = wav(100);
+        let (status, json) = s.upload(&[("file", Some("song.wav"), &other)]).await;
+        assert_eq!((status, &json["uploaded"]), (StatusCode::CREATED, &json!(["song (2).wav"])), "{json}");
+        assert_eq!(json["scan"]["added"], 2);
+        assert_eq!(std::fs::read(s.music.path().join("song.wav")).unwrap(), original);
+        assert_eq!(std::fs::read(s.music.path().join("song (2).wav")).unwrap(), other);
+
+        for content in [&original, &other] {
+            let (status, json) = s.upload(&[("file", Some("song.wav"), content)]).await;
+            assert_eq!((status, &json["uploaded"]), (StatusCode::OK, &json!([])), "{json}");
+            assert_eq!(json["duplicates"].as_array().unwrap().len(), 1);
+        }
+        assert_eq!(s.files(), ["song (2).wav", "song.wav"]);
+
+        // The same name twice in one request.
+        let (a, b) = (wav(10), wav(20));
+        let (_, json) = s
+            .upload(&[("subfolder", None, b"New"), ("file", Some("x.wav"), &a), ("file", Some("x.wav"), &b)])
+            .await;
+        assert_eq!(json["uploaded"], json!(["New/x.wav", "New/x (2).wav"]));
+    }
+
+    #[tokio::test]
+    async fn broken_uploads_are_reported_and_leave_nothing_behind() {
+        let s = server().await;
+        let good = wav(0);
+        let (status, json) = s
+            .upload(&[("file", Some("broken.mp3"), b"not audio"), ("file", Some("notes.txt"), b"text")])
+            .await;
+        assert_eq!((status, &json["error"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("no_valid_audio")));
+        assert_eq!(
+            json["failed_details"],
+            json!([
+                { "name": "notes.txt", "error": "unsupported_format" },
+                { "name": "broken.mp3", "error": "unreadable_audio" }
+            ])
+        );
+        assert!(s.files().is_empty());
+
+        let (status, json) = s
+            .upload(&[("file", Some("broken.flac"), b"fLaC"), ("file", Some("good.wav"), &good)])
+            .await;
+        assert_eq!((status, &json["uploaded"]), (StatusCode::CREATED, &json!(["good.wav"])));
+        assert_eq!(json["failed"], json!(["broken.flac"]));
+        assert_eq!(s.files(), ["good.wav"]);
+    }
+
+    #[tokio::test]
+    async fn upload_over_the_size_limit_is_an_error() {
+        let s = server().await;
+        let good = wav(0);
+        let huge = vec![0u8; 257 * 1024 * 1024];
+        let (status, json) = s.upload(&[("file", Some("a.wav"), &good), ("file", Some("huge.wav"), &huge)]).await;
+        assert_eq!((status, &json["uploaded"]), (StatusCode::CREATED, &json!(["a.wav"])), "{json}");
+        assert_eq!(json["failed_details"], json!([{ "name": "huge.wav", "error": "too_large" }]));
+
+        let (status, json) = s.upload(&[("file", Some("huge.wav"), &huge)]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(json["failed_details"][0]["error"], "too_large");
+        assert_eq!(s.files(), ["a.wav"]);
+    }
+
+    #[tokio::test]
+    async fn uploads_stay_inside_the_library() {
+        let s = server().await;
+        let good = wav(0);
+        for subfolder in ["../out", "a/../../out", "..\\out", ".hidden"] {
+            let (status, json) = s
+                .upload(&[("subfolder", None, subfolder.as_bytes()), ("file", Some("a.wav"), &good)])
+                .await;
+            assert_eq!((status, &json["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_subfolder")));
+        }
+        assert!(s.files().is_empty());
+        let (_, json) = s
+            .upload(&[("subfolder", None, b"/etc"), ("file", Some("../../evil.wav"), &good)])
+            .await;
+        assert_eq!(json["uploaded"], json!(["etc/evil.wav"]));
+        assert_eq!(s.files(), ["etc", "etc/evil.wav"]);
+    }
+
+    #[tokio::test]
+    async fn write_members_change_files_but_do_not_manage() {
+        let s = server().await;
+        let (member, member_id) = register_member(&s.app, &s.token, "neon").await;
+        let good = wav(0);
+        let base = format!("/libraries/{}", s.library);
+        let (scan, members) = (format!("{base}/scan"), format!("{base}/members"));
+
+        let flags = |json: &Value| {
+            let lib = &json["libraries"][0];
+            (lib["can_write"].clone(), lib["can_manage"].clone(), lib["available"].clone())
+        };
+        let yes = json!(true);
+        let no = json!(false);
+        let listed = s.call(&member, "GET", "/libraries", None).await.1;
+        assert_eq!(flags(&listed), (no.clone(), no.clone(), yes.clone()));
+        assert_eq!(s.call(&member, "POST", &scan, None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(s.upload_as(&member, &[("file", Some("a.wav"), &good)]).await.0, StatusCode::FORBIDDEN);
+        assert!(s.files().is_empty());
+
+        let grant = json!({ "username": "neon", "permission": "write" });
+        assert_eq!(s.call(&s.token, "POST", &members, Some(grant.clone())).await.0, StatusCode::OK);
+        let listed = s.call(&member, "GET", "/libraries", None).await.1;
+        assert_eq!(flags(&listed), (yes.clone(), no.clone(), yes.clone()));
+        assert_eq!(s.call(&member, "POST", &scan, None).await.0, StatusCode::OK);
+        assert_eq!(s.upload_as(&member, &[("file", Some("a.wav"), &good)]).await.0, StatusCode::CREATED);
+
+        for (method, uri, body) in [
+            ("DELETE", base.clone(), None),
+            ("GET", members.clone(), None),
+            ("POST", members.clone(), Some(grant)),
+            ("DELETE", format!("{members}/{member_id}"), None),
+        ] {
+            let (status, _) = s.call(&member, method, &uri, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        let listed = s.call(&s.token, "GET", "/libraries", None).await.1;
+        assert_eq!(flags(&listed), (yes.clone(), yes.clone(), yes));
+        assert_eq!(s.call(&s.token, "DELETE", &base, None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(s.files(), ["a.wav"]);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_library_refuses_scans_and_uploads() {
+        let s = server().await;
+        let good = wav(0);
+        s.upload(&[("file", Some("a.wav"), &good)]).await;
+        let away = s.music.path().with_extension("away");
+        std::fs::rename(s.music.path(), &away).unwrap();
+        std::fs::create_dir(s.music.path()).unwrap();
+
+        let scan = format!("/libraries/{}/scan", s.library);
+        let (status, json) = s.call(&s.token, "POST", &scan, None).await;
+        assert_eq!((status, &json["error"]), (StatusCode::CONFLICT, &json!("library_unavailable")));
+        let (status, _) = s.upload(&[("file", Some("b.wav"), &good)]).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(s.files().is_empty());
+        let (_, json) = s.call(&s.token, "GET", "/libraries", None).await;
+        assert_eq!(json["libraries"][0]["available"], false);
+        assert_eq!(s.call(&s.token, "GET", "/tracks", None).await.1["count"], 1);
+
+        std::fs::remove_dir(s.music.path()).unwrap();
+        std::fs::rename(&away, s.music.path()).unwrap();
+        let (status, json) = s.call(&s.token, "POST", &scan, None).await;
+        assert_eq!((status, &json["removed"], &json["added"]), (StatusCode::OK, &json!(0), &json!(0)));
+    }
+
+    #[tokio::test]
+    async fn overlapping_libraries_are_refused() {
+        let s = server().await;
+        let inner = s.music.path().join("Inner");
+        std::fs::create_dir(&inner).unwrap();
+        for root in [s.music.path(), &inner, s.music.path().parent().unwrap()] {
+            let body = json!({ "name": "Again", "root_path": root });
+            let (status, json) = s.call(&s.token, "POST", "/libraries", Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        }
+        let count: i64 = s
+            .state
+            .db
+            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn internal_errors_do_not_reveal_details() {
+        let s = server().await;
+        s.state
+            .db
+            .with_conn(|c| c.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE tracks;"))
+            .unwrap();
+        for uri in ["/tracks", "/artists", "/albums", "/folders", "/tracks/x"] {
+            let (status, json) = s.call(&s.token, "GET", uri, None).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(json, json!({ "error": "internal_error" }), "{uri}");
+        }
+    }
+}
