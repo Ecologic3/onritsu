@@ -486,13 +486,21 @@ impl ScanWriter<'_> {
         })
     }
 
-    /// Commits moves that trade paths with each other: all at once, by way of temporary paths.
-    fn swap(&self, moves: &[(&KnownTrack, ReadFile)]) -> rusqlite::Result<()> {
+    /// Commits moves that trade paths with each other, all at once. Tracks in `evicted` lost
+    /// their file and their path to another track. They are hidden under a path that no file has.
+    fn swap(
+        &self,
+        moves: &[(&KnownTrack, ReadFile)],
+        evicted: &[&KnownTrack],
+    ) -> rusqlite::Result<()> {
         self.db.with_tx(|tx| {
-            for (track, _) in moves {
+            for track in moves.iter().map(|(t, _)| *t).chain(evicted.iter().copied()) {
+                let file_name = track.rel_path.rsplit('/').next().unwrap_or_default();
                 tx.execute(
-                    "UPDATE tracks SET rel_path = '/' || id WHERE id = ?1",
-                    params![track.id],
+                    "UPDATE tracks SET rel_path = '.replaced/' || id || '/' || ?1,
+                            missing_since = COALESCE(missing_since, ?2)
+                     WHERE id = ?3",
+                    params![file_name, self.ts, track.id],
                 )?;
             }
             for (track, read) in moves {
@@ -565,6 +573,15 @@ impl<'a> MoveCandidate<'a> {
             album: read.meta.album.as_deref(),
             in_place,
         }
+    }
+
+    /// Whether a changed file at the same path is still a version of this track: the same
+    /// recording with other tags, or the same song in another encoding.
+    fn is_version_of(&self, other: &Self) -> bool {
+        self.duration_ms == other.duration_ms
+            || (self.title == other.title
+                && self.artist == other.artist
+                && self.artist != UNKNOWN_ARTIST)
     }
 
     /// The title is only the file name, so it changes with a rename.
@@ -653,8 +670,8 @@ fn match_moves(tracks: &[MoveCandidate<'_>], files: &[MoveCandidate<'_>]) -> Vec
         }
     }
 
-    // A track may only leave a path that still has a file if that file belongs to another track,
-    // and the other way round. Otherwise the file was simply replaced and the track stays.
+    // Where a file was replaced by a version of the same track, the track stays with its path
+    // and does not follow a copy elsewhere, unless both are accounted for by other pairs.
     let track_at: HashMap<&str, usize> = tracks
         .iter()
         .enumerate()
@@ -672,11 +689,14 @@ fn match_moves(tracks: &[MoveCandidate<'_>], files: &[MoveCandidate<'_>]) -> Vec
             .iter()
             .map(|(t, f)| (*t, *f))
             .filter(|(t, f)| {
-                let evicts_nobody = !files[*f].in_place
-                    || track_at.get(files[*f].rel_path).is_some_and(|o| file_of.contains_key(o));
-                let leaves_nothing = !tracks[*t].in_place
-                    || file_at.get(tracks[*t].rel_path).is_some_and(|o| track_of.contains_key(o));
-                !(evicts_nobody && leaves_nothing)
+                let (track, file) = (&tracks[*t], &files[*f]);
+                let takes_path_of = track_at.get(file.rel_path).filter(|_| file.in_place);
+                let leaves_behind = file_at.get(track.rel_path).filter(|_| track.in_place);
+                takes_path_of.is_some_and(|o| {
+                    !file_of.contains_key(o) && file.is_version_of(&tracks[*o])
+                }) || leaves_behind.is_some_and(|o| {
+                    !track_of.contains_key(o) && files[*o].is_version_of(track)
+                })
             })
             .collect();
         if open.is_empty() {
@@ -830,11 +850,15 @@ fn scan_root(
         .iter()
         .filter(|t| !seen.contains(t.rel_path.as_str()) && gone_check.is_gone(&t.rel_path))
         .collect();
-    let replaced: Vec<&KnownTrack> = scan
-        .files
-        .iter()
-        .filter_map(|f| by_path.get(f.rel_path.as_str()).copied().filter(|t| !t.is_unchanged(f)))
-        .collect();
+    let mut replaced: Vec<&KnownTrack> = Vec::new();
+    let mut unsettled: HashSet<(i64, i64)> = HashSet::new();
+    for file in &scan.files {
+        let track = by_path.get(file.rel_path.as_str()).copied();
+        if track.is_none_or(|t| !t.is_unchanged(file)) {
+            replaced.extend(track);
+            unsettled.insert((file.file_size as i64, file.mtime));
+        }
+    }
 
     // Files that could be one of these tracks in a new place wait until all candidates are read.
     let gone_sizes: HashSet<i64> = gone.iter().map(|t| t.file_size).collect();
@@ -901,7 +925,10 @@ fn scan_root(
             cover_hash,
         };
         let evidence = (file.file_size as i64, file.mtime);
-        if displaced.contains(&evidence) || (track.is_none() && gone_sizes.contains(&evidence.0)) {
+        if displaced.contains(&evidence)
+            || track.is_some_and(|t| unsettled.contains(&(t.file_size, t.mtime)))
+            || (track.is_none() && gone_sizes.contains(&evidence.0))
+        {
             waiting.push((read, track.is_some()));
             continue;
         }
@@ -940,34 +967,52 @@ fn scan_root(
             .map(|(t, f)| (f, t))
             .collect();
 
+        for t in track_of.values() {
+            found.insert(tracks[*t].0.id.as_str());
+        }
         let mut swaps = Vec::new();
+        let mut evicted = Vec::new();
+        let mut others = Vec::new();
         for (i, (read, in_place)) in waiting.into_iter().enumerate() {
             let own = by_path.get(read.file.rel_path.as_str()).copied();
-            let target = track_of.get(&i).map(|t| tracks[*t]);
-            match (target, own) {
-                (Some((track, leaves_file)), _) if track.rel_path != read.file.rel_path => {
-                    report.moved += 1;
-                    found.insert(track.id.as_str());
-                    covers_changed |= track.cover_hash != read.cover_hash;
-                    if leaves_file || in_place {
-                        swaps.push((track, read));
-                    } else {
-                        writer.push(TrackWrite::Move { id: track.id.clone(), read })?;
+            let Some((track, leaves_file)) = track_of.get(&i).map(|t| tracks[*t]) else {
+                // The path may have lost its track to another file.
+                match own.filter(|t| !found.contains(t.id.as_str())) {
+                    Some(track) => {
+                        covers_changed |= track.cover_hash != read.cover_hash;
+                        report.count_update(track);
+                        others.push(TrackWrite::Update { id: track.id.clone(), read });
+                    }
+                    None => {
+                        report.added += 1;
+                        others.push(TrackWrite::Insert(read));
                     }
                 }
-                (_, Some(track)) => {
-                    covers_changed |= track.cover_hash != read.cover_hash;
-                    writer.push(TrackWrite::Update { id: track.id.clone(), read })?;
-                    report.count_update(track);
-                }
-                (_, None) => {
-                    writer.push(TrackWrite::Insert(read))?;
-                    report.added += 1;
-                }
+                continue;
+            };
+            covers_changed |= track.cover_hash != read.cover_hash;
+            if track.rel_path == read.file.rel_path {
+                report.count_update(track);
+                others.push(TrackWrite::Update { id: track.id.clone(), read });
+                continue;
+            }
+            report.moved += 1;
+            if let Some(own) = own.filter(|t| !found.contains(t.id.as_str())) {
+                report.removed += 1;
+                evicted.push(own);
+            }
+            if leaves_file || in_place {
+                swaps.push((track, read));
+            } else {
+                others.push(TrackWrite::Move { id: track.id.clone(), read });
             }
         }
+        // Swaps free the paths that some of the other writes need.
         if !swaps.is_empty() {
-            writer.swap(&swaps)?;
+            writer.swap(&swaps, &evicted)?;
+        }
+        for write in others {
+            writer.push(write)?;
         }
         writer.flush()?;
     }
@@ -1191,5 +1236,579 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
         "image/webp"
     } else {
         "image/jpeg"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::test_state;
+    use onritsu_core::{TagUpdate, write_track_tags};
+    use tempfile::{TempDir, tempdir};
+
+    struct Fixture {
+        _data: TempDir,
+        db: Database,
+        cache: PathBuf,
+        root: TempDir,
+        lib: String,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let (data, state) = test_state();
+            let root = tempdir().unwrap();
+            let lib = create_library(&state.db, "Music", root.path(), None, true).unwrap().id;
+            Self {
+                _data: data,
+                cache: state.config.cache_dir(),
+                db: state.db,
+                root,
+                lib,
+            }
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.root.path().join(rel)
+        }
+
+        fn scan(&self) -> ScanReport {
+            scan_library(&self.db, &self.cache, &self.lib).unwrap()
+        }
+
+        fn scan_error(&self) -> ScanError {
+            scan_library(&self.db, &self.cache, &self.lib)
+                .unwrap_err()
+                .downcast::<ScanError>()
+                .unwrap()
+        }
+
+        /// Visible tracks as (path, id), sorted by path.
+        fn visible(&self) -> Vec<(String, String)> {
+            self.query("SELECT rel_path, id FROM tracks WHERE missing_since IS NULL ORDER BY rel_path")
+        }
+
+        fn id_of(&self, rel: &str) -> String {
+            self.visible().into_iter().find(|(p, _)| p == rel).expect(rel).1
+        }
+
+        fn query(&self, sql: &str) -> Vec<(String, String)> {
+            self.db
+                .with_conn(|c| {
+                    let mut stmt = c.prepare(sql)?;
+                    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+                })
+                .unwrap()
+        }
+
+        fn count(&self, table: &str) -> i64 {
+            self.db
+                .with_conn(|c| c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)))
+                .unwrap()
+        }
+
+        /// Puts every track into a playlist, the favorites and the play history.
+        fn refer_to_all_tracks(&self) {
+            self.db
+                .with_conn(|c| {
+                    c.execute_batch(
+                        "INSERT INTO users VALUES ('u', 'adam', 'x', 'owner', 0, NULL);
+                         INSERT INTO playlists VALUES ('p', 'u', 'Mix', 0, NULL, 0, 0, 0);
+                         INSERT INTO playlist_tracks SELECT 'p', id, rowid, 0 FROM tracks;
+                         INSERT INTO favorites SELECT 'u', id, 0 FROM tracks;
+                         INSERT INTO play_events (id, user_id, track_id, started_at, listened_ms, duration_ms)
+                         SELECT 'play-' || id, 'u', id, 0, 1, 1 FROM tracks;",
+                    )
+                })
+                .unwrap();
+        }
+
+        fn references(&self) -> [i64; 3] {
+            [self.count("playlist_tracks"), self.count("favorites"), self.count("play_events")]
+        }
+    }
+
+    fn wav(samples: u32) -> Vec<u8> {
+        let data_size = samples * 2;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_size).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&8000u32.to_le_bytes());
+        buf.extend_from_slice(&16000u32.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_size.to_le_bytes());
+        buf.resize(44 + data_size as usize, 0);
+        buf
+    }
+
+    fn set_mtime(path: &Path, secs: u64) {
+        fs::File::options()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn add_untagged(path: &Path, samples: u32, mtime: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, wav(samples)).unwrap();
+        set_mtime(path, mtime);
+    }
+
+    fn add_song(path: &Path, title: &str, samples: u32, mtime: u64) {
+        add_untagged(path, samples, mtime);
+        let tags = TagUpdate {
+            title: Some(title.into()),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            ..Default::default()
+        };
+        write_track_tags(path, &tags).unwrap();
+        set_mtime(path, mtime);
+    }
+
+    fn png(shade: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(80, 80, image::Rgb([shade, 0, 0])))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn set_cover(path: &Path, shade: u8) {
+        let update = TagUpdate {
+            cover: Some((png(shade), "image/png".into())),
+            ..Default::default()
+        };
+        write_track_tags(path, &update).unwrap();
+    }
+
+    #[test]
+    fn missing_or_empty_root_changes_nothing() {
+        let f = Fixture::new();
+        for i in 0..5 {
+            add_song(&f.path(&format!("{i}.wav")), &format!("Song {i}"), 800 + i, 1000);
+        }
+        assert_eq!(f.scan().added, 5);
+        f.refer_to_all_tracks();
+        let before = f.visible();
+        let away = tempdir().unwrap();
+        let elsewhere = away.path().join("music");
+
+        // The drive is gone, the folder with it.
+        fs::rename(f.root.path(), &elsewhere).unwrap();
+        assert_eq!(f.scan_error(), ScanError::Unavailable);
+        assert!(!library_available(&f.db, &f.lib, f.root.path()));
+
+        // Only the empty mount point is left.
+        fs::create_dir(f.root.path()).unwrap();
+        fs::create_dir(f.path("lost+found")).unwrap();
+        assert_eq!(f.scan_error(), ScanError::Unavailable);
+        assert!(!library_available(&f.db, &f.lib, f.root.path()));
+        fs::remove_dir_all(f.root.path()).unwrap();
+
+        assert_eq!(f.visible(), before);
+        fs::rename(&elsewhere, f.root.path()).unwrap();
+        let report = f.scan();
+        assert_eq!((report.skipped, report.has_changes()), (5, false));
+        assert_eq!(f.visible(), before);
+        assert_eq!(f.references(), [5, 5, 5]);
+    }
+
+    #[test]
+    fn empty_root_of_an_empty_library_is_fine() {
+        let f = Fixture::new();
+        assert!(library_available(&f.db, &f.lib, f.root.path()));
+        assert!(!f.scan().has_changes());
+        assert_eq!(
+            scan_library(&f.db, &f.cache, "nope").unwrap_err().downcast::<ScanError>().unwrap(),
+            ScanError::LibraryNotFound
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_root_or_subfolder_keeps_its_tracks() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        add_song(&f.path("Open/a.wav"), "A", 800, 1000);
+        add_song(&f.path("Locked/Deep/b.wav"), "B", 900, 1000);
+        add_song(&f.path("Open/c.wav"), "C", 1000, 1000);
+        f.scan();
+        f.refer_to_all_tracks();
+        let before = f.visible();
+        let lock = |rel: &str, mode| {
+            fs::set_permissions(f.path(rel), fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        lock("Locked", 0o000);
+        if fs::read_dir(f.path("Locked")).is_ok() {
+            return; // root ignores permission bits
+        }
+        fs::remove_file(f.path("Open/c.wav")).unwrap();
+        let report = f.scan();
+        assert_eq!((report.removed, report.errors), (1, 1));
+        assert_eq!(report.unreadable, [f.path("Locked")]);
+        assert!(f.visible().iter().any(|(p, _)| p == "Locked/Deep/b.wav"));
+
+        lock("", 0o000);
+        assert_eq!(f.scan_error(), ScanError::Unavailable);
+        lock("", 0o755);
+        lock("Locked", 0o755);
+        add_song(&f.path("Open/c.wav"), "C", 1000, 1000);
+        assert_eq!(f.scan().restored, 1);
+        assert_eq!(f.visible(), before);
+        assert_eq!(f.references(), [3, 3, 3]);
+    }
+
+    #[test]
+    fn vanished_file_is_hidden_and_comes_back_with_the_same_id() {
+        let f = Fixture::new();
+        add_song(&f.path("a.wav"), "A", 800, 1000);
+        add_song(&f.path("b.wav"), "B", 900, 1000);
+        f.scan();
+        f.refer_to_all_tracks();
+        let id = f.id_of("a.wav");
+        let backup = fs::read(f.path("a.wav")).unwrap();
+
+        fs::remove_file(f.path("a.wav")).unwrap();
+        assert_eq!(f.scan().removed, 1);
+        assert_eq!(f.scan().removed, 0, "reported twice");
+        assert_eq!(f.visible().len(), 1);
+        assert_eq!(f.references(), [2, 2, 2]);
+        assert_eq!(list_libraries(&f.db).unwrap()[0].track_count, 1);
+
+        // Restored from a backup, with another modification time.
+        fs::write(f.path("a.wav"), backup).unwrap();
+        let report = f.scan();
+        assert_eq!((report.restored, report.added, report.updated), (1, 0, 0));
+        assert_eq!(f.id_of("a.wav"), id);
+        assert_eq!(f.references(), [2, 2, 2]);
+    }
+
+    #[test]
+    fn missing_tracks_are_purged_after_the_grace_period_by_a_healthy_scan() {
+        let f = Fixture::new();
+        add_song(&f.path("a.wav"), "A", 800, 1000);
+        add_song(&f.path("b.wav"), "B", 900, 1000);
+        f.scan();
+        fs::remove_file(f.path("a.wav")).unwrap();
+        f.scan();
+        let age = |days: i64| {
+            f.db.with_conn(|c| {
+                c.execute(
+                    "UPDATE tracks SET missing_since = ?1 WHERE missing_since IS NOT NULL",
+                    params![now_unix() - days * 86_400],
+                )
+            })
+            .unwrap();
+        };
+
+        age(29);
+        f.scan();
+        assert_eq!(f.count("tracks"), 2);
+
+        // Something else is mounted here: not a single audio file.
+        age(31);
+        let song = fs::read(f.path("b.wav")).unwrap();
+        fs::remove_file(f.path("b.wav")).unwrap();
+        fs::write(f.path("readme.txt"), "x").unwrap();
+        f.scan();
+        assert_eq!(f.count("tracks"), 2);
+
+        fs::write(f.path("b.wav"), song).unwrap();
+        age(31);
+        f.scan();
+        assert_eq!(f.count("tracks"), 1);
+        assert_eq!(f.visible()[0].0, "b.wav");
+    }
+
+    #[test]
+    fn renamed_and_moved_files_keep_their_ids() {
+        let f = Fixture::new();
+        add_song(&f.path("a.wav"), "A", 800, 1000);
+        add_untagged(&f.path("Rips/untagged.wav"), 900, 2000);
+        f.scan();
+        f.refer_to_all_tracks();
+        f.db.with_conn(|c| c.execute("UPDATE tracks SET lufs = -9, replay_gain_db = -5", []))
+            .unwrap();
+        let (a, untagged) = (f.id_of("a.wav"), f.id_of("Rips/untagged.wav"));
+
+        fs::create_dir(f.path("New")).unwrap();
+        fs::rename(f.path("a.wav"), f.path("New/01 A.wav")).unwrap();
+        fs::rename(f.path("Rips/untagged.wav"), f.path("Rips/better name.wav")).unwrap();
+        let report = f.scan();
+        assert_eq!((report.moved, report.added, report.removed), (2, 0, 0));
+        assert_eq!(f.id_of("New/01 A.wav"), a);
+        assert_eq!(f.id_of("Rips/better name.wav"), untagged);
+        assert_eq!(f.references(), [2, 2, 2]);
+        let kept = f.query("SELECT title, CAST(replay_gain_db AS TEXT) FROM tracks ORDER BY title");
+        assert_eq!(kept, [("A".into(), "-5.0".into()), ("better name".into(), "-5.0".into())]);
+        assert_eq!(f.scan().skipped, 2);
+    }
+
+    #[test]
+    fn a_move_is_recognised_across_separate_scans() {
+        let f = Fixture::new();
+        add_song(&f.path("keep.wav"), "Keep", 700, 1000);
+        add_song(&f.path("a.wav"), "A", 800, 1000);
+        f.scan();
+        f.refer_to_all_tracks();
+        let id = f.id_of("a.wav");
+
+        // Delete first, create later, without the modification time.
+        let bytes = fs::read(f.path("a.wav")).unwrap();
+        fs::remove_file(f.path("a.wav")).unwrap();
+        assert_eq!(f.scan().removed, 1);
+        fs::write(f.path("b.wav"), &bytes).unwrap();
+        let report = f.scan();
+        assert_eq!((report.moved, report.added), (1, 0));
+        assert_eq!(f.id_of("b.wav"), id);
+
+        // Create first, delete later, as a move to another filesystem does.
+        fs::write(f.path("c.wav"), &bytes).unwrap();
+        assert_eq!(f.scan().added, 1);
+        fs::remove_file(f.path("b.wav")).unwrap();
+        let report = f.scan();
+        assert_eq!((report.moved, report.removed), (1, 0));
+        assert_eq!(f.id_of("c.wav"), id);
+        assert_eq!(f.count("tracks"), 2);
+        assert_eq!(f.references(), [2, 2, 2]);
+    }
+
+    #[test]
+    fn renamed_folder_keeps_ids_of_identical_copies_apart() {
+        let f = Fixture::new();
+        for folder in ["Album", "Best Of"] {
+            add_song(&f.path(&format!("{folder}/hit.wav")), "Hit", 800, 1000);
+        }
+        f.scan();
+        let (album, best) = (f.id_of("Album/hit.wav"), f.id_of("Best Of/hit.wav"));
+        fs::create_dir(f.path("Artist")).unwrap();
+        for folder in ["Album", "Best Of"] {
+            fs::rename(f.path(folder), f.path("Artist").join(folder)).unwrap();
+        }
+        assert_eq!(f.scan().moved, 2);
+        assert_eq!(f.id_of("Artist/Album/hit.wav"), album);
+        assert_eq!(f.id_of("Artist/Best Of/hit.wav"), best);
+    }
+
+    #[test]
+    fn does_not_guess_between_identical_files_or_unrelated_recordings() {
+        let f = Fixture::new();
+        add_untagged(&f.path("rec1.wav"), 800, 1000);
+        add_song(&f.path("one/x.wav"), "X", 900, 1000);
+        f.scan();
+        let x = f.id_of("one/x.wav");
+
+        // Same length as rec1, but recorded at another time.
+        fs::remove_file(f.path("rec1.wav")).unwrap();
+        add_untagged(&f.path("rec2.wav"), 800, 5000);
+        // Two equally good places for x.
+        let bytes = fs::read(f.path("one/x.wav")).unwrap();
+        fs::remove_file(f.path("one/x.wav")).unwrap();
+        for name in ["y.wav", "z.wav"] {
+            fs::write(f.path(name), &bytes).unwrap();
+            set_mtime(&f.path(name), 1000);
+        }
+        let report = f.scan();
+        assert_eq!((report.moved, report.added, report.removed), (0, 3, 2));
+        assert!(f.visible().iter().all(|(_, id)| *id != x));
+        assert_eq!(f.count("tracks"), 5);
+    }
+
+    #[test]
+    fn files_that_trade_names_keep_their_ids() {
+        let f = Fixture::new();
+        for (i, title) in ["One", "Two", "Three"].iter().enumerate() {
+            add_song(&f.path(&format!("0{}.wav", i + 1)), title, 800 + i as u32 * 10, 1000 + i as u64);
+        }
+        f.scan();
+        let ids = ["01.wav", "02.wav", "03.wav"].map(|p| f.id_of(p));
+
+        // A new opening track shifts the numbers of all others.
+        for i in (1..=3).rev() {
+            fs::rename(f.path(&format!("0{i}.wav")), f.path(&format!("0{}.wav", i + 1))).unwrap();
+        }
+        add_song(&f.path("01.wav"), "Intro", 500, 9000);
+        let report = f.scan();
+        assert_eq!((report.moved, report.removed), (3, 0));
+        assert_eq!(["02.wav", "03.wav", "04.wav"].map(|p| f.id_of(p)), ids);
+
+        // Plain swap.
+        fs::rename(f.path("02.wav"), f.path("tmp")).unwrap();
+        fs::rename(f.path("03.wav"), f.path("02.wav")).unwrap();
+        fs::rename(f.path("tmp"), f.path("03.wav")).unwrap();
+        assert_eq!(f.scan().moved, 2);
+        assert_eq!(["03.wav", "02.wav", "04.wav"].map(|p| f.id_of(p)), ids);
+        assert_eq!(f.scan().skipped, 4);
+
+        // Without the opening track everything moves up again, onto the path of the deleted one.
+        let intro = f.id_of("01.wav");
+        let intro_bytes = fs::read(f.path("01.wav")).unwrap();
+        for i in 2..=4 {
+            fs::rename(f.path(&format!("0{i}.wav")), f.path(&format!("0{}.wav", i - 1))).unwrap();
+        }
+        let report = f.scan();
+        assert_eq!((report.moved, report.removed, report.added), (3, 1, 0));
+        assert_eq!(["02.wav", "01.wav", "03.wav"].map(|p| f.id_of(p)), ids);
+        assert!(!f.scan().has_changes());
+
+        // The deleted one is only hidden, and recognised when it turns up elsewhere.
+        fs::write(f.path("bonus.wav"), intro_bytes).unwrap();
+        assert_eq!(f.scan().moved, 1);
+        assert_eq!(f.id_of("bonus.wav"), intro);
+        assert_eq!(f.count("tracks"), 4);
+    }
+
+    #[test]
+    fn a_track_does_not_follow_a_backup_copy_when_its_file_is_edited() {
+        let f = Fixture::new();
+        add_song(&f.path("song.wav"), "Song", 800, 1000);
+        f.scan();
+        let id = f.id_of("song.wav");
+        fs::copy(f.path("song.wav"), f.path("backup.wav")).unwrap();
+        set_mtime(&f.path("backup.wav"), 1000);
+        add_song(&f.path("song.wav"), "Song, retagged", 800, 3000);
+        let report = f.scan();
+        assert_eq!((report.updated, report.added, report.moved), (1, 1, 0));
+        assert_eq!(f.id_of("song.wav"), id);
+    }
+
+    #[test]
+    fn replacing_a_file_with_a_better_version_keeps_the_id_of_the_path() {
+        let f = Fixture::new();
+        add_song(&f.path("song.wav"), "Song", 800, 1000);
+        f.scan();
+        let id = f.id_of("song.wav");
+        add_song(&f.path("song (1).wav"), "Song", 1600, 2000);
+        f.scan();
+        fs::rename(f.path("song (1).wav"), f.path("song.wav")).unwrap();
+        let report = f.scan();
+        assert_eq!((report.updated, report.removed, report.moved), (1, 1, 0));
+        assert_eq!(f.visible(), [("song.wav".to_string(), id)]);
+    }
+
+    #[test]
+    fn hides_tracks_indexed_from_trash_folders_by_older_versions() {
+        let f = Fixture::new();
+        add_song(&f.path("a.wav"), "A", 800, 1000);
+        add_song(&f.path(".stversions/a.wav"), "A", 801, 900);
+        f.scan();
+        assert_eq!(f.visible().len(), 1);
+        f.db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms,
+                                     title, artist, created_at, updated_at)
+                 VALUES ('old', ?1, '.stversions/a.wav', 1, 1, 'wav', 1, 'A', 'Artist', 0, 0)",
+                params![f.lib],
+            )
+        })
+        .unwrap();
+        assert_eq!(f.scan().removed, 1);
+        assert_eq!(f.visible().len(), 1);
+    }
+
+    #[test]
+    fn large_libraries_are_written_in_batches() {
+        let f = Fixture::new();
+        for i in 0..(SCAN_BATCH + 25) {
+            add_untagged(&f.path(&format!("{}/{i}.wav", i % 7)), 10 + i as u32, 1000);
+        }
+        assert_eq!(f.scan().added, SCAN_BATCH + 25);
+        assert_eq!(f.scan().skipped, SCAN_BATCH + 25);
+        for i in 0..7 {
+            fs::rename(f.path(&i.to_string()), f.path(&format!("disc {i}"))).unwrap();
+        }
+        let ids: HashSet<String> = f.visible().into_iter().map(|(_, id)| id).collect();
+        assert_eq!(f.scan().moved, SCAN_BATCH + 25);
+        assert_eq!(f.visible().into_iter().map(|(_, id)| id).collect::<HashSet<_>>(), ids);
+    }
+
+    #[test]
+    fn covers_are_restored_after_cache_loss_and_removed_when_unused() {
+        let f = Fixture::new();
+        for (name, shade) in [("a.wav", 10), ("b.wav", 20)] {
+            add_song(&f.path(name), name, 800 + u32::from(shade), 1000);
+            set_cover(&f.path(name), shade);
+        }
+        f.scan();
+        let covers = f.cache.join("covers");
+        let hashes = f.query("SELECT cover_hash, id FROM tracks ORDER BY rel_path");
+        let names = || {
+            let mut names: Vec<String> = fs::read_dir(&covers)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let (thumb, mime) = load_cover_bytes(&f.cache, &hashes[0].0, Some(128)).unwrap().unwrap();
+        assert_eq!((mime, image::load_from_memory(&thumb).unwrap().width()), ("image/jpeg", 128));
+        assert_eq!(names().len(), 3, "originals and one thumbnail, no temporary files");
+
+        fs::remove_dir_all(&covers).unwrap();
+        assert!(load_cover_bytes(&f.cache, &hashes[0].0, None).unwrap().is_none());
+        assert_eq!(f.scan().skipped, 2);
+        assert!(load_cover_bytes(&f.cache, &hashes[0].0, None).unwrap().is_some());
+
+        // A truncated file, as left by a power cut, is not taken for a cover.
+        fs::write(covers.join(format!("{}.orig", hashes[1].0)), b"").unwrap();
+        f.scan();
+        assert!(load_cover_bytes(&f.cache, &hashes[1].0, None).unwrap().is_some());
+
+        set_cover(&f.path("a.wav"), 30);
+        set_mtime(&f.path("a.wav"), 7000);
+        assert_eq!(f.scan().updated, 1);
+        assert!(!names().contains(&format!("{}.orig", hashes[0].0)));
+        assert_eq!(names().len(), 2);
+
+        // Covers of hidden tracks are kept, those of a removed library are not.
+        fs::remove_file(f.path("a.wav")).unwrap();
+        f.scan();
+        prune_unused_covers(&f.db, &f.cache);
+        assert_eq!(names().len(), 2);
+        delete_library(&f.db, &f.lib).unwrap();
+        prune_unused_covers(&f.db, &f.cache);
+        assert!(names().is_empty());
+    }
+
+    #[test]
+    fn overlapping_library_roots_are_rejected() {
+        let f = Fixture::new();
+        fs::create_dir_all(f.path("Inner/Deep")).unwrap();
+        for path in [f.path(""), f.path("Inner"), f.root.path().parent().unwrap().to_path_buf()] {
+            assert!(create_library(&f.db, "Other", &path, Some("u"), false).is_err(), "{path:?}");
+        }
+        // A sibling that merely starts with the same characters is fine.
+        let sibling = PathBuf::from(format!("{}-2", f.root.path().display()));
+        fs::create_dir(&sibling).unwrap();
+        let created = create_library(&f.db, "Sibling", &sibling, None, false);
+        fs::remove_dir(&sibling).unwrap();
+        assert!(created.is_ok());
+    }
+
+    #[test]
+    fn removes_abandoned_upload_folders() {
+        let f = Fixture::new();
+        let old = f.path(&format!("{UPLOAD_STAGING_PREFIX}old"));
+        let current = f.path(&format!("{UPLOAD_STAGING_PREFIX}current"));
+        for dir in [&old, &current] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("0.wav"), wav(10)).unwrap();
+        }
+        fs::File::open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400))
+            .unwrap();
+        assert!(!f.scan().has_changes());
+        assert!(!old.exists() && current.exists());
     }
 }
