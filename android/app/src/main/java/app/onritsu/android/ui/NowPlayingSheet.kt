@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,7 @@ fun NowPlayingSheet(
     onStatus: (String) -> Unit = {},
 ) {
     val track = state.currentTrack ?: return
+    val position by playback.position.collectAsState()
     val scope = rememberCoroutineScope()
     var subTab by remember { mutableStateOf(PlayerTab.PLAYER) }
     var allowLrclib by remember { mutableStateOf(repository.prefs.allowLrclib) }
@@ -222,8 +224,8 @@ fun NowPlayingSheet(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             WaveformBar(
                                 peaks = state.waveformPeaks,
-                                positionMs = state.positionMs,
-                                durationMs = state.durationMs,
+                                positionMs = position.positionMs,
+                                durationMs = position.durationMs,
                                 onSeekMs = { playback.seekTo(it) },
                             )
                             Spacer(Modifier.height(4.dp))
@@ -231,8 +233,8 @@ fun NowPlayingSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(formatMs(state.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(formatMs(state.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatMs(position.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatMs(position.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
 
@@ -306,7 +308,7 @@ fun NowPlayingSheet(
                         } else if (lyr?.instrumental == true) {
                             Text("Instrumental track", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else if (lyr != null && lyr.synced.isNotEmpty()) {
-                            val curSec = state.positionMs / 1000.0
+                            val curSec = position.positionMs / 1000.0
                             val activeIdx = lyr.synced.indexOfLast { it.t <= curSec + 0.15 }
                             val lyricsListState = rememberLazyListState()
                             LaunchedEffect(activeIdx) {

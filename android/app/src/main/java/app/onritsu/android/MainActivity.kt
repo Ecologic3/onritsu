@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val playbackState by app.playbackManager.state.collectAsState()
+            val playbackPosition by app.playbackManager.position.collectAsState()
             val sessionExpired by app.repository.sessionExpired.collectAsState()
             val allTracks by app.repository.allTracks.collectAsState(initial = emptyList())
             val offlineTracks by app.repository.offlineTracks.collectAsState(initial = emptyList())
@@ -203,8 +204,8 @@ class MainActivity : ComponentActivity() {
                         bottomBar = {
                             Column {
                                 playbackState.currentTrack?.let { cur ->
-                                    val progress = if (playbackState.durationMs > 0L) {
-                                        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+                                    val progress = if (playbackPosition.durationMs > 0L) {
+                                        (playbackPosition.positionMs.toFloat() / playbackPosition.durationMs.toFloat()).coerceIn(0f, 1f)
                                     } else 0f
                                     Box(
                                         modifier = Modifier
