@@ -103,6 +103,33 @@ pub(crate) mod tests {
         json["token"].as_str().unwrap().to_string()
     }
 
+    /// Sends a JSON request straight to the router. `peer` is the socket address the server sees.
+    pub(crate) async fn send(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        peer: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> axum::response::Response {
+        let mut req = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(peer) = peer {
+            let addr: std::net::SocketAddr = format!("{peer}:40000").parse().unwrap();
+            req = req.extension(axum::extract::ConnectInfo(addr));
+        }
+        let body = match body {
+            Some(json) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+    }
+
     #[tokio::test]
     async fn health_endpoint_reports_ok_and_setup_required() {
         let (_dir, state) = test_state();
@@ -126,7 +153,7 @@ pub(crate) mod tests {
         assert_eq!(json["status"], "ok");
         assert_eq!(json["name"], "onritsu");
         assert_eq!(json["setup_required"], true);
-        assert_eq!(json["track_count"], 0);
+        assert!(json.get("track_count").is_none());
     }
 
     #[tokio::test]
