@@ -1,78 +1,88 @@
 # Onritsu (音律)
 
-A fast, self-hosted and local-first music player ecosystem: **Rust server**, **Svelte 5 Web PWA**, and **native Android app** (with Tauri desktop planned for v2).
+A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 web app** built in, and a **native Android app** that also works without any server. A Tauri desktop app is planned for v2.
 
-## Philosophy
+## Principles
 
-- **Own your music:** Onritsu is built for your own audio library (Opus, FLAC, MP3, M4A/AAC, Ogg, WAV). Your files and embedded tags are the source of truth.
-- **Local-first + self-hosted:** Run standalone on Android against local folders, self-host the single-binary server on a mini PC / NAS / Raspberry Pi for multi-device streaming and sync, or expand into multi-user family libraries.
-- **Clean core, open seams:** Onritsu core contains no platform scrapers or third-party downloaders. Bring music via watched folders, direct upload, `.m3u8` import, or any user-configured external service implementing the open **HTTP Sidecar Importer** protocol.
-- **Web and Android parity:** Both clients share the same features, shortcuts, and dark-first dynamic-accent design language.
+- **Your files are the source of truth.** Onritsu plays your own library (Opus, FLAC, MP3, M4A/AAC, Ogg, WAV). Tag and cover edits are written back into the files.
+- **Local first, server optional.** Use the Android app alone with the music on your phone, or run the server on a mini PC, NAS or any x86-64 or ARM64 Linux machine for streaming, sync and several users.
+- **Clean core, open seams.** The core contains no platform scrapers or downloaders. Music comes in through watched folders, uploads, `.m3u8` import, or an external service that speaks the open **HTTP Sidecar Importer** protocol.
 
-## v1 Features
+## Features
 
-- Multi-user accounts (1-click solo owner setup, invite links, personal API keys) with private and shared libraries
-- Songs, Artists, Albums, and Folder browsing
-- Custom-ordered playlists, `.m3u8` import, Favorites, and dynamic Smart Playlists
-- Gapless playback (plus dual-deck crossfade on Web), playback speed (`0.5x-2x`), sleep timer, built-in Equalizer
-- EBU R128 loudness normalization ("even volume") and interactive waveform seek bar
-- Synced/plain lyrics (local `.lrc`/`.txt` files + optional opt-in LRCLIB lookup)
-- In-app tag and cover art editing (written back directly to audio files via `lofty`)
-- On-the-fly cached Opus transcoding with LRU disk cap for mobile bandwidth savings
-- Play history, detailed listening stats, offline sync ("On Phone"), Android 3x1 widget, and Discord Rich Presence
+- Accounts with invite links, private and shared libraries with read or write members, API keys
+- Songs, artists, albums and folders, playlists, favorites, smart playlists, `.m3u8` import
+- Even volume (EBU R128), equalizer, playback speed (0.5x to 2x), sleep timer, waveform seek bar
+- Synced and plain lyrics from local `.lrc` and `.txt` files, optional LRCLIB lookup that is off by default
+- Tag and cover editing in the files themselves
+- Opus transcoding for mobile data, with a size-limited cache
+- Play history and listening stats, optional Discord status
+
+### Web and Android
+
+Both apps use the same library, playlists, favorites and stats. They are not identical:
+
+| | Web | Android |
+| --- | --- | --- |
+| Works without a server | No | Yes, with music on the phone |
+| Offline downloads | No | Yes |
+| Equalizer | 10 bands | The bands the phone's audio driver offers |
+| Crossfade | Yes | No |
+| Users, invites, library members, API keys | Yes | No |
+| Add and remove server libraries, delete tracks on the server | Yes | No |
+| Home screen widget | No | 3x1 |
+| Discord status | With `scripts/onritsu-presence.py` on the desktop | Through the Discord app, needs your own Discord application ID |
 
 ## Repository Layout
 
-- `crates/core` - Shared Rust library (audio tag/cover read+write via `lofty`, scanner, loudness helpers; powers Server, Android JNI, and future Tauri desktop)
-- `crates/core-ffi` - Rust JNI native library for on-device Android local tag editing (`scripts/build-android-ffi.sh`)
-- `crates/server` - Rust (`axum`) HTTP API server + SQLite (Postgres-ready) + embedded Web PWA
-- `web/` - Svelte 5 + TypeScript + Vite SPA/PWA
-- `android/` - Native Kotlin + Jetpack Compose + Media3 (ExoPlayer) + Room + Glance 3x1 widget app
-- `docker/` - Multi-stage Dockerfile and `docker-compose.yml`
-- `site/` - Static landing page and Privacy Policy (`index.html`, `privacy.html`; manual Pages deploy via `.github/workflows/pages.yml`)
-- `scripts/` - Utility scripts (`build-android-ffi.sh`, `onritsu-presence.py` desktop Discord Rich Presence bridge)
-- `docs/` - [Architecture](docs/ARCHITECTURE.md), [Self-Hosting Guide](docs/SELF_HOSTING.md), [Privacy Policy](docs/PRIVACY.md), [Play Store Checklist](docs/PLAY_STORE_CHECKLIST.md), and [Agent Progress Log](docs/PROGRESS.md)
+- `crates/core` - audio tags and covers (`lofty`), folder scanner, loudness helpers
+- `crates/core-ffi` - JNI library around `crates/core` for tag editing on Android (`scripts/build-android-ffi.sh`)
+- `crates/server` - HTTP API (`axum`), SQLite, embedded web app
+- `web/` - Svelte 5, TypeScript, Vite
+- `android/` - Kotlin, Jetpack Compose, Media3, Room, Glance
+- `docker/` - Dockerfile, compose file, health check, image smoke test
+- `site/` - landing page and privacy policy, deployed by hand with `.github/workflows/pages.yml`
+- `scripts/` - JNI build, Discord status for the desktop, release and repository checks
+- `docs/` - [Architecture](docs/ARCHITECTURE.md), [Self-Hosting](docs/SELF_HOSTING.md), [Privacy](docs/PRIVACY.md), [Play Store Checklist](docs/PLAY_STORE_CHECKLIST.md), [Progress Log](docs/PROGRESS.md)
 
-## Development Quickstart
+Changes are listed in the [changelog](CHANGELOG.md).
 
-### Prerequisites
-- Rust toolchain (`rustc`, `cargo`)
-- Node.js + `npm`
-- `ffmpeg` and `ffprobe` on `PATH` (for waveforms, EBU R128 loudness, and transcoding)
+## Quickstart
 
-### Build Web UI & Run Server
+You need Rust, Node.js 22 with `npm`, and `ffmpeg` and `ffprobe` on `PATH` (loudness, waveforms, transcoding).
 
 ```bash
-cd web && npm install && npm run build && cd ..
-ONRITSU_MUSIC_DIR=/path/to/music cargo run -p onritsu-server
+npm --prefix web ci && npm --prefix web run build
+ONRITSU_MUSIC_DIR=/path/to/music cargo run --release -p onritsu-server
 ```
 
-Open `http://127.0.0.1:8080` and complete the 1-click owner setup wizard.
+Open `http://127.0.0.1:8080` and create the owner account. For Docker, reverse proxies, all environment variables, backups and private certificate authorities see [Self-Hosting](docs/SELF_HOSTING.md).
 
-### Environment Variables
+### Move from an older library database
 
-- `ONRITSU_BIND` - Listen address (default: `127.0.0.1:8080`)
-- `ONRITSU_DATA_DIR` - SQLite DB and cover/transcode cache folder (default: `./data`)
-- `ONRITSU_MUSIC_DIR` - Optional initial music directory to auto-register and scan on startup
-- `ONRITSU_PUBLIC_URL` - Optional canonical server base URL (e.g. `https://music.example.com`) used for sidecar importer callback uploads
-- `ONRITSU_TRANSCODE_CACHE_MB` - Maximum disk size in MiB for the LRU Opus transcode cache (default: `1024`, minimum: `64`)
-
-### Migrate Existing Legacy Library DB
-
-After completing owner setup and scanning your music library, import legacy playlists, play history, and EBU R128 loudness records idempotently:
+Create the owner account and let the first scan finish, then import playlists, plays and loudness values. Running it twice does no harm.
 
 ```bash
-cargo run -p onritsu-server -- migrate-legacy /path/to/music.db <username>
+cargo run --release -p onritsu-server -- migrate-legacy /path/to/music.db <username>
 ```
 
-### Run Tests
+### Discord status on the desktop
+
+Create an API key with the scope `now_playing` in Settings and an application on the Discord developer portal:
 
 ```bash
-npm --prefix web run check && npm --prefix web run build
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+ONRITSU_URL=https://music.example.com \
+ONRITSU_API_KEY=onr_key_... \
+DISCORD_APP_ID=1234567890123456789 \
+python3 scripts/onritsu-presence.py
 ```
+
+Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority.
+
+## Checks
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Onritsu is licensed under **GNU AGPLv3 or later** (`AGPL-3.0-or-later`). See [LICENSE](LICENSE) and [CLA.md](CLA.md).
+**GNU AGPL v3 or later** (`AGPL-3.0-or-later`), see [LICENSE](LICENSE) and [CLA.md](CLA.md). The fonts in `site/fonts/` are under the SIL Open Font License 1.1.

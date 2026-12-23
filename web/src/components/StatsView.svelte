@@ -14,8 +14,10 @@
   let range = $state<Range>('month');
   let stats = $state<StatsResponse | null>(null);
   let error = $state<string | null>(null);
+  let loadSeq = 0;
 
   async function playTopTrack(trackId: string) {
+    error = null;
     try {
       const tr = await api.track(trackId);
       player.playList([tr], 0);
@@ -29,11 +31,15 @@
   );
 
   async function load(r: Range) {
+    const seq = ++loadSeq;
     range = r;
     error = null;
     try {
-      stats = await api.stats(r);
+      const res = await api.stats(r);
+      if (seq === loadSeq) stats = res;
     } catch (err) {
+      if (seq !== loadSeq) return;
+      stats = null;
       error = err instanceof Error ? err.message : 'Failed loading stats';
     }
   }
@@ -66,8 +72,9 @@
   </div>
 
   {#if error}
-    <div class="err">{error}</div>
-  {:else if stats}
+    <div class="err" role="alert">{error}</div>
+  {/if}
+  {#if stats}
     <div class="summary-grid">
       <div class="card">
         <span class="label">Total Plays</span>
@@ -80,6 +87,10 @@
       <div class="card">
         <span class="label">Completed</span>
         <strong class="val">{stats.completed_plays}</strong>
+      </div>
+      <div class="card">
+        <span class="label">Skipped</span>
+        <strong class="val">{stats.skipped_plays ?? 0}</strong>
       </div>
     </div>
 
@@ -110,7 +121,7 @@
             <span class="count">{t.plays} plays</span>
           </button>
         {:else}
-          <div class="muted">No plays recorded in this period yet.</div>
+          <div class="muted">No plays.</div>
         {/each}
       </div>
 
@@ -130,12 +141,12 @@
             <span class="count">{a.plays} plays</span>
           </button>
         {:else}
-          <div class="muted">No artist stats yet.</div>
+          <div class="muted">No plays.</div>
         {/each}
       </div>
     </div>
-  {:else}
-    <div class="muted">Loading stats...</div>
+  {:else if !error}
+    <div class="muted">Loading...</div>
   {/if}
 </section>
 

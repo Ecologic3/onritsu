@@ -1,7 +1,76 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::str::FromStr;
 
 pub const DEFAULT_TRANSCODE_CACHE_MB: u64 = 1024;
+
+/// One entry of `ONRITSU_TRUSTED_PROXIES`: a single address or a CIDR block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyNet {
+    addr: IpAddr,
+    prefix: u32,
+}
+
+impl ProxyNet {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, ip.to_canonical()) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                (net.to_bits() ^ ip.to_bits()).leading_zeros() >= self.prefix
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                (net.to_bits() ^ ip.to_bits()).leading_zeros() >= self.prefix
+            }
+            _ => false,
+        }
+    }
+}
+
+impl FromStr for ProxyNet {
+    type Err = anyhow::Error;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let (addr, prefix) = match raw.split_once('/') {
+            Some((addr, prefix)) => (addr, Some(prefix)),
+            None => (raw, None),
+        };
+        let addr: IpAddr = addr
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("'{raw}' is not an IP address or CIDR block"))?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            Some(p) => p
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|p| *p <= max)
+                .ok_or_else(|| anyhow::anyhow!("'{raw}' has an invalid prefix length"))?,
+            None => max,
+        };
+        Ok(Self { addr, prefix })
+    }
+}
+
+pub fn loopback_proxies() -> Vec<ProxyNet> {
+    vec![
+        ProxyNet {
+            addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            prefix: 8,
+        },
+        ProxyNet {
+            addr: IpAddr::V6(Ipv6Addr::LOCALHOST),
+            prefix: 128,
+        },
+    ]
+}
+
+fn parse_trusted_proxies(raw: &str) -> anyhow::Result<Vec<ProxyNet>> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse)
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -10,6 +79,7 @@ pub struct Config {
     pub default_music_dir: Option<PathBuf>,
     pub public_url: Option<String>,
     pub transcode_cache_mb: u64,
+    pub trusted_proxies: Vec<ProxyNet>,
 }
 
 impl Config {
@@ -26,12 +96,24 @@ impl Config {
         let public_url = std::env::var("ONRITSU_PUBLIC_URL")
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                let valid = s.starts_with("http://") || s.starts_with("https://");
+                if !valid {
+                    tracing::warn!("ONRITSU_PUBLIC_URL '{s}' ignored: it must start with http:// or https://");
+                }
+                valid
+            });
         let transcode_cache_mb = std::env::var("ONRITSU_TRANSCODE_CACHE_MB")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .map(|mb| mb.max(64))
             .unwrap_or(DEFAULT_TRANSCODE_CACHE_MB);
+        let trusted_proxies = match std::env::var("ONRITSU_TRUSTED_PROXIES") {
+            Ok(raw) if !raw.trim().is_empty() => parse_trusted_proxies(&raw)
+                .map_err(|e| anyhow::anyhow!("ONRITSU_TRUSTED_PROXIES: {e}"))?,
+            _ => loopback_proxies(),
+        };
 
         Ok(Self {
             bind_addr,
@@ -39,6 +121,7 @@ impl Config {
             default_music_dir,
             public_url,
             transcode_cache_mb,
+            trusted_proxies,
         })
     }
 
@@ -54,18 +137,79 @@ impl Config {
         self.transcode_cache_mb.saturating_mul(1024 * 1024)
     }
 
-    pub fn callback_base_url(&self) -> String {
+    pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
+        self.trusted_proxies.iter().any(|net| net.contains(ip))
+    }
+
+    /// Base URL a sidecar can call back on. `None` when bound to all interfaces without a public
+    /// URL: no address of this host is known to be reachable then.
+    pub fn callback_base_url(&self) -> Option<String> {
         if let Some(ref url) = self.public_url {
-            return url.clone();
+            return Some(url.clone());
         }
-        let ip = self.bind_addr.ip();
-        let port = self.bind_addr.port();
-        if ip.is_unspecified() {
-            format!("http://127.0.0.1:{port}")
-        } else if ip.is_ipv6() {
-            format!("http://[{ip}]:{port}")
-        } else {
-            format!("http://{ip}:{port}")
+        if self.bind_addr.ip().is_unspecified() {
+            return None;
         }
+        Some(format!("http://{}", self.bind_addr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(raw: &str) -> IpAddr {
+        raw.parse().unwrap()
+    }
+
+    #[test]
+    fn trusted_proxy_entries_match_addresses_and_cidr_blocks() {
+        let nets = parse_trusted_proxies("10.0.0.5, 172.16.0.0/12,fd00::/8,").unwrap();
+        assert_eq!(nets.len(), 3);
+        let trusted = |raw: &str| nets.iter().any(|n| n.contains(ip(raw)));
+        assert!(trusted("10.0.0.5"));
+        assert!(!trusted("10.0.0.6"));
+        assert!(trusted("172.31.255.254"));
+        assert!(!trusted("172.32.0.1"));
+        assert!(trusted("fd12:3456::1"));
+        assert!(!trusted("2001:db8::1"));
+        // Dual-stack sockets report IPv4 peers as mapped addresses.
+        assert!(trusted("::ffff:10.0.0.5"));
+        assert!(!trusted("127.0.0.1"));
+        assert!("0.0.0.0/0".parse::<ProxyNet>().unwrap().contains(ip("203.0.113.9")));
+    }
+
+    #[test]
+    fn invalid_trusted_proxies_are_rejected() {
+        for raw in ["proxy.local", "10.0.0.0/33", "::1/129", "10.0.0.0/-1", "10.0.0.0/"] {
+            assert!(parse_trusted_proxies(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn loopback_is_trusted_by_default() {
+        let nets = loopback_proxies();
+        assert!(nets.iter().any(|n| n.contains(ip("127.0.0.1"))));
+        assert!(nets.iter().any(|n| n.contains(ip("::1"))));
+        assert!(!nets.iter().any(|n| n.contains(ip("192.168.1.10"))));
+    }
+
+    #[test]
+    fn callback_base_url_never_guesses_loopback() {
+        let mut config = Config {
+            bind_addr: "0.0.0.0:8080".parse().unwrap(),
+            data_dir: PathBuf::from("."),
+            default_music_dir: None,
+            public_url: None,
+            transcode_cache_mb: 64,
+            trusted_proxies: loopback_proxies(),
+        };
+        assert_eq!(config.callback_base_url(), None);
+        config.bind_addr = "192.168.1.5:8080".parse().unwrap();
+        assert_eq!(config.callback_base_url().unwrap(), "http://192.168.1.5:8080");
+        config.bind_addr = "[fd00::1]:8080".parse().unwrap();
+        assert_eq!(config.callback_base_url().unwrap(), "http://[fd00::1]:8080");
+        config.public_url = Some("https://music.example.com".into());
+        assert_eq!(config.callback_base_url().unwrap(), "https://music.example.com");
     }
 }

@@ -1,80 +1,130 @@
-# Onritsu Architecture Blueprint
+# Onritsu Architecture
 
 ## 1. System Overview
 
-Onritsu is a monorepo composed of four layers:
+1. **`crates/core` (`onritsu-core`)**: Rust library for reading and writing audio tags and covers (`lofty`), scanning folders, and the loudness and gain math. Used by the server and by the Android JNI library.
+2. **`crates/core-ffi` (`onritsu-core-ffi`)**: thin JNI layer (`jni` crate, no UniFFI) with one job: writing tags and covers into local files on Android. `scripts/build-android-ffi.sh` builds `libonritsu_core_ffi.so` for `arm64-v8a`, `armeabi-v7a` and `x86_64` into `android/app/src/main/jniLibs`. An APK built without it runs, but cannot edit tags of local files.
+3. **`crates/server` (`onritsu-server`)**: one Axum binary that embeds `web/dist`, keeps its state in SQLite, runs the background workers (folder watcher, loudness and waveform analysis, transcode cache) and serves the REST API under `/api/v1`. `ffmpeg` and `ffprobe` are called as external programs.
+4. **`web/`**: static Svelte 5 + TypeScript app, installable as a PWA. Playback through the Web Audio API with two decks (preloading and crossfade), per-track gain, a 10-band equalizer, speed control and Media Session integration.
+5. **`android/`**: Kotlin, Jetpack Compose, Media3 (ExoPlayer and MediaSession), Room and a Glance widget. Plays music on the phone without a server, and syncs with a server when one is connected.
 
-1. **`crates/core` (`onritsu-core`)**: Pure-Rust domain library containing audio metadata/cover art read & write (`lofty`), filesystem scanning, playlist parsing (`.m3u8`), EBU R128 loudness calculation helpers, and waveform peak generation. Designed to compile for server Linux, Android via UniFFI (M2), and Desktop via Tauri (v2).
-2. **`crates/server` (`onritsu-server`)**: Single-binary Axum HTTP server that embeds `web/dist`, manages SQLite (default, WAL mode; designed with clean repository abstractions for future Postgres), runs background workers (filesystem watcher, loudness/waveform analysis, transcode cache), and exposes the `/api/v1` REST API.
-3. **`web/`**: Static Svelte 5 + TypeScript + Vite PWA with Web Audio API playback (gapless queue, crossfade, EBU R128 `GainNode`, 10-band EQ, speed control), waveform canvas scrubbing, dynamic album-art accent tinting, and Media Session integration.
-4. **`android/` (Milestone 2)**: Native Kotlin + Jetpack Compose + Media3 (ExoPlayer) + Room + Glance 3x1 widget + Discord RPC (`IDiscordRpcService`). Unified local-first player that also syncs with an Onritsu server.
+### Web and Android
 
-## 2. Database Schema (Multi-User from Day 1)
+Library, playlists, favorites, plays and tag edits work the same in both apps. Intended differences:
 
-SQLite is the default embedded database (`<data_dir>/onritsu.db`, WAL mode, foreign keys enabled). All IDs are URL-safe UUIDv7 / ULID strings; timestamps are Unix epoch seconds (integers) for SQLite/Postgres portability.
+- **Web only:** crossfade, users, invites, library members, API keys, adding and removing libraries, deleting tracks on the server.
+- **Android only:** local music without a server, offline downloads, export and import of the local library data, home screen widget.
+- **Equalizer:** 10 fixed bands on the web. On Android the number and frequencies of the bands come from the phone's audio driver.
+- **Loudness of local files on Android** is measured on the phone, the server is not involved.
 
-Core tables:
-- `users (id, username, password_hash, role, created_at, disabled_at)` - roles: `owner`, `admin`, `member`
-- `sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at)` - kinds: `cookie`, `bearer`, `api_key`
+## 2. Database Schema
+
+SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 3.
+
+- `users (id, username, password_hash, role, created_at, disabled_at)`: roles `owner`, `admin`, `member`
+- `sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at, scope, scope_library_id)`: kinds `cookie`, `bearer`, `api_key`; scopes `full`, `now_playing`, `upload` (bound to one library)
 - `invites (code_hash, created_by, role, max_uses, uses, expires_at, created_at)`
-- `libraries (id, name, root_path, owner_user_id, is_shared, created_at)` - `owner_user_id IS NULL` or `is_shared = 1` allows family/homelab shared libraries alongside private per-user libraries
-- `library_members (library_id, user_id, permission)` - `read` | `write`
-- `tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms, bitrate_kbps, sample_rate, channels, title, artist, album_artist, album, track_number, disc_number, year, genre, cover_hash, lufs, true_peak_db, replay_gain_db, waveform_blob, created_at, updated_at)`
+- `libraries (id, name, root_path, owner_user_id, is_shared, created_at)`
+- `library_members (library_id, user_id, permission)`: `read` or `write`
+- `tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms, bitrate_kbps, sample_rate, channels, title, artist, album_artist, album, track_number, disc_number, year, genre, cover_hash, lufs, true_peak_db, replay_gain_db, waveform_blob, created_at, updated_at, missing_since, loudness_failed_at, waveform_failed_at)`
 - `playlists (id, user_id, name, is_system, system_kind, sort_order, created_at, updated_at)`
 - `playlist_tracks (playlist_id, track_id, position, added_at)`
 - `favorites (user_id, track_id, created_at)`
 - `play_events (id, user_id, track_id, started_at, listened_ms, duration_ms, completed, skipped, source)`
 - `now_playing (user_id, track_id, position_ms, speed, playing, source, updated_at)`
 - `lyrics_cache (track_id, source, found, instrumental, synced_json, plain_text, fetched_at)`
-- `importers (id, name, base_url, shared_secret, enabled, created_at)` - admin-registered external HTTP Sidecar Importers
+- `importers (id, name, base_url, shared_secret, enabled, created_at)`
 
-## 3. REST API Contract (`/api/v1`)
+### Missing, moved and unavailable files
 
-All endpoints except `/health`, `/setup/status`, `/setup`, and `/auth/login` require either an HttpOnly session cookie (`onritsu_session`) or `Authorization: Bearer <token>`.
+A scan does not delete a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). After 30 days, a scan that finds the library folder in order removes the row for good. A file that was renamed or moved inside the library keeps its track ID (`moved`).
 
-### System & Auth
-- `GET  /api/v1/health` - liveness, version, setup status
-- `GET  /api/v1/setup/status` - whether initial owner account exists
-- `POST /api/v1/setup` - 1-click initial owner + default library creation (only works when 0 users exist)
-- `POST /api/v1/auth/login` - `{username, password, mode: "cookie"|"bearer"}`
-- `POST /api/v1/auth/logout`
-- `GET  /api/v1/auth/me`
-- `POST /api/v1/auth/register` - register using an invite code
-- `GET/POST/DELETE /api/v1/auth/api-keys` - personal API keys (Discord RPC, scripts)
-- `GET/POST/DELETE /api/v1/admin/invites` - admin invite management
+If the root folder of a library is missing, empty after it had tracks, or unreadable, nothing in the database changes, and the library reports `available: false`.
 
-### Libraries, Browsing & Streaming
-- `GET/POST/DELETE /api/v1/libraries` & `POST /api/v1/libraries/:id/scan`
-- `GET  /api/v1/tracks` - filterable by library, artist, album, folder, query, favorites
-- `GET/PATCH/DELETE /api/v1/tracks/:id` - metadata details, in-app tag/cover edit (writes back to audio file), delete
-- `GET  /api/v1/artists`, `GET /api/v1/albums`, `GET /api/v1/folders`
-- `GET  /api/v1/tracks/:id/stream?quality=original|high|medium|low` - HTTP Range direct stream or cached/on-the-fly Opus transcode
-- `GET  /api/v1/tracks/:id/file` - original audio file for offline sync
-- `GET  /api/v1/tracks/:id/cover?size=512` - cached square thumbnail or original cover
-- `GET  /api/v1/tracks/:id/waveform` - 120 normalized RMS peaks (`0.0..1.0`)
-- `GET  /api/v1/tracks/:id/lyrics` - local `.lrc` first, then optional user-enabled LRCLIB cache
-- `POST /api/v1/libraries/:id/upload` - multipart direct audio file upload
+## 3. REST API (`/api/v1`)
 
-### Playlists, Favorites, Stats & Presence
-- `GET/POST /api/v1/playlists`, `PUT /api/v1/playlists/order`
-- `GET/PATCH/DELETE /api/v1/playlists/:id`
-- `PUT/POST/DELETE /api/v1/playlists/:id/tracks`
-- `GET  /api/v1/smart-playlists` & `GET /api/v1/smart-playlists/:kind` (`most-played`, `recently-added`, `never-played`, `favorites`)
-- `POST/DELETE /api/v1/favorites/:trackId`
-- `POST /api/v1/plays` - batch offline-safe play event ingestion
-- `GET  /api/v1/stats?range=week|month|year|all` & `GET /api/v1/stats/tracks/:id`
-- `GET/POST /api/v1/now-playing` - live presence for Discord RPC helpers
+Everything except `/health`, `/setup/status`, `/setup`, `/auth/login` and `/auth/register` needs the HttpOnly cookie `onritsu_session` or `Authorization: Bearer <token>`.
 
-### Generic HTTP Sidecar Importer Protocol (Clean Core Seam)
-Onritsu server never embeds downloaders. Admins may optionally register an external HTTP importer (`importers` table). Onritsu proxies requests to it using `Authorization: Bearer <shared_secret>`:
-- `GET  <sidecar>/capabilities` -> `{"name": "...", "supports_search": true, "supports_url": true}`
-- `GET  <sidecar>/search?q=...` -> `{"items": [{"id", "title", "artist", "duration_ms", "thumbnail_url"}]}`
-- `POST <sidecar>/import` -> `{"id" | "url", "callback_upload_url", "callback_token"}` -> sidecar returns `{"job_id"}` and uploads finished audio file(s) to Onritsu's clean upload endpoint (or drops them into the watched folder).
-- `GET  <sidecar>/jobs` -> active/recent import job progress.
+### Errors
 
-## 4. Audio Pipeline Details
+Errors are JSON, `{"error": "<code>"}`, with extra fields where listed below.
 
-- **Even Volume (EBU R128):** Background worker runs `ffmpeg -af ebur128=peak=true` once per file hash/mtime. Target `-14.0 LUFS`; gain boost capped so true peak never exceeds `-1.0 dBTP` and gain never exceeds `+10.0 dB`.
-- **Waveforms:** Background worker decodes mono PCM via `ffmpeg` and computes 120 stretched RMS peaks (`0..255` stored as 120-byte blob).
-- **Transcoding:** Mobile bitrate saver transcodes lossless/high-bitrate sources (e.g. FLAC/WAV) to Opus (`192k` high, `128k` medium, `64k` low) with on-disk LRU cache in `<data_dir>/cache/transcodes/`.
-- **Web Audio Engine:** Web Audio API graph with dual audio elements for gapless/crossfade, EBU R128 `GainNode`, 10-band `BiquadFilterNode` Equalizer, and playback rate `0.5x..2.0x`.
+| Status | Meaning |
+| --- | --- |
+| 401 | No valid session. Nothing else returns 401. |
+| 403 | Signed in, but not allowed. `insufficient_scope`: the token does not cover this request. |
+| 409 | Conflict, for example `library_unavailable` |
+| 413 | `payload_too_large` |
+| 422 | Understood, but unusable, for example `no_valid_audio` |
+| 429 | Login locked, with `retry_after_secs` |
+| 500 | `internal_error`. Details are only in the server log. |
+
+### System and accounts
+
+- `GET /health`: `status`, `name`, `version`, `setup_required`. No library data.
+- `GET /status`: version, schema version, track and analysis counts, cache size
+- `GET /setup/status`, `POST /setup`: first owner account and library, only while no user exists
+- `POST /auth/login`: `{username, password, mode: "cookie"|"bearer"}`. Failed attempts lock the pair of username and client address, not the username alone.
+- `POST /auth/logout`, `GET /auth/me`, `POST /auth/register` (invite code)
+- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`
+- `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}`: `scope` is `full` (default) or `now_playing`, which can only call `GET /now-playing`
+- `GET/POST /admin/invites`, `DELETE /admin/invites/{id}`
+- `GET /admin/users`, `PATCH/DELETE /admin/users/{id}`
+
+The client address is the peer of the connection. If that peer is listed in `ONRITSU_TRUSTED_PROXIES`, it is taken from `X-Forwarded-For`.
+
+### Libraries
+
+- `GET /libraries`: each item has `can_write` (scan, upload, edit tags, delete tracks), `can_manage` (delete the library, manage members) and `available`. Members with `write` get `can_write`. `can_manage` is for the library's owner, and for admins on shared or ownerless libraries.
+- `POST /libraries` (admins), `DELETE /libraries/{id}`
+- `GET/POST /libraries/{id}/members`, `DELETE /libraries/{id}/members/{user_id}`
+- `POST /libraries/{id}/scan`: report with `added`, `updated`, `removed`, `skipped`, `errors`, `moved`, `restored`. `removed` counts tracks that were hidden. 409 `library_unavailable` if the root folder is missing, unreadable or unexpectedly empty; uploads, tag edits and track deletion answer the same.
+- `POST /libraries/{id}/upload`: multipart audio files, optional `subfolder`. Existing files are never overwritten: other content under the same name becomes `name (2).ext`, identical content is skipped. The reply lists `uploaded` (final relative paths), `duplicates`, `failed` and `failed_details` (`{name, error}` with `unsupported_format`, `unreadable_audio`, `write_failed` or `too_large`). 201 if something is new, 200 if there were only duplicates, 422 `no_valid_audio` if nothing was usable. The 422 reply lists the failures too.
+
+### Tracks
+
+- `GET /tracks`: filters `library_id`, `artist`, `album`, `album_artist`, `no_album`, `folder`, `q`, `favorites`, and `limit`, `offset`
+- `GET /artists`, `GET /albums`: with `cover_track_id` and the matching `cover_hash`
+- `GET /folders`
+- `GET /tracks/{id}`, `DELETE /tracks/{id}` (deletes the file)
+- `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. Errors: 400 `invalid_clear_field`, 404 `audio_file_missing`, 409 `audio_file_read_only`, 422 `tags_not_supported_for_format` (WebM).
+- `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus
+- `GET /tracks/{id}/file`: original file for offline copies
+- `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated
+- `GET /tracks/{id}/waveform`: 120 values from 0 to 1
+- `GET /tracks/{id}/lyrics?allow_lrclib=true|false`: local `.lrc` or `.txt`, then LRCLIB if the client allows it
+
+### Playlists, stats and presence
+
+- `GET/POST /playlists`, `PUT /playlists/order`, `GET/PATCH/DELETE /playlists/{id}`
+- `PUT/POST/DELETE /playlists/{id}/tracks`: PUT and POST skip unknown or inaccessible tracks and list them in `skipped`
+- `POST /playlists/import-m3u8`: `matched`, `unmatched` and up to 200 `unmatched_entries`
+- `GET /smart-playlists`, `GET /smart-playlists/{kind}`: `most-played`, `recently-added`, `never-played`, `favorites`
+- `POST/DELETE /favorites/{track_id}`
+- `POST /plays`: batches, safe to send twice
+- `GET /stats?range=week|month|year|all&tz_offset_minutes=60`: daily buckets use the given offset, in minutes east of UTC. Skipped plays do not count as plays and are returned as `skipped_plays`.
+- `GET /stats/tracks/{id}`
+- `GET/POST /now-playing`: `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
+
+### HTTP Sidecar Importer protocol
+
+The server contains no downloaders. Admins can register an external HTTP service, and Onritsu calls it with `Authorization: Bearer <shared_secret>`:
+
+- `GET <importer>/capabilities`, `GET <importer>/search?q=...`, `POST <importer>/import`, `GET <importer>/jobs`
+
+The importer sends finished files back to the upload endpoint with a callback token. That token has the scope `upload`, works for one library only and is valid for 24 hours. The full protocol is in [SELF_HOSTING.md](SELF_HOSTING.md#external-http-sidecar-importer-protocol).
+
+## 4. Audio Pipeline
+
+- **Even volume (EBU R128):** `ffmpeg -af ebur128=peak=true`, once per file version. Target -14 LUFS, boost at most +10 dB and never above -1 dBTP.
+- **Waveforms:** mono PCM from `ffmpeg`, reduced to 120 RMS peaks (120 bytes per track).
+- **Failed analysis** is recorded with its time and tried again later, not stored as a result.
+- **Transcoding:** Opus at 192k (`high`), 128k (`medium`) or 64k (`low`), cached in `<data_dir>/cache/transcodes/` with a size limit. Sources that are already at or below the target bitrate are sent as they are.
+
+## 5. Build, CI and Release
+
+- **`ci.yml`:** legal firewall, site and script checks, web (type check, tests, build), Rust (clippy, tests), Android (JNI library, lint, unit tests, debug build, release build with R8), Docker image with smoke test.
+- **`dependencies.yml`:** `cargo deny` with `.github/deny.toml` and `npm audit`, on manifest changes and once a week.
+- **`release.yml`:** runs on `v*` tags, reuses `ci.yml`, and publishes the Docker image (amd64, arm64), Linux server binaries, the signed APK and AAB, and `SHA256SUMS`. It stops before publishing if a check fails or a signing secret is missing. `latest` only moves for stable versions.
+- **Versions** come from the tag through `scripts/release-version.py`. Android reads `ONRITSU_VERSION_NAME` and `ONRITSU_VERSION_CODE`.
+- **`pages.yml`:** deploys `site/`, started by hand.

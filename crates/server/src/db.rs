@@ -235,6 +235,11 @@ impl Database {
         Ok(out)
     }
 
+    /// Moves the write-ahead log into the database file and truncates it.
+    pub fn checkpoint(&self) -> rusqlite::Result<()> {
+        self.with_conn(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())))
+    }
+
     pub fn user_count(&self) -> rusqlite::Result<i64> {
         self.with_conn(|c| c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)))
     }
@@ -340,6 +345,23 @@ mod tests {
             .with_conn(|c| c.execute("UPDATE schema_meta SET value = '99' WHERE key = 'schema_version'", []))
             .unwrap();
         assert!(Database::open(&path).is_err());
+    }
+
+    #[test]
+    fn checkpoint_empties_the_wal() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("onritsu.db");
+        let db = Database::open(&path).unwrap();
+        let wal = dir.path().join("onritsu.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        db.checkpoint().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn bundled_sqlite_has_the_wal_page_size_fix() {
+        // RUSTSEC-2026-0459 is fixed in SQLite 3.54.0.
+        assert!(rusqlite::version_number() >= 3_054_000, "{}", rusqlite::version());
     }
 
     #[test]
