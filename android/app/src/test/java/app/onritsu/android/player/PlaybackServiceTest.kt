@@ -8,6 +8,8 @@ import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import kotlinx.coroutines.runBlocking
@@ -40,7 +42,7 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun swipingTheAppAwayKeepsPlayingMusicButEndsAPausedService() {
-        playback.playList(songs("a", seconds = 300))
+        playOnRepeat(songs("a", seconds = 240))
         waitFor("foreground") { player?.isPlaying == true && service.get().isPlaybackOngoing }
         service.get().onTaskRemoved(Intent())
         assertFalse(shadowOf(service.get()).isStoppedBySelf)
@@ -79,9 +81,9 @@ class PlaybackServiceTest : PlayerHarness() {
         playback.setSpeed(1.25f)
         playback.seekTo(12_000L)
         playback.togglePlayPause()
-        val before = playback.state.value
         advance(1_000L)
         waitFor("saved queue") { PlaybackStore(app).readQueue() != null }
+        val before = playback.state.value
 
         val revived = PlaybackManager(app, app.repository)
         waitFor("restored queue") { revived.state.value.queue.isNotEmpty() }
@@ -99,20 +101,28 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun aHeadsetOrTheSystemControlsResumeTheSavedQueue() {
-        playback.playList(songs("a", "b", "c", seconds = 300), startIndex = 1)
+        playOnRepeat(songs("a", "b", "c", seconds = 240), startIndex = 1)
         waitFor("playback") { player?.isPlaying == true }
+        playback.togglePlayPause()
         playback.seekTo(9_000L)
         waitFor("saved queue") { PlaybackStore(app).hasQueue }
-        playback.togglePlayPause()
         restartService()
 
         val controller = connectController()
         assertEquals(0, controller.mediaItemCount)
+        var resumedAt: Long? = null
+        player!!.addListener(
+            object : Player.Listener {
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (!timeline.isEmpty && resumedAt == null) resumedAt = player!!.currentPosition
+                }
+            },
+        )
         controller.play()
         waitFor("resumed playback") { player?.isPlaying == true }
         assertEquals("b", player!!.currentMediaItem?.mediaId)
         assertEquals(3, player!!.mediaItemCount)
-        assertTrue(player!!.currentPosition >= 9_000L)
+        assertEquals(9_000L, resumedAt)
         assertTrue(playback.state.value.isPlaying)
         controller.release()
     }
@@ -247,9 +257,7 @@ class PlaybackServiceTest : PlayerHarness() {
     fun repeatOnePlaysCountAsCompleted() {
         // The simulated speaker swallows audio faster than real time. On a slow machine the song
         // would end before the clock has counted it as heard.
-        playback.playList(songs("a", seconds = 300))
-        playback.cycleRepeat()
-        playback.cycleRepeat()
+        playOnRepeat(songs("a", seconds = 240))
         waitFor("a counted play", clockLead = 10L) { plays().isNotEmpty() }
         val play = plays().first()
         assertTrue(play.completed)

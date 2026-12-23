@@ -77,6 +77,12 @@ abstract class PlayerHarness {
         assertEquals(playback.state.value.currentIndex, player.currentMediaItemIndex)
     }
 
+    /** Plays on for as long as a test needs, however fast the simulated speaker is. */
+    protected fun playOnRepeat(tracks: List<TrackEntity>, startIndex: Int = 0) {
+        playback.playList(tracks, startIndex)
+        while (playback.state.value.repeatMode != RepeatMode.ONE) playback.cycleRepeat()
+    }
+
     protected fun connectController(): MediaController {
         val token = SessionToken(app, ComponentName(app, OnritsuPlaybackService::class.java))
         val future = MediaController.Builder(app, token).buildAsync()
@@ -105,12 +111,18 @@ abstract class PlayerHarness {
         return songs
     }
 
+    /**
+     * The file has to fit into the first megabyte the player loads. The simulated speaker takes any
+     * amount of audio even while paused, so a song loaded in several steps can leave the player
+     * waiting for samples the speaker already has.
+     */
     protected fun wav(name: String, seconds: Int): File {
-        val rate = 8_000
-        val bytes = rate * seconds * 2
+        val rate = 4_000
+        val bytes = rate * seconds
+        check(bytes < 1_000_000) { "$seconds s are too long" }
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + bytes).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+            .putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate).putShort(1).putShort(8)
             .put("data".toByteArray()).putInt(bytes)
         return File(app.cacheDir, "$name.wav").apply { writeBytes(header.array() + ByteArray(bytes)) }
     }
@@ -119,7 +131,7 @@ abstract class PlayerHarness {
         .setName("c2.android.raw.decoder")
         .setCapabilities(
             MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-                .setMediaFormat(MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, 8_000, 1))
+                .setMediaFormat(MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, 4_000, 1))
                 .build(),
         )
         .build()
