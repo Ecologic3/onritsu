@@ -186,6 +186,9 @@ data class LibraryRecordDto(
     @SerialName("owner_user_id") val ownerUserId: String? = null,
     @SerialName("is_shared") val isShared: Boolean = false,
     @SerialName("track_count") val trackCount: Long = 0,
+    @SerialName("can_write") val canWrite: Boolean = true,
+    @SerialName("can_manage") val canManage: Boolean = false,
+    val available: Boolean = true,
 )
 
 @Serializable
@@ -209,6 +212,7 @@ data class ImportM3u8ResponseDto(
     val name: String,
     val matched: Int = 0,
     val unmatched: Int = 0,
+    @SerialName("unmatched_entries") val unmatchedEntries: List<String> = emptyList(),
 )
 
 @Serializable
@@ -286,5 +290,13 @@ data class ImporterTriggerResponseDto(
 @Serializable
 data class UploadResponseDto(
     val uploaded: List<String> = emptyList(),
+    val duplicates: List<String> = emptyList(),
     val failed: List<String> = emptyList(),
+    @SerialName("failed_details") val failedDetails: List<UploadFailureDto> = emptyList(),
+)
+
+@Serializable
+data class UploadFailureDto(
+    val name: String,
+    val error: String,
 )

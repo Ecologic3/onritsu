@@ -72,6 +72,9 @@ class MusicRepository(private val context: Context) {
     private val _uploads = MutableStateFlow(TransferState())
     val uploads: StateFlow<TransferState> = _uploads.asStateFlow()
 
+    private val _lastUpload = MutableStateFlow<UploadResponseDto?>(null)
+    val lastUpload: StateFlow<UploadResponseDto?> = _lastUpload.asStateFlow()
+
     val tagWriter = LocalTagWriter(context)
 
     val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
@@ -81,6 +84,7 @@ class MusicRepository(private val context: Context) {
     val recentlyAddedTracks: Flow<List<TrackEntity>> = dao.observeRecentlyAddedTracks()
     val neverPlayedTracks: Flow<List<TrackEntity>> = dao.observeNeverPlayedTracks()
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+    val quickPlayTracks: Flow<List<TrackEntity>> = dao.observeRecentlyAddedTracks()
 
     fun observePlaylistTracks(playlistId: String): Flow<List<TrackEntity>> =
         dao.observePlaylistTracks(playlistId)
@@ -130,6 +134,8 @@ class MusicRepository(private val context: Context) {
 
     fun cancelDownloads() = Unit
 
+    fun cancelUploads() = Unit
+
     /** Uploads in app scope, so leaving the screen does not cancel the batch. */
     fun enqueueUploads(libraryId: String, uris: List<Uri>, subfolder: String = "") = Unit
 
@@ -149,12 +155,13 @@ class MusicRepository(private val context: Context) {
     suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit): TagWriteResult =
         tagWriter.write(track, edit)
 
-    suspend fun disconnectServer() {
+    suspend fun disconnectServer(keepDownloads: Boolean = false) {
         if (api.isConfigured()) {
             runCatching { api.logout() }
         }
         prefs.clearServerSession()
         _sessionExpired.value = false
+        if (keepDownloads) return
         withContext(Dispatchers.IO) {
             offlineDir.listFiles()?.forEach { runCatching { it.delete() } }
             offlineCoversDir.listFiles()?.forEach { runCatching { it.delete() } }
@@ -427,7 +434,7 @@ class MusicRepository(private val context: Context) {
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
-    suspend fun toggleFavorite(track: TrackEntity) {
+    suspend fun toggleFavorite(track: TrackEntity): Result<Unit> = runCatching {
         val next = !track.isFavorite
         val needsRemoteSync = track.remoteId != null
         dao.setFavorite(track.id, next, pendingSync = needsRemoteSync)
@@ -541,7 +548,7 @@ class MusicRepository(private val context: Context) {
         ImportM3u8ResponseDto(created.id, clean, matched.size, unmatched)
     }
 
-    suspend fun addTrackToPlaylist(playlist: PlaylistEntity, track: TrackEntity) {
+    suspend fun addTrackToPlaylist(playlist: PlaylistEntity, track: TrackEntity): Result<Unit> = runCatching {
         val pos = dao.getPlaylistTrackCount(playlist.id)
         dao.upsertPlaylistTracks(
             listOf(
@@ -558,14 +565,14 @@ class MusicRepository(private val context: Context) {
         }
     }
 
-    suspend fun removeTrackFromPlaylist(playlist: PlaylistEntity, track: TrackEntity) {
+    suspend fun removeTrackFromPlaylist(playlist: PlaylistEntity, track: TrackEntity): Result<Unit> = runCatching {
         dao.removeTrackFromPlaylist(playlist.id, track.id)
         if (playlist.remoteId != null && track.remoteId != null && api.isConfigured()) {
             runCatching { api.removePlaylistTracks(playlist.remoteId, listOf(track.remoteId)) }
         }
     }
 
-    suspend fun reorderPlaylistTracks(playlist: PlaylistEntity, orderedTracks: List<TrackEntity>) {
+    suspend fun reorderPlaylistTracks(playlist: PlaylistEntity, orderedTracks: List<TrackEntity>): Result<Unit> = runCatching {
         val now = System.currentTimeMillis() / 1000L
         dao.clearPlaylistTracks(playlist.id)
         if (orderedTracks.isNotEmpty()) {
@@ -581,13 +588,22 @@ class MusicRepository(private val context: Context) {
         }
     }
 
-    suspend fun deletePlaylist(playlist: PlaylistEntity) {
+    suspend fun deletePlaylist(playlist: PlaylistEntity): Result<Unit> = runCatching {
         dao.clearPlaylistTracks(playlist.id)
         dao.deletePlaylist(playlist.id)
         if (playlist.remoteId != null && api.isConfigured()) {
             runCatching { api.deletePlaylist(playlist.remoteId) }
         }
     }
+
+    suspend fun editServerTags(
+        track: TrackEntity,
+        edit: LocalTagEdit,
+        coverBase64: String?,
+        coverMime: String?,
+        clearCover: Boolean,
+    ): Result<TrackEntity> =
+        editTrackTags(track, edit.title, edit.artist, edit.album, edit.year, edit.genre, coverBase64, coverMime, clearCover)
 
     suspend fun editTrackTags(
         track: TrackEntity,
