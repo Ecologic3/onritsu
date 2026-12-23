@@ -40,4 +40,4 @@ The site sets no cookies and loads nothing from other domains. The demo player k
 
 ## Contact
 
-Questions or privacy requests: [privacy@onritsu.app](mailto:privacy@onritsu.app).
+Questions or privacy requests: [privacy@onritsu.app](mailto:privacy@onritsu.app). Everything else: [support@onritsu.app](mailto:support@onritsu.app). Your address and message are only used to answer you.
