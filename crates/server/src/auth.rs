@@ -3,9 +3,9 @@ use crate::db::Database;
 use crate::library::now_unix;
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use axum::extract::FromRequestParts;
+use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, RawPathParams};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rand::RngCore;
@@ -14,12 +14,24 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::sync::Semaphore;
 
 pub const SESSION_COOKIE_NAME: &str = "onritsu_session";
 pub const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30-day sliding session
 pub const IMPORTER_CALLBACK_LABEL: &str = "importer_callback";
-pub const IMPORTER_CALLBACK_TTL_SECS: i64 = 15 * 60; // 15-minute non-sliding callback token
+pub const IMPORTER_CALLBACK_TTL_SECS: i64 = 24 * 3600; // 24-hour non-sliding callback token
+/// `last_used_at` and the sliding expiry are written at most this often per session.
+const SESSION_TOUCH_INTERVAL_SECS: u64 = 5 * 60;
+const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
+
+pub const SCOPE_FULL: &str = "full";
+/// API key that can only read `GET /now-playing`.
+pub const SCOPE_NOW_PLAYING: &str = "now_playing";
+/// Importer callback token that can only upload to `sessions.scope_library_id`.
+pub const SCOPE_UPLOAD: &str = "upload";
 
 /// Per-request slot populated by `AuthUser` when a cookie session is slid,
 /// allowing middleware to refresh the browser cookie's `Max-Age` without extra DB lookups.
@@ -81,8 +93,11 @@ impl FromRequestParts<AppState> for AuthUser {
             role: String,
             kind: String,
             label: Option<String>,
+            last_used_at: i64,
             expires_at: Option<i64>,
             disabled_at: Option<i64>,
+            scope: String,
+            scope_library_id: Option<String>,
         }
 
         let result = state
@@ -90,7 +105,8 @@ impl FromRequestParts<AppState> for AuthUser {
             .with_conn(|c| {
                 let row: Option<SessionRow> = c
                     .query_row(
-                        "SELECT u.id, u.username, u.role, s.kind, s.label, s.expires_at, u.disabled_at
+                        "SELECT u.id, u.username, u.role, s.kind, s.label, s.last_used_at, s.expires_at,
+                                u.disabled_at, s.scope, s.scope_library_id
                          FROM sessions s
                          JOIN users u ON u.id = s.user_id
                          WHERE s.token_hash = ?1",
@@ -102,8 +118,11 @@ impl FromRequestParts<AppState> for AuthUser {
                                 role: r.get(2)?,
                                 kind: r.get(3)?,
                                 label: r.get(4)?,
-                                expires_at: r.get(5)?,
-                                disabled_at: r.get(6)?,
+                                last_used_at: r.get(5)?,
+                                expires_at: r.get(6)?,
+                                disabled_at: r.get(7)?,
+                                scope: r.get(8)?,
+                                scope_library_id: r.get(9)?,
                             })
                         },
                     )
@@ -115,8 +134,11 @@ impl FromRequestParts<AppState> for AuthUser {
                     role,
                     kind,
                     label,
+                    last_used_at,
                     expires_at,
                     disabled_at,
+                    scope,
+                    scope_library_id,
                 }) = row
                 else {
                     return Ok(None);
@@ -134,27 +156,19 @@ impl FromRequestParts<AppState> for AuthUser {
                     return Ok(None);
                 }
 
-                let is_short_lived_callback =
-                    label.as_deref() == Some(IMPORTER_CALLBACK_LABEL);
-                let mut slid_cookie = false;
-
                 // Slide expiration for cookie/bearer sessions; keep API keys non-expiring
                 // and importer callback tokens strictly fixed-TTL.
-                if kind == "api_key" || is_short_lived_callback {
-                    let _ = c.execute(
-                        "UPDATE sessions SET last_used_at = ?1 WHERE token_hash = ?2",
-                        params![now, token_hash],
-                    );
-                } else {
-                    let new_exp = now + SESSION_TTL_SECS;
+                let slides = kind != "api_key"
+                    && scope == SCOPE_FULL
+                    && label.as_deref() != Some(IMPORTER_CALLBACK_LABEL);
+                if now.abs_diff(last_used_at) >= SESSION_TOUCH_INTERVAL_SECS {
+                    let new_exp = if slides { Some(now + SESSION_TTL_SECS) } else { expires_at };
                     let _ = c.execute(
                         "UPDATE sessions SET last_used_at = ?1, expires_at = ?2 WHERE token_hash = ?3",
                         params![now, new_exp, token_hash],
                     );
-                    if from_cookie && kind == "cookie" {
-                        slid_cookie = true;
-                    }
                 }
+                let slid_cookie = slides && from_cookie && kind == "cookie";
 
                 Ok(Some((
                     AuthUser {
@@ -164,19 +178,31 @@ impl FromRequestParts<AppState> for AuthUser {
                         session_hash: token_hash.clone(),
                     },
                     slid_cookie,
+                    scope,
+                    scope_library_id,
                 )))
             })
-            .map_err(|_| AuthError {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                message: "auth_db_error",
+            .map_err(|err| {
+                tracing::error!("session lookup error: {err}");
+                AuthError {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    message: "internal_error",
+                }
             })?;
 
-        let Some((user, slid_cookie)) = result else {
+        let Some((user, slid_cookie, scope, scope_library_id)) = result else {
             return Err(AuthError {
                 status: StatusCode::UNAUTHORIZED,
                 message: "unauthorized",
             });
         };
+
+        if !scope_allows(parts, state, &scope, scope_library_id.as_deref()).await {
+            return Err(AuthError {
+                status: StatusCode::FORBIDDEN,
+                message: "insufficient_scope",
+            });
+        }
 
         if slid_cookie
             && let Some(slot) = parts.extensions.get::<SlidingCookieSlot>()
@@ -205,6 +231,84 @@ impl FromRequestParts<AppState> for AdminUser {
         }
         Ok(AdminUser(user))
     }
+}
+
+/// Whether a token of `scope` may call the matched route. Lives in the `AuthUser` extractor so
+/// every authenticated route is covered; unknown scopes are refused.
+async fn scope_allows(
+    parts: &mut Parts,
+    state: &AppState,
+    scope: &str,
+    scope_library_id: Option<&str>,
+) -> bool {
+    if scope == SCOPE_FULL {
+        return true;
+    }
+    let route = parts.extensions.get::<MatchedPath>().cloned();
+    let route = route.as_ref().map(MatchedPath::as_str);
+    match scope {
+        SCOPE_NOW_PLAYING => parts.method == Method::GET && route == Some("/api/v1/now-playing"),
+        SCOPE_UPLOAD => {
+            parts.method == Method::POST
+                && route == Some("/api/v1/libraries/{id}/upload")
+                && RawPathParams::from_request_parts(parts, state)
+                    .await
+                    .is_ok_and(|p| p.iter().any(|(k, v)| k == "id" && Some(v) == scope_library_id))
+        }
+        _ => false,
+    }
+}
+
+/// Address of the client: the socket peer, or the nearest untrusted hop in `X-Forwarded-For`
+/// when the peer is a trusted proxy.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientAddr {
+    pub ip: IpAddr,
+    /// The request came through a trusted proxy, so its other `X-Forwarded-*` headers count too.
+    pub via_proxy: bool,
+}
+
+impl FromRequestParts<AppState> for ClientAddr {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        // Without a socket address (router called directly) nothing is trusted.
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip().to_canonical());
+        let via_proxy = state.config.is_trusted_proxy(peer);
+
+        let mut ip = peer;
+        let hops: Vec<&str> = parts
+            .headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .collect();
+        for hop in hops.into_iter().rev() {
+            if !state.config.is_trusted_proxy(ip) {
+                break;
+            }
+            let Some(next) = parse_forwarded_hop(hop) else {
+                break;
+            };
+            ip = next;
+        }
+        Ok(Self { ip, via_proxy })
+    }
+}
+
+fn parse_forwarded_hop(raw: &str) -> Option<IpAddr> {
+    let raw = raw.trim();
+    raw.parse::<IpAddr>()
+        .or_else(|_| raw.parse::<SocketAddr>().map(|a| a.ip()))
+        .ok()
+        .map(|ip| ip.to_canonical())
 }
 
 fn extract_token(parts: &Parts) -> Option<(String, bool)> {
@@ -277,6 +381,36 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
         .is_ok()
 }
 
+/// One Argon2 hash takes about 19 MiB, so a flood of logins must queue instead of running at once.
+const MAX_PARALLEL_HASHES: usize = 4;
+static HASH_SLOTS: Semaphore = Semaphore::const_new(MAX_PARALLEL_HASHES);
+
+/// Runs password work on a blocking thread once a slot is free. The slot is held until the work
+/// ends, also when the request is dropped meanwhile.
+async fn run_password_work<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
+    let slot = HASH_SLOTS.acquire().await?;
+    Ok(tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        work()
+    })
+    .await?)
+}
+
+pub async fn hash_password_queued(password: String) -> anyhow::Result<String> {
+    run_password_work(move || hash_password(&password)).await?
+}
+
+pub async fn verify_password_queued(password: String, stored_hash: String) -> anyhow::Result<bool> {
+    run_password_work(move || verify_password(&password, &stored_hash)).await
+}
+
+/// Hash no password matches, with the parameters of `hash_password`: unknown usernames cost the
+/// same Argon2 work as known ones.
+pub const DUMMY_PASSWORD_HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$b25yaXRzdS1kdW1teS1zYQ$b25yaXRzdSBoYXMgbm8gc3VjaCB1c2VyIGFjY291bnQ";
+
 pub fn generate_token(prefix: &str) -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -289,6 +423,63 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+fn delete_expired_sessions(c: &rusqlite::Connection, now: i64) -> rusqlite::Result<usize> {
+    c.execute(
+        "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?1",
+        params![now],
+    )
+}
+
+/// Removes expired sessions and callback tokens on startup and then hourly.
+pub fn spawn_session_cleanup(db: Database) {
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(SESSION_CLEANUP_INTERVAL);
+        loop {
+            ticks.tick().await;
+            if let Err(err) = db.with_conn(|c| delete_expired_sessions(c, now_unix())) {
+                tracing::warn!("Session cleanup failed: {err}");
+            }
+        }
+    });
+}
+
+struct NewSession<'a> {
+    prefix: &'a str,
+    user_id: &'a str,
+    kind: &'a str,
+    label: Option<&'a str>,
+    expires_at: Option<i64>,
+    scope: &'a str,
+    scope_library_id: Option<&'a str>,
+}
+
+fn insert_session(db: &Database, session: NewSession<'_>) -> rusqlite::Result<(String, String)> {
+    let raw = generate_token(session.prefix);
+    let token_hash = hash_token(&raw);
+    let now = now_unix();
+
+    db.with_tx(|c| {
+        delete_expired_sessions(c, now)?;
+        c.execute(
+            "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at,
+                                   scope, scope_library_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
+            params![
+                token_hash,
+                session.user_id,
+                session.kind,
+                session.label,
+                now,
+                session.expires_at,
+                session.scope,
+                session.scope_library_id,
+            ],
+        )
+    })?;
+
+    Ok((raw, token_hash))
+}
+
 pub fn create_session(
     db: &Database,
     user_id: &str,
@@ -296,58 +487,67 @@ pub fn create_session(
     label: Option<&str>,
 ) -> rusqlite::Result<(String, String)> {
     let prefix = match kind {
-        "api_key" => "onr_key",
         "bearer" => "onr_tok",
         _ => "onr_ses",
     };
-    let raw = generate_token(prefix);
-    let token_hash = hash_token(&raw);
-    let now = now_unix();
-    let expires_at = if kind == "api_key" {
-        None
-    } else {
-        Some(now + SESSION_TTL_SECS)
-    };
-
-    db.with_conn(|c| {
-        let _ = c.execute(
-            "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?1",
-            params![now],
-        );
-        c.execute(
-            "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![token_hash, user_id, kind, label, now, now, expires_at],
-        )
-    })?;
-
-    Ok((raw, token_hash))
+    insert_session(
+        db,
+        NewSession {
+            prefix,
+            user_id,
+            kind,
+            label,
+            expires_at: Some(now_unix() + SESSION_TTL_SECS),
+            scope: SCOPE_FULL,
+            scope_library_id: None,
+        },
+    )
 }
 
-/// Creates a short-lived, non-sliding bearer token scoped for sidecar importer callbacks.
-pub fn create_short_lived_callback_token(
+pub fn create_api_key_session(
     db: &Database,
     user_id: &str,
+    label: &str,
+    scope: &str,
+) -> rusqlite::Result<(String, String)> {
+    insert_session(
+        db,
+        NewSession {
+            prefix: "onr_key",
+            user_id,
+            kind: "api_key",
+            label: Some(label),
+            expires_at: None,
+            scope,
+            scope_library_id: None,
+        },
+    )
+}
+
+/// Creates a non-sliding bearer token for sidecar importer callbacks that can only upload to
+/// `library_id`.
+pub fn create_importer_callback_token(
+    db: &Database,
+    user_id: &str,
+    library_id: &str,
     ttl_secs: i64,
 ) -> rusqlite::Result<(String, String)> {
-    let raw = generate_token("onr_cb");
-    let token_hash = hash_token(&raw);
-    let now = now_unix();
-    let expires_at = now + ttl_secs.max(1);
+    insert_session(
+        db,
+        NewSession {
+            prefix: "onr_cb",
+            user_id,
+            kind: "bearer",
+            label: Some(IMPORTER_CALLBACK_LABEL),
+            expires_at: Some(now_unix() + ttl_secs.max(1)),
+            scope: SCOPE_UPLOAD,
+            scope_library_id: Some(library_id),
+        },
+    )
+}
 
-    db.with_conn(|c| {
-        let _ = c.execute(
-            "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?1",
-            params![now],
-        );
-        c.execute(
-            "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at)
-             VALUES (?1, ?2, 'bearer', ?3, ?4, ?4, ?5)",
-            params![token_hash, user_id, IMPORTER_CALLBACK_LABEL, now, expires_at],
-        )
-    })?;
-
-    Ok((raw, token_hash))
+pub fn delete_session(db: &Database, token_hash: &str) -> rusqlite::Result<usize> {
+    db.with_conn(|c| c.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash]))
 }
 
 pub fn session_cookie_header(raw_token: &str) -> String {
@@ -370,7 +570,7 @@ pub fn clear_session_cookie_header_secure(secure: bool) -> String {
     format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure_flag}")
 }
 
-pub fn is_secure_request(headers: &axum::http::HeaderMap) -> bool {
+pub fn is_secure_request(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
@@ -378,7 +578,8 @@ pub fn is_secure_request(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// Checks whether `track_id` exists in a library readable by `user_id`.
-/// Must be called on an existing connection lock.
+/// Must be called on an existing connection lock. Permission only: also true for rows with
+/// `missing_since` set, so plays and favorites of a temporarily missing file are not lost.
 pub fn track_accessible_with_conn(
     c: &rusqlite::Connection,
     user_id: &str,
@@ -442,44 +643,68 @@ pub fn user_can_access_library(db: &Database, user: &AuthUser, library_id: &str)
     })
 }
 
-pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
-    let is_admin = user.is_admin();
+/// Scan, upload, edit tags and delete tracks: the owner, `write` members, and admins for shared
+/// or ownerless libraries.
+pub fn user_can_write_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
     db.with_conn(|c| {
-        let sql = if is_admin {
-            "SELECT 1 FROM libraries l
-             WHERE l.id = ?1
-               AND (l.is_shared = 1
-                    OR l.owner_user_id IS NULL
-                    OR l.owner_user_id = ?2
-                    OR EXISTS (
-                        SELECT 1 FROM library_members lm
-                        WHERE lm.library_id = l.id AND lm.user_id = ?2 AND lm.permission = 'write'
-                    ))"
-        } else {
-            "SELECT 1 FROM libraries l
-             WHERE l.id = ?1
-               AND (l.owner_user_id = ?2
-                    OR EXISTS (
-                        SELECT 1 FROM library_members lm
-                        WHERE lm.library_id = l.id AND lm.user_id = ?2 AND lm.permission = 'write'
-                    ))"
-        };
         let found: Option<i64> = c
-            .query_row(sql, params![library_id, user.id], |r| r.get(0))
+            .query_row(
+                "SELECT 1 FROM libraries l
+                 WHERE l.id = ?1
+                   AND (l.owner_user_id = ?2
+                        OR (?3 AND (l.is_shared = 1 OR l.owner_user_id IS NULL))
+                        OR EXISTS (
+                            SELECT 1 FROM library_members lm
+                            WHERE lm.library_id = l.id AND lm.user_id = ?2 AND lm.permission = 'write'
+                        ))",
+                params![library_id, user.id, user.is_admin()],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(found.is_some())
     })
 }
 
-/// Serialized brute-force login tracker: 5 failed attempts -> 5m lockout,
-/// doubling per consecutive lockout up to 15m cap.
+/// Delete the library and manage its members: the owner, or admins for shared or ownerless
+/// libraries. `write` members do not qualify.
+pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
+    db.with_conn(|c| {
+        let found: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM libraries l
+                 WHERE l.id = ?1
+                   AND (l.owner_user_id = ?2
+                        OR (?3 AND (l.is_shared = 1 OR l.owner_user_id IS NULL)))",
+                params![library_id, user.id, user.is_admin()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    })
+}
+
+const MAX_PASSWORD_FAILURES: u32 = 5;
+/// Attempts one address may have running at once, over all usernames.
+const MAX_RUNNING_PER_ADDR: u32 = 16;
+/// Failures and strikes are forgotten after this long without another failure.
+const FAILURE_MEMORY_SECS: i64 = 3600;
+
+/// Brute-force tracker for password checks, per username and client address: 5 failed attempts
+/// -> 5m lockout, doubling per consecutive lockout up to 15m cap.
 #[derive(Clone, Default)]
 pub struct LoginGuard {
-    state: Arc<Mutex<HashMap<String, LockState>>>,
+    state: Arc<Mutex<GuardState>>,
+}
+
+#[derive(Default)]
+struct GuardState {
+    accounts: HashMap<(String, IpAddr), LockState>,
+    running: HashMap<IpAddr, u32>,
 }
 
 #[derive(Default)]
 struct LockState {
+    running: u32,
     consecutive_failures: u32,
     lockout_strikes: u32,
     locked_until: i64,
@@ -487,41 +712,507 @@ struct LockState {
 }
 
 impl LoginGuard {
-    pub fn check_locked(&self, key: &str) -> Option<i64> {
-        let now = now_unix();
-        let guard = self.state.lock().expect("login guard poisoned");
-        let entry = guard.get(&key.to_ascii_lowercase())?;
-        if entry.locked_until > now {
-            Some(entry.locked_until - now)
-        } else {
-            None
-        }
+    fn lock(&self) -> MutexGuard<'_, GuardState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn record_failure(&self, key: &str) -> Option<i64> {
+    /// Reserves one attempt before any password work, so parallel guesses share one budget.
+    /// `Err` carries the seconds to wait.
+    pub fn begin(&self, username: &str, addr: IpAddr) -> Result<PasswordAttempt, i64> {
         let now = now_unix();
-        let mut guard = self.state.lock().expect("login guard poisoned");
-        if guard.len() > 4096 {
-            guard.retain(|_, state| {
-                state.locked_until > now || state.last_failure_at >= now - 3600
-            });
+        // An IPv6 client owns at least a /64, so single addresses in it mean nothing.
+        let addr = match addr.to_canonical() {
+            IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 64))),
+            v4 => v4,
+        };
+        // Longer than any valid username; keeps junk input from growing the map.
+        let name: String = username.trim().chars().take(64).collect();
+        let key = (name.to_ascii_lowercase(), addr);
+
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if state.accounts.len() > 4096 {
+            state.accounts.retain(|_, s| s.running > 0 || !s.is_stale(now));
         }
-        let entry = guard.entry(key.to_ascii_lowercase()).or_default();
+        let running = state.running.get(&addr).copied().unwrap_or(0);
+        if running >= MAX_RUNNING_PER_ADDR {
+            return Err(1);
+        }
+        let entry = state.accounts.entry(key.clone()).or_default();
+        if entry.running == 0 && entry.is_stale(now) {
+            *entry = LockState::default();
+        }
+        if entry.locked_until > now {
+            return Err(entry.locked_until - now);
+        }
+        if entry.consecutive_failures + entry.running >= MAX_PASSWORD_FAILURES {
+            return Err(1);
+        }
+        entry.running += 1;
+        state.running.insert(addr, running + 1);
+        Ok(PasswordAttempt {
+            guard: self.clone(),
+            key,
+            finished: false,
+        })
+    }
+}
+
+impl LockState {
+    fn is_stale(&self, now: i64) -> bool {
+        self.locked_until <= now && self.last_failure_at < now - FAILURE_MEMORY_SECS
+    }
+}
+
+/// A reserved password check. Dropped without a result (client gone, internal error) it counts as
+/// a failure, so hanging up early is no way around the limit.
+pub struct PasswordAttempt {
+    guard: LoginGuard,
+    key: (String, IpAddr),
+    finished: bool,
+}
+
+impl PasswordAttempt {
+    /// Clears all failures of this username and address.
+    pub fn succeed(mut self) {
+        self.finish(true);
+    }
+
+    /// Returns the lockout in seconds when this failure was one too many.
+    pub fn fail(mut self) -> Option<i64> {
+        self.finish(false)
+    }
+
+    fn finish(&mut self, success: bool) -> Option<i64> {
+        self.finished = true;
+        let now = now_unix();
+        let mut guard = self.guard.lock();
+        if let Some(running) = guard.running.get_mut(&self.key.1) {
+            *running -= 1;
+            if *running == 0 {
+                guard.running.remove(&self.key.1);
+            }
+        }
+        let entry = guard.accounts.get_mut(&self.key)?;
+        entry.running -= 1;
+        if success {
+            *entry = LockState {
+                running: entry.running,
+                ..Default::default()
+            };
+            if entry.running == 0 {
+                guard.accounts.remove(&self.key);
+            }
+            return None;
+        }
         entry.last_failure_at = now;
         entry.consecutive_failures += 1;
-        if entry.consecutive_failures >= 5 {
-            entry.consecutive_failures = 0;
-            entry.lockout_strikes += 1;
-            let mins = (5i64 * (1i64 << (entry.lockout_strikes - 1).min(2))).min(15);
-            entry.locked_until = now + mins * 60;
-            Some(mins * 60)
-        } else {
-            None
+        if entry.consecutive_failures < MAX_PASSWORD_FAILURES {
+            return None;
+        }
+        entry.consecutive_failures = 0;
+        entry.lockout_strikes += 1;
+        let mins = (5i64 * (1i64 << (entry.lockout_strikes - 1).min(2))).min(15);
+        entry.locked_until = now + mins * 60;
+        Some(mins * 60)
+    }
+}
+
+impl Drop for PasswordAttempt {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_app;
+    use crate::tests::{json_body, send, setup_owner_bearer, test_state};
+    use axum::http::Request;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+    const ATTACKER: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+
+    #[test]
+    fn parallel_attempts_share_the_failure_budget() {
+        let guard = LoginGuard::default();
+        let running: Vec<_> = (0..40).filter_map(|_| guard.begin("Adam", ATTACKER).ok()).collect();
+        assert_eq!(running.len(), 5);
+        let lockouts: Vec<_> = running.into_iter().filter_map(PasswordAttempt::fail).collect();
+        assert_eq!(lockouts, [300]);
+        assert!(guard.begin("adam", ATTACKER).is_err_and(|secs| secs > 290));
+        // The owner at another address is not affected.
+        guard.begin("adam", HOME).ok().unwrap().succeed();
+        assert!(guard.begin("adam", ATTACKER).is_err());
+    }
+
+    #[test]
+    fn abandoned_attempts_count_and_success_clears() {
+        let guard = LoginGuard::default();
+        for _ in 0..4 {
+            drop(guard.begin("adam", HOME).ok().unwrap());
+        }
+        guard.begin("adam", HOME).ok().unwrap().succeed();
+        assert!(guard.lock().accounts.is_empty() && guard.lock().running.is_empty());
+        for _ in 0..5 {
+            drop(guard.begin("adam", HOME).ok().unwrap());
+        }
+        assert!(guard.begin("adam", HOME).is_err());
+    }
+
+    #[test]
+    fn lockouts_grow_and_are_forgotten_after_a_quiet_hour() {
+        let guard = LoginGuard::default();
+        let key = ("adam".to_string(), HOME);
+        let lock_once = || {
+            (0..5).filter_map(|_| guard.begin("adam", HOME).ok().unwrap().fail()).collect::<Vec<_>>()
+        };
+        for expected in [300, 600, 900, 900] {
+            assert_eq!(lock_once(), [expected]);
+            guard.lock().accounts.get_mut(&key).unwrap().locked_until = 0;
+        }
+        guard.lock().accounts.get_mut(&key).unwrap().last_failure_at -= FAILURE_MEMORY_SECS + 1;
+        assert_eq!(lock_once(), [300]);
+    }
+
+    #[test]
+    fn one_ipv6_network_is_one_client() {
+        let guard = LoginGuard::default();
+        for i in 0..5 {
+            let addr: IpAddr = format!("2001:db8:1:2::{i}").parse().unwrap();
+            guard.begin("adam", addr).ok().unwrap().fail();
+        }
+        assert!(guard.begin("adam", "2001:db8:1:2:ffff::1".parse().unwrap()).is_err());
+        assert!(guard.begin("adam", "2001:db8:1:3::1".parse().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn one_address_cannot_queue_unlimited_password_work() {
+        let guard = LoginGuard::default();
+        let running: Vec<_> = (0..100)
+            .filter_map(|i| guard.begin(&format!("user{i}"), ATTACKER).ok())
+            .collect();
+        assert_eq!(running.len(), MAX_RUNNING_PER_ADDR as usize);
+        assert_eq!(guard.lock().accounts.len(), running.len());
+        assert!(guard.begin("adam", HOME).is_ok());
+    }
+
+    #[tokio::test]
+    async fn password_work_runs_in_limited_slots() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..MAX_PARALLEL_HASHES * 4 {
+            let (active, peak) = (active.clone(), peak.clone());
+            tasks.push(tokio::spawn(run_password_work(move || {
+                peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(10));
+                active.fetch_sub(1, Ordering::SeqCst);
+            })));
+        }
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        assert!(peak.load(Ordering::SeqCst) <= MAX_PARALLEL_HASHES);
+    }
+
+    #[test]
+    fn dummy_hash_costs_the_same_as_a_real_one() {
+        let real = hash_password("supersecret123").unwrap();
+        let cost = |hash: &str| hash.split('$').take(4).map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(cost(&real), cost(DUMMY_PASSWORD_HASH));
+        assert!(PasswordHash::new(DUMMY_PASSWORD_HASH).is_ok());
+        assert!(!verify_password("onritsu-dummy-password", DUMMY_PASSWORD_HASH));
+        assert!(verify_password("supersecret123", &real));
+    }
+
+    async fn client_ip(peer: Option<&str>, forwarded: &[&str]) -> String {
+        let (_dir, mut state) = test_state();
+        state.config.trusted_proxies.push("172.16.0.0/12".parse().unwrap());
+        let mut req = Request::builder().uri("/");
+        if let Some(peer) = peer {
+            req = req.extension(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 40000)));
+        }
+        for value in forwarded {
+            req = req.header("x-forwarded-for", *value);
+        }
+        let (mut parts, ()) = req.body(()).unwrap().into_parts();
+        let Ok(addr) = ClientAddr::from_request_parts(&mut parts, &state).await;
+        addr.ip.to_string()
+    }
+
+    #[tokio::test]
+    async fn forwarded_addresses_only_count_from_trusted_proxies() {
+        assert_eq!(client_ip(Some("127.0.0.1"), &["203.0.113.7"]).await, "203.0.113.7");
+        assert_eq!(client_ip(Some("::ffff:127.0.0.1"), &["[2001:db8::1]:4711"]).await, "2001:db8::1");
+        assert_eq!(client_ip(Some("127.0.0.1"), &[]).await, "127.0.0.1");
+        // Untrusted peers cannot invent an address.
+        assert_eq!(client_ip(Some("203.0.113.7"), &["10.1.1.1"]).await, "203.0.113.7");
+        assert_eq!(client_ip(None, &["10.1.1.1"]).await, "0.0.0.0");
+        // Only the hop the nearest trusted proxy saw counts, not what the client sent before it.
+        assert_eq!(client_ip(Some("127.0.0.1"), &["1.2.3.4, 203.0.113.7"]).await, "203.0.113.7");
+        assert_eq!(
+            client_ip(Some("127.0.0.1"), &["1.2.3.4", "203.0.113.7, 172.18.0.2"]).await,
+            "203.0.113.7"
+        );
+        assert_eq!(client_ip(Some("127.0.0.1"), &["1.2.3.4, junk"]).await, "127.0.0.1");
+    }
+
+    fn user(id: &str, role: &str) -> AuthUser {
+        AuthUser {
+            id: id.into(),
+            username: id.into(),
+            role: role.into(),
+            session_hash: String::new(),
         }
     }
 
-    pub fn record_success(&self, key: &str) {
-        let mut guard = self.state.lock().expect("login guard poisoned");
-        guard.remove(&key.to_ascii_lowercase());
+    #[test]
+    fn write_members_can_write_but_only_owners_and_admins_manage() {
+        let (_dir, state) = test_state();
+        state
+            .db
+            .with_conn(|c| {
+                c.execute_batch(
+                    "INSERT INTO users VALUES ('boss', 'boss', '', 'admin', 0, NULL),
+                                              ('ann', 'ann', '', 'member', 0, NULL),
+                                              ('ben', 'ben', '', 'member', 0, NULL),
+                                              ('cat', 'cat', '', 'member', 0, NULL);
+                     INSERT INTO libraries VALUES ('private', 'P', '/p', 'ann', 0, 0),
+                                                  ('shared', 'S', '/s', 'ann', 1, 0),
+                                                  ('ownerless', 'O', '/o', NULL, 0, 0);
+                     INSERT INTO library_members VALUES ('private', 'ben', 'write'), ('shared', 'ben', 'write'),
+                                                        ('private', 'cat', 'read');",
+                )
+            })
+            .unwrap();
+        let cases = [
+            // user, role, library, write, manage
+            ("ann", "member", "private", true, true),
+            ("ann", "member", "shared", true, true),
+            ("ann", "member", "ownerless", false, false),
+            ("ben", "member", "private", true, false),
+            ("ben", "member", "shared", true, false),
+            ("cat", "member", "private", false, false),
+            ("cat", "member", "shared", false, false),
+            ("boss", "admin", "private", false, false),
+            ("boss", "admin", "shared", true, true),
+            ("boss", "admin", "ownerless", true, true),
+            ("boss", "admin", "unknown", false, false),
+        ];
+        for (id, role, library, write, manage) in cases {
+            let u = user(id, role);
+            assert_eq!(user_can_write_library(&state.db, &u, library).unwrap(), write, "{id} write {library}");
+            assert_eq!(user_can_manage_library(&state.db, &u, library).unwrap(), manage, "{id} manage {library}");
+        }
+        // An admin who is only a write member of someone's private library cannot manage it.
+        state
+            .db
+            .with_conn(|c| c.execute("INSERT INTO library_members VALUES ('private', 'boss', 'write')", []))
+            .unwrap();
+        let boss = user("boss", "admin");
+        assert!(user_can_write_library(&state.db, &boss, "private").unwrap());
+        assert!(!user_can_manage_library(&state.db, &boss, "private").unwrap());
+    }
+
+    fn add_library(db: &Database, id: &str) {
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO libraries VALUES (?1, ?1, '/nowhere', (SELECT id FROM users LIMIT 1), 0, 0)",
+                params![id],
+            )
+        })
+        .unwrap();
+    }
+
+    fn first_user_id(db: &Database) -> String {
+        db.with_conn(|c| c.query_row("SELECT id FROM users LIMIT 1", [], |r| r.get(0))).unwrap()
+    }
+
+    /// Every authenticated route. A new route belongs in this list.
+    const ROUTES: &[(&str, &str)] = &[
+        ("GET", "/status"),
+        ("POST", "/auth/logout"),
+        ("GET", "/auth/me"),
+        ("POST", "/auth/change-password"),
+        ("GET", "/auth/api-keys"),
+        ("POST", "/auth/api-keys"),
+        ("DELETE", "/auth/api-keys/0123456789abcdef"),
+        ("GET", "/admin/invites"),
+        ("POST", "/admin/invites"),
+        ("DELETE", "/admin/invites/0123456789abcdef"),
+        ("GET", "/admin/users"),
+        ("PATCH", "/admin/users/x"),
+        ("DELETE", "/admin/users/x"),
+        ("GET", "/libraries"),
+        ("POST", "/libraries"),
+        ("DELETE", "/libraries/mine"),
+        ("POST", "/libraries/mine/scan"),
+        ("GET", "/libraries/mine/members"),
+        ("POST", "/libraries/mine/members"),
+        ("DELETE", "/libraries/mine/members/x"),
+        ("POST", "/libraries/mine/upload"),
+        ("POST", "/libraries/other/upload"),
+        ("GET", "/tracks"),
+        ("GET", "/tracks/x"),
+        ("PATCH", "/tracks/x"),
+        ("DELETE", "/tracks/x"),
+        ("GET", "/tracks/x/stream"),
+        ("GET", "/tracks/x/file"),
+        ("GET", "/tracks/x/cover"),
+        ("GET", "/tracks/x/waveform"),
+        ("GET", "/tracks/x/lyrics"),
+        ("GET", "/importers"),
+        ("POST", "/importers"),
+        ("DELETE", "/importers/x"),
+        ("GET", "/importers/x/capabilities"),
+        ("GET", "/importers/x/search?q=a"),
+        ("POST", "/importers/x/import"),
+        ("GET", "/importers/x/jobs"),
+        ("GET", "/artists"),
+        ("GET", "/albums"),
+        ("GET", "/folders"),
+        ("GET", "/playlists"),
+        ("POST", "/playlists"),
+        ("PUT", "/playlists/order"),
+        ("POST", "/playlists/import-m3u8"),
+        ("GET", "/playlists/x"),
+        ("PATCH", "/playlists/x"),
+        ("DELETE", "/playlists/x"),
+        ("PUT", "/playlists/x/tracks"),
+        ("POST", "/playlists/x/tracks"),
+        ("DELETE", "/playlists/x/tracks"),
+        ("GET", "/smart-playlists"),
+        ("GET", "/smart-playlists/favorites"),
+        ("POST", "/favorites/x"),
+        ("DELETE", "/favorites/x"),
+        ("POST", "/plays"),
+        ("GET", "/stats"),
+        ("GET", "/stats/tracks/x"),
+        ("GET", "/now-playing"),
+        ("POST", "/now-playing"),
+    ];
+
+    #[tokio::test]
+    async fn restricted_tokens_reach_only_their_route() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let user_id = first_user_id(&state.db);
+        add_library(&state.db, "mine");
+        add_library(&state.db, "other");
+        let (now_playing, _) =
+            create_api_key_session(&state.db, &user_id, "Discord", SCOPE_NOW_PLAYING).unwrap();
+        let (upload, _) = create_importer_callback_token(&state.db, &user_id, "mine", 60).unwrap();
+        let (unknown, _) = create_api_key_session(&state.db, &user_id, "?", "from_the_future").unwrap();
+
+        for (method, path) in ROUTES {
+            let uri = format!("/api/v1{path}");
+            for (token, allowed) in [
+                (&now_playing, *method == "GET" && *path == "/now-playing"),
+                (&upload, *path == "/libraries/mine/upload"),
+                (&unknown, false),
+            ] {
+                let res = send(&app, method, &uri, Some(token), None, None).await;
+                if allowed {
+                    assert_ne!(res.status(), StatusCode::FORBIDDEN, "{method} {path}");
+                    assert_ne!(res.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+                } else {
+                    assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {path}");
+                    assert_eq!(json_body(res).await["error"], "insufficient_scope", "{method} {path}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_listed_route_exists_and_needs_a_session() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        for (method, path) in ROUTES {
+            let res = send(&app, method, &format!("/api/v1{path}"), None, None, None).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+    }
+
+    fn session_times(db: &Database, hash: &str) -> (i64, Option<i64>) {
+        db.with_conn(|c| {
+            c.query_row(
+                "SELECT last_used_at, expires_at FROM sessions WHERE token_hash = ?1",
+                params![hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap()
+    }
+
+    fn set_session_times(db: &Database, hash: &str, last_used_at: i64, expires_at: Option<i64>) {
+        db.with_conn(|c| {
+            c.execute(
+                "UPDATE sessions SET last_used_at = ?1, expires_at = ?2 WHERE token_hash = ?3",
+                params![last_used_at, expires_at, hash],
+            )
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sessions_are_written_at_most_every_few_minutes() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let user_id = first_user_id(&state.db);
+        let (raw, hash) = create_session(&state.db, &user_id, "bearer", None).unwrap();
+        let now = now_unix();
+
+        let recent = (now - 60, Some(now + 1000));
+        set_session_times(&state.db, &hash, recent.0, recent.1);
+        for _ in 0..3 {
+            let res = send(&app, "GET", "/api/v1/auth/me", Some(&raw), None, None).await;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        assert_eq!(session_times(&state.db, &hash), recent);
+
+        set_session_times(&state.db, &hash, now - 600, Some(now + 1000));
+        send(&app, "GET", "/api/v1/auth/me", Some(&raw), None, None).await;
+        let (used, expires) = session_times(&state.db, &hash);
+        assert!(used >= now);
+        assert!(expires.unwrap() >= now + SESSION_TTL_SECS);
+
+        // API keys record use but never expire.
+        let (key, key_hash) = create_api_key_session(&state.db, &user_id, "k", SCOPE_FULL).unwrap();
+        set_session_times(&state.db, &key_hash, now - 600, None);
+        send(&app, "GET", "/api/v1/auth/me", Some(&key), None, None).await;
+        let (used, expires) = session_times(&state.db, &key_hash);
+        assert!(used >= now && expires.is_none());
+    }
+
+    #[tokio::test]
+    async fn callback_tokens_have_a_fixed_lifetime_and_expired_ones_go_away() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let user_id = first_user_id(&state.db);
+        add_library(&state.db, "mine");
+        let now = now_unix();
+        let (raw, hash) =
+            create_importer_callback_token(&state.db, &user_id, "mine", IMPORTER_CALLBACK_TTL_SECS).unwrap();
+        assert!(session_times(&state.db, &hash).1.unwrap() >= now + 24 * 3600);
+
+        set_session_times(&state.db, &hash, now - 600, Some(now + 1000));
+        send(&app, "POST", "/api/v1/libraries/mine/upload", Some(&raw), None, None).await;
+        assert_eq!(session_times(&state.db, &hash).1, Some(now + 1000));
+
+        set_session_times(&state.db, &hash, now - 600, Some(now - 1));
+        let res = send(&app, "POST", "/api/v1/libraries/mine/upload", Some(&raw), None, None).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let (_, unused) = create_importer_callback_token(&state.db, &user_id, "mine", 60).unwrap();
+        set_session_times(&state.db, &unused, now - 600, Some(now - 1));
+        assert_eq!(state.db.with_conn(|c| delete_expired_sessions(c, now_unix())).unwrap(), 1);
     }
 }

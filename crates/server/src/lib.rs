@@ -40,6 +40,7 @@ pub(crate) mod tests {
             default_music_dir: None,
             public_url: None,
             transcode_cache_mb: 1024,
+            trusted_proxies: config::loopback_proxies(),
         };
         let db = Database::open(&config.db_path()).unwrap();
         (
@@ -103,6 +104,64 @@ pub(crate) mod tests {
         json["token"].as_str().unwrap().to_string()
     }
 
+    /// Sends a JSON request straight to the router. `peer` is the socket address the server sees.
+    pub(crate) async fn send(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        peer: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> axum::response::Response {
+        let mut req = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(peer) = peer {
+            let addr: std::net::SocketAddr = format!("{peer}:40000").parse().unwrap();
+            req = req.extension(axum::extract::ConnectInfo(addr));
+        }
+        let body = match body {
+            Some(json) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+    }
+
+    /// Registers `username` through a fresh invite and returns (token, user id).
+    pub(crate) async fn register_member(app: &Router, admin: &str, username: &str) -> (String, String) {
+        let invite = send(
+            app,
+            "POST",
+            "/api/v1/admin/invites",
+            Some(admin),
+            None,
+            Some(serde_json::json!({ "role": "member" })),
+        )
+        .await;
+        let code = json_body(invite).await["code"].as_str().unwrap().to_string();
+        let res = send(
+            app,
+            "POST",
+            "/api/v1/auth/register",
+            None,
+            None,
+            Some(serde_json::json!({
+                "invite_code": code, "username": username, "password": "memberpassword1", "mode": "bearer"
+            })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let json = json_body(res).await;
+        (
+            json["token"].as_str().unwrap().to_string(),
+            json["user"]["id"].as_str().unwrap().to_string(),
+        )
+    }
+
     #[tokio::test]
     async fn health_endpoint_reports_ok_and_setup_required() {
         let (_dir, state) = test_state();
@@ -126,7 +185,7 @@ pub(crate) mod tests {
         assert_eq!(json["status"], "ok");
         assert_eq!(json["name"], "onritsu");
         assert_eq!(json["setup_required"], true);
-        assert_eq!(json["track_count"], 0);
+        assert!(json.get("track_count").is_none());
     }
 
     #[tokio::test]
@@ -1320,13 +1379,13 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(noop_res.status(), StatusCode::OK);
 
-        // Short-lived importer callback token does not slide its expires_at and rejects once expired.
+        // Importer callback token does not slide its expires_at.
         let owner_id: String = state
             .db
             .with_conn(|c| c.query_row("SELECT id FROM users WHERE username = 'adam'", [], |r| r.get(0)))
             .unwrap();
         let (cb_tok, cb_hash) =
-            auth::create_short_lived_callback_token(&state.db, &owner_id, 60).unwrap();
+            auth::create_importer_callback_token(&state.db, &owner_id, &lib.id, 60).unwrap();
         let initial_exp: i64 = state
             .db
             .with_conn(|c| {
@@ -1348,7 +1407,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(me_cb.status(), StatusCode::OK);
+        assert_eq!(me_cb.status(), StatusCode::FORBIDDEN);
         let after_exp: i64 = state
             .db
             .with_conn(|c| {
