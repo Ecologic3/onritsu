@@ -39,21 +39,55 @@ import androidx.compose.ui.unit.dp
 import app.onritsu.android.data.db.TrackEntity
 import coil.compose.AsyncImage
 
+/** A track line with the full action menu, used by every list. */
 @Composable
-fun TrackRow(
+fun LibraryTrackRow(
+    model: MainViewModel,
+    track: TrackEntity,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+) {
+    val coverModel = remember(track) { model.repository.resolveCoverModel(track) }
+    TrackRow(
+        track = track,
+        coverModel = coverModel,
+        isPlaying = isPlaying,
+        onClick = onClick,
+        onToggleFavorite = { model.toggleFavorite(track) },
+        onPlayNext = { model.playNext(track) },
+        onAddToQueue = { model.addToQueue(track) },
+        onAddToPlaylist = { model.playlistPickerTrack = track },
+        onDownloadOffline = if (model.serverConnected) {
+            { model.repository.enqueueDownloads(listOf(track)) }
+        } else null,
+        onRemoveOffline = { model.removeOfflineCopy(track) },
+        onMoveUp = onMoveUp,
+        onMoveDown = onMoveDown,
+        onRemoveFromPlaylist = onRemoveFromPlaylist,
+        canEditTags = { model.canEditTags(track) },
+        onEditTags = { model.openTagEditor(track) },
+    )
+}
+
+@Composable
+private fun TrackRow(
     track: TrackEntity,
     coverModel: Any?,
     isPlaying: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onPlayNext: (() -> Unit)? = null,
+    onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onDownloadOffline: (() -> Unit)? = null,
-    onRemoveOffline: (() -> Unit)? = null,
-    onMoveUp: (() -> Unit)? = null,
-    onMoveDown: (() -> Unit)? = null,
-    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDownloadOffline: (() -> Unit)?,
+    onRemoveOffline: () -> Unit,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
+    onRemoveFromPlaylist: (() -> Unit)?,
+    canEditTags: () -> Boolean,
     onEditTags: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -70,7 +104,7 @@ fun TrackRow(
             .clip(RoundedCornerShape(10.dp))
             .background(rowBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -141,17 +175,17 @@ fun TrackRow(
             modifier = Modifier.padding(horizontal = 6.dp),
         )
 
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = "Favorite",
+                contentDescription = if (track.isFavorite) "Remove from favorites" else "Add to favorites",
                 tint = if (track.isFavorite) Color(0xFFFB7185) else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(19.dp),
             )
         }
 
         Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
                     contentDescription = "More options",
@@ -160,15 +194,13 @@ fun TrackRow(
                 )
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                if (onPlayNext != null) {
-                    DropdownMenuItem(
-                        text = { Text("Play Next") },
-                        onClick = {
-                            menuOpen = false
-                            onPlayNext()
-                        },
-                    )
-                }
+                DropdownMenuItem(
+                    text = { Text("Play Next") },
+                    onClick = {
+                        menuOpen = false
+                        onPlayNext()
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("Add to Queue") },
                     onClick = {
@@ -192,7 +224,7 @@ fun TrackRow(
                         },
                     )
                 }
-                if (track.source == "remote" && !track.offlinePath.isNullOrBlank() && onRemoveOffline != null) {
+                if (track.source == "remote" && !track.offlinePath.isNullOrBlank()) {
                     DropdownMenuItem(
                         text = { Text("Remove Offline Copy") },
                         onClick = {
@@ -228,13 +260,15 @@ fun TrackRow(
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text("Edit Tags") },
-                    onClick = {
-                        menuOpen = false
-                        onEditTags()
-                    },
-                )
+                if (canEditTags()) {
+                    DropdownMenuItem(
+                        text = { Text("Edit Tags") },
+                        onClick = {
+                            menuOpen = false
+                            onEditTags()
+                        },
+                    )
+                }
             }
         }
     }
