@@ -24,9 +24,10 @@ use tokio::sync::{Semaphore, watch};
 use tokio_util::io::ReaderStream;
 
 const TRANSCODE_MIME: &str = "audio/webm";
-/// A finished transcode can be seeked, a growing one cannot. So a client gets the finished file
-/// when the whole encode is expected to take no longer than this, else what there is so far.
-const TRANSCODE_WAIT: Duration = Duration::from_secs(3);
+/// Players cannot seek in a growing transcode, because its size is not known yet. So a client gets
+/// the finished file when the whole encode is expected to take no longer than this, as for most
+/// songs, and what there is so far when it takes longer.
+const TRANSCODE_WAIT: Duration = Duration::from_secs(4);
 /// Encoding speed is measured this long before the rest is estimated from it.
 const TRANSCODE_MEASURE: Duration = Duration::from_millis(400);
 const TRANSCODE_POLL: Duration = Duration::from_millis(25);
@@ -547,6 +548,10 @@ async fn encode_opus(
         .arg(&spec.src)
         .args(["-map", "0:a:0", "-vn", "-c:a", "libopus", "-b:a"])
         .arg(format!("{}k", spec.kbps));
+    if spec.kbps >= 128 {
+        // Half the encoding time of the default 10. The difference is only heard at low bitrates.
+        cmd.args(["-compression_level", "5"]);
+    }
     if spec.channels.is_some_and(|n| n > 2) {
         // libopus refuses some surround layouts, 5.1 with side channels among them.
         cmd.args(["-ac", "2"]);
@@ -1027,8 +1032,9 @@ mod tests {
         assert!(finishes_soon(secs(0.5), 500_000, 1_000_000));
         assert!(finishes_soon(secs(2.0), 1_200_000, 1_000_000));
         assert!(!finishes_soon(secs(0.5), 10_000, 1_000_000));
-        assert!(!finishes_soon(secs(3.1), 1_000_000, 1_000_000));
-        assert!(!finishes_soon(secs(3.1), 1_000, 0));
+        let late = TRANSCODE_WAIT + secs(0.1);
+        assert!(!finishes_soon(late, 1_000_000, 1_000_000));
+        assert!(!finishes_soon(late, 1_000, 0));
     }
 
     #[test]
