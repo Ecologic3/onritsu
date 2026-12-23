@@ -1014,7 +1014,8 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await, serde_json::json!({ "added": 0, "skipped": [private_id] }));
         let res = app
             .clone()
             .oneshot(
