@@ -442,7 +442,7 @@ pub fn user_can_access_library(db: &Database, user: &AuthUser, library_id: &str)
     })
 }
 
-pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
+pub fn user_can_write_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
     let is_admin = user.is_admin();
     db.with_conn(|c| {
         let sql = if is_admin {
@@ -466,6 +466,23 @@ pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str)
         };
         let found: Option<i64> = c
             .query_row(sql, params![library_id, user.id], |r| r.get(0))
+            .optional()?;
+        Ok(found.is_some())
+    })
+}
+
+pub fn user_can_manage_library(db: &Database, user: &AuthUser, library_id: &str) -> rusqlite::Result<bool> {
+    let is_admin = user.is_admin();
+    db.with_conn(|c| {
+        let found: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM libraries l
+                 WHERE l.id = ?1
+                   AND (l.owner_user_id = ?2
+                        OR (?3 AND (l.is_shared = 1 OR l.owner_user_id IS NULL)))",
+                params![library_id, user.id, is_admin],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(found.is_some())
     })
