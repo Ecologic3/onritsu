@@ -127,7 +127,7 @@ class ListenTest : PlayerHarness() {
         advance(20)
         assertFalse(playback.state.value.isBuffering)
         playback.togglePlayPause()
-        waitFor("pause") { !playback.state.value.isPlaying }
+        assertFalse(playback.state.value.isPlaying)
         assertFalse(playback.state.value.isBuffering)
         playback.playList(songs)
         playback.clearQueue()

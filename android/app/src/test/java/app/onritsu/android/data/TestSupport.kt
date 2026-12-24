@@ -99,6 +99,7 @@ class FakeServer : Interceptor {
     )
 
     override fun intercept(chain: Interceptor.Chain): Response {
+        if (chain.call().isCanceled()) throw IOException("Canceled")
         val request = chain.request()
         val path = request.url.encodedPath.removePrefix("/api/v1")
         val key = "${request.method} $path"

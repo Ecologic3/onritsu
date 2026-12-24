@@ -91,6 +91,26 @@ class ServerSyncTest : AndroidDataTest() {
         assertEquals(3, sync.sync().trackCount)
     }
 
+    @Test
+    fun changesAreNotSentAfterSigningOut() = runBlocking {
+        sync.sync()
+        dao.setFavorite("remote_a", true, 5L, true)
+        dao.insertPlayEvent(PlayEventEntity("e1", "remote_a", "a", 1L, 9_000L, 10_000L, completed = true, skipped = false))
+        edits.create("Mix")
+        server.requests.clear()
+        server.token = null
+        sync.pushFavorites()
+        sync.pushPlays()
+        sync.pushPlaylistEdits()
+        assertEquals(emptyList<String>(), server.requests)
+
+        server.token = "token"
+        sync.sync()
+        assertEquals(listOf("a"), server.favorites)
+        assertTrue("POST /plays" in server.requests)
+        assertEquals(listOf("Mix"), server.playlists.values.map { it.name })
+    }
+
     // Tracks, favorites and plays
 
     @Test

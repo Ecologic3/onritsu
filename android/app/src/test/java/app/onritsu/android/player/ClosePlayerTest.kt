@@ -41,7 +41,7 @@ class ClosePlayerTest : PlayerHarness() {
     }
 
     private fun startMusic(vararg ids: String = arrayOf("a", "b")) {
-        playback.playList(songs(*ids), source = PlaySource("all", "All songs"))
+        playOnRepeat(songs(*ids), source = PlaySource("all", "All songs"))
         waitFor("the notification") { player?.isPlaying == true && shown != null }
         waitFor("the saved queue") { PlaybackStore(app).hasQueue }
     }
@@ -137,7 +137,7 @@ class ClosePlayerTest : PlayerHarness() {
         assertEquals(listOf("a", "b"), playback.state.value.queue.map { it.id })
         playback.moveQueueItem(1, 0)
         playback.enqueue(songs("c"))
-        while (playback.state.value.repeatMode != RepeatMode.ONE) playback.cycleRepeat()
+        repeat(3) { playback.cycleRepeat() }
         playback.setSpeed(1.5f)
         playback.seekTo(12_000L)
         advance(20 * 60_000L)
@@ -153,7 +153,6 @@ class ClosePlayerTest : PlayerHarness() {
     @Test
     fun hiddenMediaControlsStayAway() {
         startMusic()
-        while (playback.state.value.repeatMode != RepeatMode.ONE) playback.cycleRepeat()
         val controller = connectController()
         controller.stop()
         waitFor("stop") { shown == null }
@@ -182,7 +181,7 @@ class ClosePlayerTest : PlayerHarness() {
         app.repository.prefs.serverUrl = server.url("/").toString()
         app.repository.prefs.bearerToken = "token"
 
-        playback.playList(songs("a").map { it.copy(remoteId = "r1") })
+        playOnRepeat(songs("a").map { it.copy(remoteId = "r1") })
         waitFor("a playing report") { reports.lastOrNull()?.getBoolean("playing") == true }
         assertEquals("r1", reports.last().getString("track_id"))
         playback.clearQueue()

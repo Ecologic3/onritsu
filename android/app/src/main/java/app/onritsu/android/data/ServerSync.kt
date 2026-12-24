@@ -148,11 +148,13 @@ class ServerSync(
         Outcome(tracks.size, toRefresh)
     }
 
-    suspend fun pushPlays() = inSession { pushPlaysLocked() }
+    // Started in the background, so the user may have signed out by now.
 
-    suspend fun pushFavorites() = inSession { pushFavoritesLocked() }
+    suspend fun pushPlays() = inSession { if (api.isConfigured()) pushPlaysLocked() }
 
-    suspend fun pushPlaylistEdits() = inSession { pushPlaylistEditsLocked() }
+    suspend fun pushFavorites() = inSession { if (api.isConfigured()) pushFavoritesLocked() }
+
+    suspend fun pushPlaylistEdits() = inSession { if (api.isConfigured()) pushPlaylistEditsLocked() }
 
     /** Takes over the server's answer to a tag edit. Returns false when the track is gone. */
     suspend fun applyEditedTrack(dto: RemoteTrackDto): Boolean = inSession {

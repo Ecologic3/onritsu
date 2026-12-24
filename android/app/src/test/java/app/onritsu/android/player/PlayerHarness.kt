@@ -83,8 +83,8 @@ abstract class PlayerHarness {
     }
 
     /** Plays on for as long as a test needs, however fast the simulated speaker is. */
-    protected fun playOnRepeat(tracks: List<TrackEntity>, startIndex: Int = 0) {
-        playback.playList(tracks, startIndex)
+    protected fun playOnRepeat(tracks: List<TrackEntity>, startIndex: Int = 0, source: PlaySource? = null) {
+        playback.playList(tracks, startIndex, source)
         while (playback.state.value.repeatMode != RepeatMode.ONE) playback.cycleRepeat()
     }
 

@@ -1049,6 +1049,7 @@ class PlaybackManager(
             play(host)
         } else {
             host.player.pause()
+            setPlaying(false)
         }
     }
 
