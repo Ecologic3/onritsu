@@ -8,7 +8,7 @@
     setupRequired: boolean;
     defaultMusicDir: string | null;
     libraryCount?: number;
-    /** The server could not be asked. */
+    /** Why the last session ended, if not by signing out. */
     failure: string | null;
     onAuthenticated: (user: UserInfo) => void;
   }

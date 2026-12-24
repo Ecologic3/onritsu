@@ -22,7 +22,7 @@
   import StatsView from './components/StatsView.svelte';
   import TagEditorModal from './components/TagEditorModal.svelte';
   import UsersView from './components/UsersView.svelte';
-  import { ApiError, api, setUnauthorizedHandler, type UserInfo } from './lib/api';
+  import { ApiError, api, errorLabel, setUnauthorizedHandler, type UserInfo } from './lib/api';
   import { appearance } from './lib/appearance.svelte';
   import { dialog } from './lib/dialog';
   import { library } from './lib/library.svelte';
@@ -35,7 +35,8 @@
   let setupRequired = $state(false);
   let defaultMusicDir = $state<string | null>(null);
   let setupLibraryCount = $state(0);
-  let startError = $state<string | null>(null);
+  let startError = $state<unknown>(null);
+  let signedOutBy = $state<string | null>(null);
 
   let shortcutsOpen = $state(false);
   let passwordOpen = $state(false);
@@ -61,6 +62,17 @@
     player.error = null;
   });
 
+  // The server finds new files on its own.
+  $effect(() => {
+    if (!library.user || tab !== 'songs' || page.loading || page.error || page.tracks.length > 0) return;
+    const timer = window.setInterval(() => {
+      void library.loadLibraries().then(() => {
+        if (library.songs > 0) void page.load();
+      }).catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  });
+
   // Nothing is left to show once the queue is empty.
   $effect(() => {
     if (nav.overlay === 'now' && !player.currentTrack) nav.close();
@@ -82,11 +94,14 @@
     nav.reset();
   }
 
-  function errorText(err: unknown, fallback: string): string {
-    return err instanceof Error ? err.message : fallback;
+  function handleUnauthorized() {
+    if (library.user) signedOutBy = errorLabel('unauthorized');
+    resetClientState();
   }
 
   async function bootstrap() {
+    authReady = false;
+    startError = null;
     try {
       const setup = await api.setupStatus();
       setupRequired = setup.setup_required;
@@ -97,13 +112,11 @@
         try {
           onAuthenticated((await api.me()).user);
         } catch (err) {
-          if (!(err instanceof ApiError && err.status === 401)) {
-            startError = errorText(err, 'Unable to check session');
-          }
+          if (!(err instanceof ApiError && err.status === 401)) throw err;
         }
       }
     } catch (err) {
-      startError = errorText(err, 'Unable to reach the server');
+      startError = err;
     } finally {
       authReady = true;
     }
@@ -112,7 +125,7 @@
   function onAuthenticated(user: UserInfo) {
     library.reset(user);
     setupRequired = false;
-    startError = null;
+    signedOutBy = null;
     player.startSession(user.id);
     void page.load();
     void library.loadLibraries().catch((err: unknown) => ui.fail(err, 'Failed loading libraries'));
@@ -222,7 +235,7 @@
   }
 
   onMount(() => {
-    setUnauthorizedHandler(resetClientState);
+    setUnauthorizedHandler(handleUnauthorized);
     nav.start();
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
@@ -320,8 +333,10 @@
       onClose={() => { ui.editing = null; }}
     />
   {/if}
+{:else if startError}
+  <main class="start"><LoadError error={startError} onRetry={() => void bootstrap()} /></main>
 {:else if authReady}
-  <AuthView {setupRequired} {defaultMusicDir} libraryCount={setupLibraryCount} failure={startError} {onAuthenticated} />
+  <AuthView {setupRequired} {defaultMusicDir} libraryCount={setupLibraryCount} failure={signedOutBy} {onAuthenticated} />
 {/if}
 
 {#if ui.question}{#key ui.question}<QuestionDialog />{/key}{/if}
@@ -385,6 +400,10 @@
     flex-direction: column;
     background: radial-gradient(circle at top right, var(--soft), transparent 60%), var(--bg);
   }
+  .start {
+    height: 100%;
+    justify-content: center;
+  }
   .page {
     flex: 1;
     outline: none;
@@ -393,7 +412,7 @@
     position: fixed;
     bottom: 16px;
     left: 50%;
-    z-index: 70;
+    z-index: 55;
     max-width: calc(100vw - 28px);
     padding: 9px 16px;
     background: var(--hover);

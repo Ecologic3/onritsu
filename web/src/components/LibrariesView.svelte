@@ -149,7 +149,7 @@
   <div class="entry library">
     <span class="grow">
       <span class="cut">{lib.name}</span>
-      <span class="sub cut">{lib.root_path}</span>
+      {#if library.isAdmin}<span class="sub cut">{lib.root_path}</span>{/if}
       <span class={['sub num', { fail: !lib.available }]}>{scanning === lib.id ? 'Scanning' : details(lib)}</span>
     </span>
     {#if lib.can_write || lib.can_manage}

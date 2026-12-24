@@ -32,7 +32,7 @@
       <Icon name="prev" />
     </button>
     <button
-      class="icon-btn play"
+      class={['icon-btn play', { waiting: player.waiting }]}
       aria-label={player.playing ? 'Pause' : 'Play'}
       title={player.playing ? 'Pause' : 'Play'}
       onclick={() => player.togglePlay()}
@@ -146,6 +146,9 @@
     gap: 12px;
     color: var(--muted);
     font-size: 13px;
+  }
+  .wave span {
+    flex: none;
   }
   .volume {
     display: flex;

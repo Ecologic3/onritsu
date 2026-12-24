@@ -108,10 +108,11 @@
         onclick={(e) => openSortMenu(e.currentTarget)}
       ><Icon name="sort" /></button>
     {/if}
-    {#if page.rows.length > 0 || page.playlist}
+    {#if page.rows.length > 0 || page.playlist || page.route.query}
       <button
         class="icon-btn"
         aria-label="More"
+        disabled={page.rows.length === 0 && !page.playlist}
         aria-haspopup="menu"
         onclick={(e) => openListMenu(e.currentTarget)}
       ><Icon name="more" /></button>

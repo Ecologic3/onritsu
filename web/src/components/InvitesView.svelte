@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type InviteInfo } from '../lib/api';
+  import { formatDate } from '../lib/format';
   import { ui } from '../lib/ui.svelte';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
@@ -30,7 +31,7 @@
   function details(invite: InviteInfo): string {
     const used = `${invite.uses} of ${invite.max_uses} used`;
     if (!invite.expires_at) return used;
-    return `${used} / until ${new Date(invite.expires_at * 1000).toLocaleString()}`;
+    return `${used} / until ${formatDate(invite.expires_at * 1000, true)}`;
   }
 
   async function create() {

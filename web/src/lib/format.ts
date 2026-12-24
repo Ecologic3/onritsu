@@ -14,3 +14,13 @@ export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0:00';
   return formatSeconds(ms / 1000);
 }
+
+/** "24 Dec 2026", or "24 Dec 2026, 14:05". */
+export function formatDate(at: string | number, time = false): string {
+  return new Date(at).toLocaleString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    ...(time && { hour: '2-digit', minute: '2-digit' }),
+  });
+}

@@ -12,11 +12,14 @@
   }
 
   let { id, hash = null, size, icon = 'all' }: Props = $props();
+
+  const src = $derived(id && api.coverUrl(id, size, hash));
+  let failed = $state<string | null>(null);
 </script>
 
 <span class="cover">
-  {#if id}
-    <img src={api.coverUrl(id, size, hash)} alt="" loading="lazy" decoding="async" />
+  {#if src && src !== failed}
+    <img {src} alt="" loading="lazy" decoding="async" onerror={() => { failed = src; }} />
   {:else}
     <Icon name={icon} />
   {/if}

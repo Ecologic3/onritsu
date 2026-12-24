@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type StatsResponse } from '../lib/api';
+  import { formatDate } from '../lib/format';
   import { nav } from '../lib/nav.svelte';
   import { page } from '../lib/page.svelte';
   import { player } from '../lib/player.svelte';
@@ -91,12 +92,12 @@
     <h2 class="heading">Daily activity</h2>
     <div class="days">
       {#each stats.daily as { day, plays } (day)}
-        <div title={`${day}: ${plays}`} style:height={`${Math.max(3, (plays / most(stats!.daily)) * 100)}%`}></div>
+        <div title={`${formatDate(`${day}T00:00`)}: ${plays}`} style:height={`${Math.max(3, (plays / most(stats!.daily)) * 100)}%`}></div>
       {/each}
     </div>
     <div class="span num" style:max-width={`${Math.max(180, stats.daily.length * 42 - 2)}px`}>
-      <span>{stats.daily[0].day}</span>
-      {#if stats.daily.length > 1}<span>{stats.daily.at(-1)!.day}</span>{/if}
+      <span>{formatDate(`${stats.daily[0].day}T00:00`)}</span>
+      {#if stats.daily.length > 1}<span>{formatDate(`${stats.daily.at(-1)!.day}T00:00`)}</span>{/if}
     </div>
   {/if}
 

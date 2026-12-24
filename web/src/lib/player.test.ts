@@ -501,6 +501,7 @@ describe('a broken song', () => {
     respond = () => new Response('{}', { status: 502 });
     await breakSong();
     expect(player.currentTrack?.id).toBe('t0');
+    expect(player.error).toBe('Server unreachable');
     active().error = null;
   });
 });

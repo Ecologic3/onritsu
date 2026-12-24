@@ -123,6 +123,8 @@ class PlayerStore {
   currentTrack = $derived<Track | null>(this.order.entries[this.order.index]?.track ?? null);
   source = $state.raw<PlaySource | null>(null);
   playing = $state<boolean>(false);
+  /** Should play, but the next part has not arrived. */
+  waiting = $state<boolean>(false);
   currentTime = $state<number>(0);
   duration = $state<number>(0);
   volume = $state<number>(readStoredNumber('onritsu.volume', 0.85, 0, 1));
@@ -243,11 +245,17 @@ class PlayerStore {
       el.addEventListener('error', () => {
         if (deckIdx !== this.activeDeck || !this.currentTrack) return;
         this.playing = false;
-        this.error = 'This song cannot be played';
+        this.waiting = false;
         void this.reportNowPlaying(false);
         this.updateMediaSessionState();
-        if (!el.paused) void this.skipBroken();
+        void this.handleBroken(!el.paused);
       });
+
+      for (const [type, waiting] of [['waiting', true], ['playing', false], ['pause', false]] as const) {
+        el.addEventListener(type, () => {
+          if (deckIdx === this.activeDeck) this.waiting = waiting;
+        });
+      }
 
       return el;
     };
@@ -343,18 +351,20 @@ class PlayerStore {
     );
   }
 
-  /** Goes on with the next song, unless the server or the connection is the reason. */
-  private async skipBroken() {
+  /** Says why, and goes on with the next song unless the connection is the reason. */
+  private async handleBroken(skip: boolean) {
     const request = this.reloadSeq;
     const reachable = await api.me().then(
       () => true,
       () => false,
     );
-    if (!reachable || request !== this.reloadSeq || this.playing || this.broken >= MAX_BROKEN) return;
-    const next = this.planNext();
-    if (!next) return;
-    this.broken += 1;
-    this.startTrack(next, true);
+    if (!this.currentTrack || request !== this.reloadSeq || this.playing) return;
+    const next = reachable && skip && this.broken < MAX_BROKEN ? this.planNext() : null;
+    if (next) {
+      this.broken += 1;
+      this.startTrack(next, true);
+    }
+    this.error = reachable ? 'This song cannot be played' : 'Server unreachable';
   }
 
   private handleOnline = () => {
@@ -616,7 +626,7 @@ class PlayerStore {
     const res = await fetch(url, { headers: { Range: 'bytes=0-0' } }).catch(() => null);
     if (request !== this.reloadSeq) return;
     if (!res?.ok) {
-      if (autoplay) this.error = res ? 'This song cannot be played' : 'Unable to reach the server';
+      if (autoplay) this.error = res ? 'This song cannot be played' : 'Server unreachable';
       return;
     }
 
@@ -800,6 +810,7 @@ class PlayerStore {
     el.playbackRate = this.speed;
     // A new source stops the element without a pause event.
     this.playing = false;
+    this.waiting = false;
     this.beginTrack(order);
     if (autoplay) this.play();
     else if (report) void this.reportNowPlaying(false);
@@ -1199,6 +1210,7 @@ class PlayerStore {
       }
     }
     this.playing = false;
+    this.waiting = false;
     this.currentTime = 0;
     this.duration = 0;
     this.waveformPeaks = null;

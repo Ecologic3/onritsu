@@ -25,6 +25,8 @@
   let { tool = $bindable(), lyrics = $bindable() }: Props = $props();
 
   const track = $derived(player.currentTrack!);
+  const cover = $derived(track.has_cover ? api.coverUrl(track.id, 1024, track.cover_hash) : null);
+  let failedCover = $state<string | null>(null);
   let scrubTime = $state<number | null>(null);
   let panelEl: HTMLElement | null = $state(null);
 
@@ -113,8 +115,8 @@
 
   <div class="body scroll">
     <div class="cover">
-      {#if track.has_cover}
-        <img src={api.coverUrl(track.id, 1024, track.cover_hash)} alt="" />
+      {#if cover && cover !== failedCover}
+        <img src={cover} alt="" onerror={() => { failedCover = cover; }} />
       {:else}
         <Icon name="all" />
       {/if}
@@ -159,7 +161,7 @@
         ><Icon name="shuffle" /></button>
         <button aria-label="Previous" onclick={() => player.prev()}><Icon name="prev" /></button>
         <button
-          class="play"
+          class={['play', { waiting: player.waiting }]}
           aria-label={player.playing ? 'Pause' : 'Play'}
           onclick={() => player.togglePlay()}
         ><Icon name={player.playing ? 'pause' : 'play'} /></button>
@@ -191,7 +193,7 @@
           <button class="entry" aria-haspopup="menu" onclick={(e) => openPresetMenu(e.currentTarget)}>
             <span class="grow">Preset</span><span class="value">{preset ?? 'Custom'}</span>
           </button>
-          <div class="bands num">
+          <div class={['bands num', { off: !player.eqEnabled }]}>
             {#each EQ_FREQS as hz, i (hz)}
               <div>
                 {player.eqBands[i] > 0 ? '+' : ''}{player.eqBands[i]}
@@ -380,6 +382,9 @@
     color: var(--muted);
     font-size: 11.5px;
   }
+  .bands.off {
+    --accent: var(--muted);
+  }
   .bands div {
     display: grid;
     justify-items: center;
@@ -397,9 +402,25 @@
       align-content: space-evenly;
       padding: 4px 20px calc(14px + env(safe-area-inset-bottom));
     }
+    /* Leaves room for everything below it. */
     .cover {
-      max-width: 52vh;
+      max-width: max(120px, min(52vh, 100dvh - 424px));
       margin-inline: auto;
+    }
+  }
+  @media (max-width: 860px) and (orientation: landscape) {
+    .body {
+      grid-template-columns: min(38vw, 100dvh - 90px) minmax(0, 1fr);
+      gap: 24px;
+    }
+    .cover {
+      max-width: none;
+    }
+    .wave {
+      margin-top: 4px;
+    }
+    .keys {
+      margin-block: 0 4px;
     }
   }
 </style>

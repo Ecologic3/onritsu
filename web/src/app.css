@@ -243,6 +243,15 @@ button.entry:hover:enabled {
   outline: none;
 }
 
+.waiting svg {
+  animation: waiting 1s 400ms infinite alternate;
+}
+@keyframes waiting {
+  to {
+    opacity: 0.35;
+  }
+}
+
 @media (max-width: 860px) {
   :root {
     --inset: 14px;

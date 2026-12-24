@@ -94,8 +94,9 @@ class Page {
   summary = $derived.by(() => {
     const empty = this.rows.length === 0 && this.groups.length === 0;
     if (this.error || (this.loading && empty)) return '';
-    if (this.hasSongs) return summary(this.rows);
     const { tab } = this.route;
+    const folders = tab === 'folders' && this.groups.length > 0;
+    if (this.hasSongs && !folders) return summary(this.rows);
     if (tab === 'artists' || tab === 'albums' || tab === 'folders') {
       return countOf(this.groups.length, tab.slice(0, -1));
     }
