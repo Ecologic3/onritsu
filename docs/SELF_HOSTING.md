@@ -123,14 +123,14 @@ Onritsu for Android accepts certificates from authorities you installed on the p
 
 ## Other Music Apps
 
-Apps made for Subsonic, Navidrome and other OpenSubsonic servers can connect to Onritsu. They see the libraries, playlists, favorites and play counts of your account.
+Apps made for Subsonic, Navidrome and other OpenSubsonic servers can connect to Onritsu. Tested with Tempo 3.9 and Ultrasonic 4.9 on Android. They see the libraries, playlists, favorites and play counts of your account.
 
 1. In the web app, open Settings, API keys, New API key, and choose the access "Subsonic apps".
 2. In the other app, enter the address of the server without `/rest`, your username, and the key as the password. Apps with a field for an API key only need the key.
 
 The password of your account does not work there. The key opens only this API, not the settings, uploads or tags. The server has to keep these keys readable in its database, because most of these apps send a hash that cannot be checked otherwise. Deleting the key signs the app out, and changing your password deletes all of them.
 
-Onritsu has no ratings, no favorite albums or artists, no podcasts, radio, bookmarks or shared links, so these parts of an app stay empty. An app that asks for less data gets MP3 or Opus. Lyrics come from files and from what was already looked up on LRCLIB.
+Onritsu has no ratings, no favorite albums or artists, no podcasts, radio, bookmarks or shared links, so apps hide these or leave them empty. An app that asks for less data gets MP3 or Opus. These apps do not say when they pause, so your Discord status shows a song until it would have ended. Lyrics come from files and from what was already looked up on LRCLIB.
 
 ## Discord status on the desktop
 

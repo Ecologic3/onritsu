@@ -11,11 +11,10 @@ use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
 
 /// Every call that only reads and needs no id.
-const READS: [&str; 26] = [
+const READS: [&str; 20] = [
     "ping", "getLicense", "tokenInfo", "getUser", "getMusicFolders", "getScanStatus", "getArtists", "getIndexes",
     "getGenres", "getRandomSongs", "search2", "search3", "getStarred", "getStarred2", "getNowPlaying", "getPlaylists",
-    "getPlayQueue", "getBookmarks", "getShares", "getPodcasts", "getNewestPodcasts", "getInternetRadioStations",
-    "getVideos", "getArtistInfo2", "getAlbumInfo2", "getLyrics",
+    "getPlayQueue", "getArtistInfo2", "getAlbumInfo2", "getLyrics",
 ];
 
 struct Server {
@@ -205,7 +204,9 @@ async fn answers_come_as_xml_or_json_from_get_and_forms() {
     // Without a key, as apps ask before they sign in.
     let res = json_body(s.raw("/rest/getOpenSubsonicExtensions?f=json").await).await;
     assert_eq!(res["subsonic-response"]["openSubsonicExtensions"][0]["name"], "apiKeyAuthentication");
-    assert_eq!(s.error("getChatMessages").await, 0);
+    for missing in ["getPodcasts", "getBookmarks", "getShares", "getChatMessages", "nonsense"] {
+        assert_eq!(s.error(missing).await, 0, "{missing}");
+    }
     assert_eq!(s.error("getUser?username=eve").await, 50);
 }
 

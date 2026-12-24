@@ -210,18 +210,10 @@ impl Call {
             "getPlayQueue" => self.play_queue(),
             "savePlayQueue" => self.save_play_queue(),
 
-            // Not in Onritsu. Apps ask for these on their own and complain about errors.
             "getArtistInfo" => Ok(json!({ "artistInfo": {} })),
             "getArtistInfo2" => Ok(json!({ "artistInfo2": {} })),
             "getAlbumInfo" | "getAlbumInfo2" => Ok(json!({ "albumInfo": {} })),
-            "getBookmarks" => Ok(json!({ "bookmarks": { "bookmark": [] } })),
-            "getShares" => Ok(json!({ "shares": { "share": [] } })),
-            "getPodcasts" => Ok(json!({ "podcasts": { "channel": [] } })),
-            "getNewestPodcasts" => Ok(json!({ "newestPodcasts": { "episode": [] } })),
-            "getInternetRadioStations" => {
-                Ok(json!({ "internetRadioStations": { "internetRadioStation": [] } }))
-            }
-            "getVideos" => Ok(json!({ "videos": { "video": [] } })),
+            // Apps try bookmarks, shares and podcasts to see if the server has them.
             _ => Err(Failure::other(format!("Onritsu has no '{name}'"))),
         }
     }
