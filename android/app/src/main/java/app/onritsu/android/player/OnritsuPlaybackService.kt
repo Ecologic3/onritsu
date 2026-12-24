@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.service.media.MediaBrowserService
 import android.view.KeyEvent
 import android.view.ViewConfiguration
 import androidx.annotation.OptIn
@@ -21,6 +22,7 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
@@ -33,10 +35,13 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaButtonReceiver
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaLibraryService.LibraryParams
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
@@ -50,8 +55,11 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -59,10 +67,10 @@ import java.util.UUID
  * Hosts the player and its session. Media3 posts the notification and moves the service to the
  * foreground once a controller has connected, see [PlaybackManager].
  *
- * Not a library service: from one of those the system offers to resume after the player was closed.
+ * Only builds with Android Auto tell the system that there is a library to browse.
  */
 @OptIn(UnstableApi::class)
-class OnritsuPlaybackService : MediaSessionService() {
+class OnritsuPlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
     private val leaveForeground = Runnable {
@@ -75,7 +83,9 @@ class OnritsuPlaybackService : MediaSessionService() {
             triggerNotificationUpdate()
         }
     }
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibrarySession? = null
+    internal val sessionCallback: MediaLibrarySession.Callback = SessionCallback()
+    private val library by lazy { CarLibrary(this, (application as OnritsuApp).repository) }
 
     /** Only in the notification's intent, which other apps cannot read. Kept, as the notification can outlive the process. */
     private val closeToken by lazy {
@@ -138,8 +148,7 @@ class OnritsuPlaybackService : MediaSessionService() {
             }
         }
 
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
-            .setCallback(SessionCallback())
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, sessionCallback)
             .setMediaButtonPreferences(listOf(closeButton))
             .setSessionActivity(activityIntent)
             .setBitmapLoader(CacheBitmapLoader(artworkLoader))
@@ -151,9 +160,13 @@ class OnritsuPlaybackService : MediaSessionService() {
             },
         )
         playbackManager.bindService(this, player)
+        // The app shows them itself, a car only knows the session.
+        scope.launch {
+            playbackManager.errors.collect { mediaSession?.sendError(SessionError(SessionError.ERROR_IO, it)) }
+        }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Any app can start this service, and Media3 would run its command with the rights of the notification.
@@ -302,7 +315,23 @@ class OnritsuPlaybackService : MediaSessionService() {
             factory.createNotificationDismissalIntent(mediaSession)
     }
 
-    private inner class SessionCallback : MediaSession.Callback {
+    /** The result of [block], which can take a while, for Media3. */
+    private fun <T> answer(block: suspend () -> T): ListenableFuture<T> {
+        val result = SettableFuture.create<T>()
+        scope.launch {
+            try {
+                result.set(block())
+            } catch (e: Exception) {
+                result.setException(e)
+            }
+        }.invokeOnCompletion { result.cancel(false) }
+        return result
+    }
+
+    private inner class SessionCallback : MediaLibrarySession.Callback {
+        /** The lists that cars show, followed for changes. */
+        private val followed = mutableMapOf<Pair<MediaSession.ControllerInfo, String>, Job>()
+
         /**
          * Without the timeline command here Media3 does not mirror the whole queue to the platform
          * session. It would do so on the main thread for every track change, which takes a visible
@@ -312,13 +341,26 @@ class OnritsuPlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            val isCar = session.isAutoCompanionController(controller) || session.isAutomotiveController(controller)
+            val isNotification = session.isMediaNotificationController(controller)
+            // With a library the system would offer to go on after the player was closed. Media3 gives
+            // its interface the rights of the notification.
+            val isForResumption = controller.connectionHints.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT)
+            val canBrowse = isCar || (controller.isTrusted && !isNotification && !isForResumption)
             val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-            if (controller.isTrusted) {
-                result.setAvailableSessionCommands(
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(CLOSE).build(),
-                )
+            val commands = when {
+                canBrowse -> MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                controller.isTrusted -> MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                else -> MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS
             }
-            if (session.isMediaNotificationController(controller)) {
+            if (isCar || controller.isTrusted) {
+                result.setAvailableSessionCommands(commands.buildUpon().add(CLOSE).build())
+                result.setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+            } else {
+                result.setAvailableSessionCommands(commands)
+            }
+            if (canBrowse) CoverProvider.openTo(this@OnritsuPlaybackService, controller.packageName)
+            if (isNotification) {
                 result.setAvailablePlayerCommands(
                     MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                         .remove(Player.COMMAND_GET_TIMELINE)
@@ -338,6 +380,9 @@ class OnritsuPlaybackService : MediaSessionService() {
             closePlayer()
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
+
+        /** A choice is on its way to [onSetMediaItems]. Play comes right behind it, before there are any songs. */
+        private var isChoosing = false
 
         /** When a button started the saved queue. */
         private var resumedAtMs: Long? = null
@@ -364,10 +409,14 @@ class OnritsuPlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int = when (playerCommand) {
-            // PlaybackManager owns the queue, other apps only control playback.
-            Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS -> SessionError.ERROR_PERMISSION_DENIED
+            // PlaybackManager owns the queue. Others only choose what to play, see onSetMediaItems.
+            Player.COMMAND_CHANGE_MEDIA_ITEMS -> SessionError.ERROR_PERMISSION_DENIED
             Player.COMMAND_PLAY_PAUSE ->
-                if (playbackManager.canResume) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+                if (playbackManager.canResume || isChoosing) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+            Player.COMMAND_SET_MEDIA_ITEM -> {
+                isChoosing = true
+                SessionResult.RESULT_SUCCESS
+            }
             // Sent when the notification is swiped away or the system's media controls are hidden.
             // Media3 would show them again with the next change of an idle player.
             Player.COMMAND_STOP -> {
@@ -383,12 +432,116 @@ class OnritsuPlaybackService : MediaSessionService() {
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             if (isForPlayback) enterForeground()
-            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-            scope.launch {
-                val items = playbackManager.resumptionItems()
-                if (items != null) result.set(items) else result.setException(IllegalStateException("Nothing to resume"))
+            return answer { checkNotNull(playbackManager.resumptionItems()) { "Nothing to resume" } }
+        }
+
+        /** A song was chosen in the car, or asked for. */
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = answer {
+            try {
+                val item = mediaItems.first()
+                val items = if (item.requestMetadata.searchQuery?.isBlank() == true && playbackManager.canResume) {
+                    playbackManager.resumptionItems()
+                } else {
+                    val songs = library.songsFor(item)
+                    if (songs == null) mediaSession.sendError(controller, SessionError(SessionError.ERROR_BAD_VALUE, "No matches"))
+                    songs?.let { playbackManager.itemsFor(it) }
+                }
+                checkNotNull(items) { "Nothing to play" }
+            } finally {
+                isChoosing = false
             }
-            return result
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> = Futures.immediateFuture(LibraryResult.ofItem(library.root, params))
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> = answer {
+            library.item(mediaId)?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = answer {
+            pageOf(library.children(parentId).first(), page, pageSize, params)
+        }
+
+        override fun onSubscribe(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            followed.remove(browser to parentId)?.cancel()
+            followed[browser to parentId] = scope.launch {
+                // The car asks for the list as it is now on its own.
+                library.children(parentId).drop(1).collect {
+                    session.notifyChildrenChanged(browser, parentId, it.orEmpty().size, params)
+                }
+            }
+            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+        }
+
+        override fun onUnsubscribe(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+        ): ListenableFuture<LibraryResult<Void>> {
+            followed.remove(browser to parentId)?.cancel()
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            followed.keys.filter { it.first == controller }.forEach { followed.remove(it)?.cancel() }
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            scope.launch { session.notifySearchResultChanged(browser, query, library.search(query).size, params) }
+            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = answer {
+            pageOf(library.search(query), page, pageSize, params)
+        }
+
+        private fun pageOf(
+            items: List<MediaItem>?,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): LibraryResult<ImmutableList<MediaItem>> {
+            if (items == null) return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            val from = (page.toLong() * pageSize).coerceAtMost(items.size.toLong()).toInt()
+            return LibraryResult.ofItemList(items.drop(from).take(pageSize), params)
         }
     }
 

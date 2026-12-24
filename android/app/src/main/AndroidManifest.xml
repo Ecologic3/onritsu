@@ -66,6 +66,13 @@
             </intent-filter>
         </service>
 
+        <!-- The covers for a car, which gets a grant for them. -->
+        <provider
+            android:name=".player.CoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".TransferJobService"
             android:exported="false"

@@ -132,6 +132,14 @@ The password of your account does not work there. The key opens only this API, n
 
 Onritsu has no ratings, no favorite albums or artists, no podcasts, radio, bookmarks or shared links, so apps hide these or leave them empty. An app that asks for less data gets MP3 or Opus. These apps do not say when they pause, so your Discord status shows a song until it would have ended. Lyrics come from files and from what was already looked up on LRCLIB.
 
+## Android Auto
+
+The APK from the releases page works with Android Auto, the version from the Play Store does not. It was tested with a program that behaves like a car, not in a car.
+
+Android Auto hides apps that do not come from the Play Store. To see Onritsu there, open the settings of Android Auto, tap "Version" at the bottom, then "Version and permission info" ten times. The menu at the top now has "Developer settings", turn on "Unknown sources" there.
+
+The car shows the lists of the app's menu, and songs start their list as they do in the app. The assistant finds songs, artists, albums and playlists by name. Lists with more than 300 artists or albums begin with their first letters. A list of songs ends after a few hundred, "Shuffle" at the top plays from all of them.
+
 ## Discord status on the desktop
 
 Create an API key with the scope `now_playing` in Settings:

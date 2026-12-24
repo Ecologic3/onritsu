@@ -63,7 +63,7 @@ private fun textMatcher(filter: String): ((String) -> Boolean)? {
 private val WHITESPACE = Regex("\\s+")
 private val ACCENTS = Regex("\\p{M}+")
 
-private fun foldText(text: String): String {
+internal fun foldText(text: String): String {
     val plain = if (text.all { it.code < 128 }) text else Normalizer.normalize(text, Normalizer.Form.NFD).replace(ACCENTS, "")
     return plain.lowercase(Locale.ROOT)
 }

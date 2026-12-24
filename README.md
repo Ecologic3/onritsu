@@ -28,6 +28,7 @@ Both apps look the same and use the same library, playlists, favorites and stats
 | Users, invites, library members, API keys | Yes | No |
 | Add and remove server libraries, delete tracks on the server | Yes | No |
 | Home screen widget | No | 3x1 and 4x1 |
+| [Android Auto](docs/SELF_HOSTING.md#android-auto) | No | In the APK, not in the Play Store version. Not tried in a car yet |
 | Discord status | [With a script](docs/SELF_HOSTING.md#discord-status-on-the-desktop) on the desktop | Through the Discord app on the phone |
 | Covers in the Discord status | Links from an importer, or MusicBrainz with `ONRITSU_MUSICBRAINZ=1` | Links from an importer, or MusicBrainz when turned on |
 

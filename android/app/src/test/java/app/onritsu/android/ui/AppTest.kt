@@ -1,8 +1,10 @@
 package app.onritsu.android.ui
 
+import android.app.SearchManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.compose.ui.semantics.SemanticsActions
@@ -58,6 +60,27 @@ class AppTest : UiHarness() {
         launch()
         openPage("Settings")
         await("Appearance")
+    }
+
+    @Test
+    fun theAssistantStartsSongsAndSaysWhenThereAreNone() {
+        serverSongs("one", "two") { it.copy(offlinePath = wav(it.id, 30).path) }
+        launch()
+        fun ask(query: String) {
+            activity.newIntent(Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, query))
+            settle()
+        }
+        ask("title two")
+        waitFor("playback") { player?.isPlaying == true }
+        assertEquals("two", playback.state.value.currentTrack?.id)
+        ask("polka")
+        await("No matches")
+        assertEquals("two", playback.state.value.currentTrack?.id)
+        playback.togglePlayPause()
+        waitFor("pause") { player?.isPlaying == false }
+        ask("")
+        waitFor("playback") { player?.isPlaying == true }
+        assertEquals("two", playback.state.value.currentTrack?.id)
     }
 
     @Test

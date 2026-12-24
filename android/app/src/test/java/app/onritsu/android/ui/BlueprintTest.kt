@@ -27,6 +27,16 @@ class BlueprintTest {
     }
 
     @Test
+    fun iconsInTheCarAreTheSameAsInTheApp() {
+        val files = File("src/main/res/drawable").listFiles { file -> file.name.startsWith("ic_car_") }!!
+        assertEquals(11, files.size)
+        for (file in files) {
+            val glyph = Glyph.valueOf(file.nameWithoutExtension.removePrefix("ic_car_").uppercase())
+            assertEquals(glyph.stroke, Regex("pathData=\"([^\"]+)\"").find(file.readText())!!.groupValues[1])
+        }
+    }
+
+    @Test
     fun readableAccentsAreTheSameAsOnTheWeb() {
         for (vector in web("accent.vectors.json").jsonArray) {
             val (accent, dark, light) = listOf("accent", "dark", "light").map { color(vector.jsonObject[it]!!.jsonPrimitive.content) }

@@ -11,11 +11,11 @@ import coil.size.Scale
 
 private const val SMALL_COVER = 128
 
-/** The whole cover within 128x128, in memory the app can read. Null when there is none or it cannot be loaded. */
-internal suspend fun loadSmallCover(context: Context, model: Any): Bitmap? {
+/** The whole cover within a square, in memory the app can read. Null when there is none or it cannot be loaded. */
+internal suspend fun loadSmallCover(context: Context, model: Any, size: Int = SMALL_COVER): Bitmap? {
     val request = ImageRequest.Builder(context)
         .data(model)
-        .size(SMALL_COVER)
+        .size(size)
         .scale(Scale.FIT)
         .precision(Precision.EXACT)
         .allowHardware(false)

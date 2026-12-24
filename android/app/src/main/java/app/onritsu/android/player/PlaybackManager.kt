@@ -610,6 +610,7 @@ class PlaybackManager(
      */
     internal suspend fun resumptionItems(): MediaSession.MediaItemsWithStartPosition? {
         awaitRestored()
+        if (isLoaded) publishPosition()
         loadJob?.cancel()
         val items = buildPlayableItems()
         if (items.isEmpty()) {
@@ -622,6 +623,29 @@ class PlaybackManager(
         if (queue.entries !== built) return resumptionItems()
         isLoaded = true
         return MediaSession.MediaItemsWithStartPosition(items, queue.currentIndex, _position.value.positionMs)
+    }
+
+    /** Like [playList] and [playShuffled] for a car. Media3 loads and starts the returned items. */
+    internal suspend fun itemsFor(songs: CarLibrary.Songs): MediaSession.MediaItemsWithStartPosition? {
+        awaitRestored()
+        endListen(skipped = true)
+        setSource(songs.source)
+        val player = host.value?.player
+        isLoaded = false
+        player?.pause()
+        cancelPendingSeek()
+        val start = if (songs.isShuffled) songs.tracks.indices.random() else songs.index
+        setQueue(PlayQueue.of(songs.tracks, start, queue.shuffle || songs.isShuffled))
+        if (songs.isShuffled) {
+            store.shuffle = true
+            player?.shuffleModeEnabled = true
+        }
+        _position.value = PlaybackPosition(0L, songs.tracks[start].durationMs)
+        resumptionItems()?.let { return it }
+        _errors.tryEmit(unplayable(songs.tracks.size))
+        player?.stop()
+        player?.clearMediaItems()
+        return null
     }
 
     // Track changes

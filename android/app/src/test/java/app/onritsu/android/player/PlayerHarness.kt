@@ -39,6 +39,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Runs the real service, session and player. Only the audio hardware is simulated. */
 @OptIn(UnstableApi::class)
@@ -48,6 +49,10 @@ abstract class PlayerHarness {
     protected val app = RuntimeEnvironment.getApplication() as OnritsuApp
     protected val scope = CoroutineScope(Dispatchers.Main.immediate)
     protected val errors = mutableListOf<String>()
+
+    /** What would have crashed the app. Robolectric goes on after these. */
+    private val crashes = CopyOnWriteArrayList<Throwable>()
+    private val crashHandler = Thread.getDefaultUncaughtExceptionHandler()
     protected lateinit var playback: PlaybackManager
     protected lateinit var service: ServiceController<OnritsuPlaybackService>
 
@@ -57,6 +62,7 @@ abstract class PlayerHarness {
 
     @Before
     fun setUp() {
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> crashes += e }
         ShadowMediaCodecList.addCodec(rawDecoder())
         playback = app.playbackManager
         scope.launch { playback.errors.collect { errors += it } }
@@ -70,6 +76,8 @@ abstract class PlayerHarness {
         val instance = OnritsuDatabase::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }
         (instance.get(null) as OnritsuDatabase?)?.close()
         instance.set(null, null)
+        Thread.setDefaultUncaughtExceptionHandler(crashHandler)
+        crashes.firstOrNull()?.let { throw AssertionError("The app would have crashed", it) }
     }
 
     protected fun plays(): List<PlayEventEntity> = runBlocking { app.repository.dao.getPlaysSince(0L) }

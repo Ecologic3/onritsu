@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
 import app.onritsu.android.OnritsuApp
 import app.onritsu.android.data.Artists
 import app.onritsu.android.data.Notice
@@ -21,6 +23,7 @@ import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.TagWriteResult
 import app.onritsu.android.data.retryAfterSecs
+import app.onritsu.android.player.CarLibrary
 import app.onritsu.android.player.PlaySource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -322,6 +325,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.deleteImporter(importer.id)
             .onSuccess { importersVersion++ }
             .onFailure { fail("Importer not removed: ${errorText(it)}") }
+    }
+
+    /** The assistant was asked to play something. It fills in [extras] as far as it understood that. */
+    fun playSpoken(query: String, extras: Bundle?) {
+        launch {
+            playback.awaitRestored()
+            if (query.isBlank() && playback.canResume) {
+                if (!playback.state.value.isPlaying) playback.togglePlayPause()
+                return@launch
+            }
+            val request = MediaItem.RequestMetadata.Builder().setSearchQuery(query).setExtras(extras).build()
+            val songs = CarLibrary(getApplication(), repository).songsFor(MediaItem.Builder().setRequestMetadata(request).build())
+            when {
+                songs == null -> fail("No matches")
+                songs.isShuffled -> playback.playShuffled(songs.tracks, songs.source)
+                else -> playback.playList(songs.tracks, songs.index, songs.source)
+            }
+        }
     }
 
     // Shared files, device scan, folders and backup

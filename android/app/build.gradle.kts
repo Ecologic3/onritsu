@@ -80,6 +80,16 @@ android {
     }
 }
 
+// Google checks every version with Android Auto by hand, so the Play Store only gets it when this is set.
+androidComponents {
+    onVariants { variant ->
+        if (variant.buildType == "debug" || buildSetting("ONRITSU_ANDROID_AUTO") == "true") {
+            variant.sources.manifests.addStaticManifestFile("src/car/AndroidManifest.xml")
+            variant.sources.res?.addStaticSourceDirectory("src/car/res")
+        }
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)

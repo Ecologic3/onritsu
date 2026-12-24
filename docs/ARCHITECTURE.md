@@ -13,7 +13,7 @@
 Library, playlists, favorites, plays and tag edits work the same in both apps. Intended differences:
 
 - **Web only:** crossfade, users, invites, library members, API keys, adding and removing libraries, deleting tracks on the server.
-- **Android only:** local music without a server, offline downloads, export and import of the local library data, home screen widget.
+- **Android only:** local music without a server, offline downloads, export and import of the local library data, home screen widget, Android Auto.
 - **Equalizer:** 10 fixed bands on the web. On Android the number and frequencies of the bands come from the phone's audio driver.
 - **Loudness of local files on Android** is measured on the phone, the server is not involved.
 
@@ -143,5 +143,6 @@ The importer sends finished files back to the upload endpoint with a callback to
 - **`ci.yml`:** legal firewall, site and script checks, web (type check, tests, build), Rust (clippy, tests), Android (JNI library, lint, unit tests, debug build, release build with R8), Docker image with smoke test.
 - **`dependencies.yml`:** `cargo deny` with `.github/deny.toml` and `npm audit`, on manifest changes and once a week.
 - **`release.yml`:** runs on `v*` tags, reuses `ci.yml`, and publishes the Docker image (amd64, arm64), Linux server binaries, the signed APK and AAB, and `SHA256SUMS`. It stops before publishing if a check fails or a signing secret is missing. `latest` only moves for stable versions.
+- **Android Auto** is in debug builds and in builds with `ONRITSU_ANDROID_AUTO=true`, which `release.yml` sets for the APK only. Google reviews every Play Store version with it by hand. `android/app/src/car/` holds what these builds declare in addition. The code for it (`CarLibrary`, `CoverProvider`) is in all builds, and the service lets only cars and trusted system apps browse.
 - **Versions** come from the tag through `scripts/release-version.py`. Android reads `ONRITSU_VERSION_NAME` and `ONRITSU_VERSION_CODE`.
 - **`pages.yml`:** deploys `site/`, started by hand.

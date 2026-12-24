@@ -1,8 +1,10 @@
 package app.onritsu.android
 
+import android.app.SearchManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,7 +29,7 @@ class MainActivity : ComponentActivity() {
 
         val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (shouldHandleLaunchIntent(restored = savedInstanceState != null, launchedFromHistory = fromHistory)) {
-            handleShareIntent(intent)
+            handleIntent(intent)
         }
 
         setContent { AppContent(model) }
@@ -36,11 +38,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleShareIntent(intent)
+        handleIntent(intent)
     }
 
-    private fun handleShareIntent(intent: Intent) {
+    private fun handleIntent(intent: Intent) {
         val uris = when (intent.action) {
+            MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH ->
+                return model.playSpoken(intent.getStringExtra(SearchManager.QUERY).orEmpty(), intent.extras)
             Intent.ACTION_SEND ->
                 listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE ->
