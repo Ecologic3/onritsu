@@ -58,9 +58,9 @@ class LibraryListsTest {
     }
 
     @Test
-    fun onlyListsWithoutAnOrderOfTheirOwnStartByTitle() {
-        val byTitle = (Page.Fixed.entries + listOf(Page.Playlist("1"), Page.Artist("a"), Page.Folder("f"))).filter { it.defaultSort == SortOrder.TITLE }
-        assertEquals(listOf<Page>(Page.Fixed.ALL, Page.Fixed.NEVER, Page.Fixed.PHONE), byTitle)
+    fun onlyListsWithoutAnOrderOfTheirOwnStartByArtist() {
+        val byArtist = (Page.Fixed.entries + listOf(Page.Playlist("1"), Page.Artist("a"), Page.Folder("f"))).filter { it.defaultSort == SortOrder.ARTIST }
+        assertEquals(listOf<Page>(Page.Fixed.ALL, Page.Fixed.NEVER, Page.Fixed.PHONE), byArtist)
     }
 
     @Test

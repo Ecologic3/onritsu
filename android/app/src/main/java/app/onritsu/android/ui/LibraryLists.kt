@@ -25,10 +25,10 @@ enum class SortOrder(val label: String) {
     ADDED("Date added"),
 }
 
-/** Lists without an order of their own go by title. */
+/** Lists without an order of their own go by artist. */
 val Page.defaultSort: SortOrder
     get() = when (this) {
-        Page.Fixed.ALL, Page.Fixed.NEVER, Page.Fixed.PHONE -> SortOrder.TITLE
+        Page.Fixed.ALL, Page.Fixed.NEVER, Page.Fixed.PHONE -> SortOrder.ARTIST
         else -> SortOrder.DEFAULT
     }
 

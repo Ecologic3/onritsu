@@ -289,12 +289,12 @@ class AppTest : UiHarness() {
         assertEquals("Now playing", bar.config[SemanticsActions.OnClick].label)
 
         tap("Sort")
-        assertEquals(true, await("Title").node.config[SemanticsProperties.Selected])
-        assertEquals(false, await("Artist").node.config[SemanticsProperties.Selected])
-        assertFalse(has("Default"))
-        tap("Artist")
-        tap("Sort")
         assertEquals(true, await("Artist").node.config[SemanticsProperties.Selected])
+        assertEquals(false, await("Title").node.config[SemanticsProperties.Selected])
+        assertFalse(has("Default"))
+        tap("Title")
+        tap("Sort")
+        assertEquals(true, await("Title").node.config[SemanticsProperties.Selected])
         back()
 
         openPlayer()

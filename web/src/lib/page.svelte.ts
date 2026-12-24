@@ -112,9 +112,9 @@ class Page {
   });
 
   private sorts = $state.raw<Record<string, SortKey | null>>({});
-  /** Lists without an order of their own go by title. */
+  /** Lists without an order of their own go by artist. */
   defaultSort = $derived<SortKey | null>(
-    this.route.tab === 'songs' || this.route.playlist === 'never-played' ? 'title' : null,
+    this.route.tab === 'songs' || this.route.playlist === 'never-played' ? 'artist' : null,
   );
   sort = $derived(this.sorts[this.id] ?? this.defaultSort);
 
