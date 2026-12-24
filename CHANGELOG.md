@@ -42,6 +42,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - Colors from the cover also tint the backgrounds.
 - Select several songs, sort and filter every list, save the queue as a playlist.
 - All songs, Never played and On this phone are sorted by title.
+- Favorites have a filled heart.
 - Back closes an open menu, dialog or Now playing first.
 - Close player stops the music and empties the queue. On Android the notification has the same button.
 
@@ -50,6 +51,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - Fixed an endless request loop on the login screen and after an expired session.
 - Fixed shuffle: every song plays once before one repeats, and "Play next" works.
 - Write access can be granted on shared libraries.
+- New API keys can only read the current song unless you pick more.
 - The queue comes back after a reload, paused, together with shuffle and repeat.
 - A song that cannot be played is skipped. Without a connection it stays, and Play tries again.
 - The player bar shows when a song is still loading, and an ended session says so.

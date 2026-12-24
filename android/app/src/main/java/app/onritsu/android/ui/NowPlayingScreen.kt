@@ -292,7 +292,7 @@ private fun Controls(
                 Line(track.album.orEmpty(), size = 14.sp, color = colors.muted)
             }
             IconAction(
-                Glyph.HEART,
+                if (track.isFavorite) Glyph.FAVORITE else Glyph.HEART,
                 if (track.isFavorite) "Remove from favorites" else "Add to favorites",
                 onClick = { shell.model.toggleFavorite(track) },
                 tint = if (track.isFavorite) colors.heart else colors.muted,

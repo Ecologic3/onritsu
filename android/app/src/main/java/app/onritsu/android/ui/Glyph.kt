@@ -8,6 +8,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
+private const val HEART_PATH = "M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20z"
+
 /** The icons of both apps. The same paths are in web/src/lib/icons.json, a test compares them. */
 enum class Glyph(val stroke: String?, val fill: String? = null) {
     MENU("M4 7h16M4 12h16M4 17h16"),
@@ -17,7 +19,8 @@ enum class Glyph(val stroke: String?, val fill: String? = null) {
     STATS("M5 20v-7M12 20V5M19 20v-10"),
     LIST("M4 7h11M4 12h11M4 17h6M14.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0zM19.2 17V9"),
     ALL("M4.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0zM14.5 16a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0zM9.5 18V6l10-2v12"),
-    HEART("M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20z"),
+    HEART(HEART_PATH),
+    FAVORITE(HEART_PATH, HEART_PATH),
     TOP("M4 17l5-6 4 3 7-8M15 6h5v5"),
     RECENT("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0zM12 7v5l3.5 2"),
     NEVER("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0zM6 18L18 6"),

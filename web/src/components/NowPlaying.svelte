@@ -135,7 +135,7 @@
           aria-label="Favorite"
           aria-pressed={track.is_favorite}
           onclick={() => void page.toggleFavorite(track)}
-        ><Icon name="heart" /></button>
+        ><Icon name={track.is_favorite ? 'favorite' : 'heart'} /></button>
       </div>
 
       <div class="wave">

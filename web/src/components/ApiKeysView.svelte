@@ -6,13 +6,13 @@
   import LoadError from './LoadError.svelte';
   import SecretDialog from './SecretDialog.svelte';
 
-  const SCOPES: Record<ApiKeyScope, string> = { full: 'Full access', now_playing: 'Now playing' };
+  const SCOPES: Record<ApiKeyScope, string> = { now_playing: 'Now playing', full: 'Full access' };
 
   let keys = $state.raw<ApiKeyInfo[]>([]);
   let loadError = $state<unknown>(null);
   let adding = $state(false);
   let label = $state('');
-  let scope = $state<ApiKeyScope>('full');
+  let scope = $state<ApiKeyScope>('now_playing');
   let busy = $state(false);
   let error = $state<string | null>(null);
   let token = $state<string | null>(null);
@@ -54,7 +54,7 @@
 
   function openScopes(at: Element) {
     ui.openMenu(at, 'Access', () =>
-      (['full', 'now_playing'] as const).map((value) => ({
+      (['now_playing', 'full'] as const).map((value) => ({
         label: SCOPES[value],
         active: scope === value,
         run: () => { scope = value; },
@@ -76,7 +76,7 @@
   {:else}
     <div class="empty">No API keys</div>
   {/each}
-  <button class="entry" onclick={() => { error = null; adding = true; }}><span class="add">New API key</span></button>
+  <button class="entry" onclick={() => { error = null; scope = 'now_playing'; adding = true; }}><span class="add">New API key</span></button>
 {/if}
 
 {#if adding}

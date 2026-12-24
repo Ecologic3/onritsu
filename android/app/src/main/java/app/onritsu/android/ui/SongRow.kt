@@ -52,7 +52,7 @@ internal fun SongRow(
         },
         marks = {
             if (markKept && track.isAvailableOffline) GlyphIcon(Glyph.PHONE, size = 13.dp, tint = colors.accent, label = "On this phone")
-            if (track.isFavorite) GlyphIcon(Glyph.HEART, size = 13.dp, tint = colors.heart, label = "Favorite")
+            if (track.isFavorite) GlyphIcon(Glyph.FAVORITE, size = 13.dp, tint = colors.heart, label = "Favorite")
         },
         trailing = {
             IconAction(Glyph.MORE, "More", onClick = { onMenu(anchor) }, modifier = Modifier.menuAnchor(anchor))

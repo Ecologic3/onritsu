@@ -49,7 +49,7 @@
       <span class="title cut">{title}</span>
       {#if sub}
         <span class="sub">
-          {#if favorite}<Icon name="heart" />{/if}
+          {#if favorite}<Icon name="favorite" />{/if}
           <span class="cut">{sub}</span>
         </span>
       {/if}
