@@ -98,6 +98,9 @@ data class PlayEventEntity(
     val synced: Boolean = false,
 )
 
+/** Number of songs in a playlist. Empty playlists are left out. */
+data class PlaylistSize(val playlistId: String, val songs: Int)
+
 /** Playlist change that still has to reach the server. Replayed in [id] order. */
 @Entity(
     tableName = "pending_playlist_edits",
@@ -108,7 +111,7 @@ data class PendingPlaylistEditEntity(
     val playlistId: String,
     /** Server id of a deleted playlist, whose own row is already gone. */
     val remoteId: String? = null,
-    val kind: String, // "create" | "rename" | "add" | "remove" | "reorder" | "delete"
+    val kind: String, // "create" | "rename" | "add" | "remove" | "reorder" | "delete" | "order"
     val name: String? = null,
     val trackIds: String = "", // comma separated server track ids
     val attempts: Int = 0,

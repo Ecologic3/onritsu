@@ -1,87 +1,107 @@
 package app.onritsu.android.ui
 
 import android.app.Activity
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-val OnritsuBg = Color(0xFF0C0E13)
-val OnritsuElevated = Color(0xFF141821)
-val OnritsuHover = Color(0xFF1C2230)
-val OnritsuDefaultAccent = Color(0xFF4CC9F0)
-val OnritsuText = Color(0xFFF2F4F8)
-val OnritsuMuted = Color(0xFF98A2B3)
+private const val ACCENT_CHANGE_MS = 600
 
-val OnritsuLightBg = Color(0xFFF6F8FB)
-val OnritsuLightElevated = Color(0xFFFFFFFF)
-val OnritsuLightHover = Color(0xFFEDF1F7)
-val OnritsuLightText = Color(0xFF101828)
-val OnritsuLightMuted = Color(0xFF475467)
+/** The curve of a CSS transition. */
+private val ACCENT_EASING = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+
+/**
+ * The colors of docs/UI.md. Everything follows [accent], which takes a moment to reach the color of
+ * the next cover, so read colors while drawing where a whole list would change with them.
+ */
+@Stable
+class OnritsuColors(val isDark: Boolean, private val accentState: State<Color>) {
+    private val baseBg = if (isDark) Color(0xFF0C0E13) else Color(0xFFF6F8FB)
+    private val baseUp = if (isDark) Color(0xFF141821) else Color(0xFFFFFFFF)
+    private val baseHover = if (isDark) Color(0xFF1C2230) else Color(0xFFEDF1F7)
+
+    val line = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.11f)
+    val text = if (isDark) Color(0xFFF2F4F8) else Color(0xFF101828)
+    val muted = if (isDark) Color(0xFF98A2B3) else Color(0xFF475467)
+    val idle = if (isDark) Color.White.copy(alpha = 0.20f) else Color(0xFF0F172A).copy(alpha = 0.18f)
+    val heart = if (isDark) Color(0xFFFB7185) else Color(0xFFE11D48)
+    val danger = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+    val onAccent = if (isDark) Color(0xFF091018) else Color.White
+
+    val accent: Color get() = accentState.value
+    val bg: Color get() = mixSrgb(baseBg, accent, 0.04f)
+    val up: Color get() = mixSrgb(baseUp, accent, 0.08f)
+    val hover: Color get() = mixSrgb(baseHover, accent, 0.13f)
+    val soft: Color get() = accent.copy(alpha = 0.20f)
+
+    /** Top of the gradient behind Now playing. */
+    val glow: Color get() = mixSrgb(bg, accent, 0.22f)
+}
+
+private val LocalColors = staticCompositionLocalOf<OnritsuColors> { error("No OnritsuTheme") }
+
+internal val colors: OnritsuColors
+    @Composable @ReadOnlyComposable
+    get() = LocalColors.current
+
+/** True above 860 dp: the menu stays open and the player bar is tall. */
+internal val LocalWide = staticCompositionLocalOf { false }
+
+/** Mixes the stored channels like CSS does. Compose's own lerp goes through another color space. */
+internal fun mixSrgb(from: Color, to: Color, amount: Float): Color = Color(
+    red = from.red + (to.red - from.red) * amount,
+    green = from.green + (to.green - from.green) * amount,
+    blue = from.blue + (to.blue - from.blue) * amount,
+)
+
+private val BaseText = TextStyle(
+    fontSize = 15.sp,
+    lineHeight = 1.4.em,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+)
 
 @Composable
-fun OnritsuTheme(
-    accentColor: Color = OnritsuDefaultAccent,
-    darkTheme: Boolean = true,
-    content: @Composable () -> Unit,
-) {
-    val scheme = if (darkTheme) {
-        darkColorScheme(
-            primary = accentColor,
-            onPrimary = Color(0xFF091018),
-            primaryContainer = accentColor.copy(alpha = 0.20f),
-            onPrimaryContainer = accentColor,
-            secondary = accentColor.copy(alpha = 0.85f),
-            onSecondary = Color(0xFF091018),
-            secondaryContainer = accentColor.copy(alpha = 0.18f),
-            onSecondaryContainer = accentColor,
-            tertiary = accentColor,
-            onTertiary = Color(0xFF091018),
-            background = OnritsuBg,
-            onBackground = OnritsuText,
-            surface = OnritsuElevated,
-            onSurface = OnritsuText,
-            surfaceVariant = OnritsuHover,
-            onSurfaceVariant = OnritsuMuted,
-            surfaceContainerLowest = OnritsuBg,
-            surfaceContainerLow = OnritsuBg,
-            surfaceContainer = OnritsuElevated,
-            surfaceContainerHigh = OnritsuHover,
-            surfaceContainerHighest = Color(0xFF232B3D),
-            outline = Color.White.copy(alpha = 0.14f),
-            outlineVariant = Color.White.copy(alpha = 0.08f),
-        )
-    } else {
-        val lightAccent = if (accentColor == OnritsuDefaultAccent) Color(0xFF0284C7) else accentColor
-        lightColorScheme(
-            primary = lightAccent,
-            onPrimary = Color.White,
-            primaryContainer = lightAccent.copy(alpha = 0.15f),
-            onPrimaryContainer = lightAccent,
-            secondary = lightAccent.copy(alpha = 0.85f),
-            onSecondary = Color.White,
-            secondaryContainer = lightAccent.copy(alpha = 0.14f),
-            onSecondaryContainer = lightAccent,
-            tertiary = lightAccent,
-            onTertiary = Color.White,
-            background = OnritsuLightBg,
-            onBackground = OnritsuLightText,
-            surface = OnritsuLightElevated,
-            onSurface = OnritsuLightText,
-            surfaceVariant = OnritsuLightHover,
-            onSurfaceVariant = OnritsuLightMuted,
-            surfaceContainerLowest = OnritsuLightElevated,
-            surfaceContainerLow = OnritsuLightBg,
-            surfaceContainer = OnritsuLightElevated,
-            surfaceContainerHigh = OnritsuLightHover,
-            surfaceContainerHighest = Color(0xFFE2E8F0),
-            outline = Color(0xFF0F172A).copy(alpha = 0.16f),
-            outlineVariant = Color(0xFF0F172A).copy(alpha = 0.08f),
-        )
+fun OnritsuTheme(coverAccent: Int?, darkTheme: Boolean, content: @Composable () -> Unit) {
+    val target = Color(AccentColor.forTheme(coverAccent, darkTheme))
+    val accent = remember { mutableStateOf(target) }
+    LaunchedEffect(target) {
+        val from = accent.value
+        // Runs in no time when animations are switched off in the system settings.
+        if (from != target) {
+            animate(0f, 1f, animationSpec = tween(ACCENT_CHANGE_MS, easing = ACCENT_EASING)) { part, _ ->
+                accent.value = mixSrgb(from, target, part)
+            }
+        }
+    }
+    val own = remember(darkTheme) { OnritsuColors(darkTheme, accent) }
+    // For the few Material parts in use: the drawer, the sheet, ripples and text selection.
+    val scheme = remember(target, darkTheme) {
+        val base = if (darkTheme) darkColorScheme() else lightColorScheme()
+        base.copy(primary = target, onPrimary = own.onAccent, surface = own.up, onSurface = own.text)
     }
 
     val view = LocalView.current
@@ -94,8 +114,12 @@ fun OnritsuTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = scheme,
-        content = content,
-    )
+    MaterialTheme(colorScheme = scheme, typography = Typography(bodyLarge = BaseText)) {
+        CompositionLocalProvider(
+            LocalColors provides own,
+            LocalContentColor provides own.text,
+            LocalTextSelectionColors provides TextSelectionColors(target, target.copy(alpha = 0.4f)),
+            content = content,
+        )
+    }
 }

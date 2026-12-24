@@ -13,11 +13,8 @@ import app.onritsu.android.data.db.TrackEntity
 import org.json.JSONObject
 
 /**
- * Sends Discord "Listening to Onritsu" Rich Presence directly through the Discord Android app's
- * local RPC binder service (`com.discord.socialsdk.rpc.IDiscordRpcService`), with zero
- * proprietary SDK dependency.
- *
- * Quiet no-op if Discord is not installed or RPC is disabled in Settings.
+ * Shows the current song in Discord through the service of the Discord app, without Discord's SDK.
+ * Does nothing if Discord is not installed or the setting is off.
  */
 @SuppressLint("StaticFieldLeak") // boundContext is only ever the application context.
 object DiscordPresence {
@@ -233,7 +230,7 @@ object DiscordPresence {
             .put("name", APP_NAME)
             .put("type", 2) // Listening
             .put("status_display_type", 2) // The song in the member list
-            .put("details", clampDiscordText(w.title, "Unknown track"))
+            .put("details", clampDiscordText(w.title, "Unknown song"))
             .put("state", clampDiscordText(w.artist, "Unknown artist"))
 
         if (w.durationMs > 0L) {

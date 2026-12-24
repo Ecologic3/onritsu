@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Onritsu</string>
-    <string name="widget_description">Onritsu 3x1 Music Player</string>
+    <string name="close_player">Close player</string>
+    <string name="widget_3x1">Onritsu 3x1</string>
+    <string name="widget_4x1">Onritsu 4x1</string>
     <string name="widget_previous">Previous</string>
     <string name="widget_play">Play</string>
     <string name="widget_pause">Pause</string>

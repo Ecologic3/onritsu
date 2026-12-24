@@ -1,56 +1,38 @@
 package app.onritsu.android.ui
 
+import app.onritsu.android.data.UploadRow
+import app.onritsu.android.data.UploadState
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
 import app.onritsu.android.data.api.LibraryRecordDto
-import app.onritsu.android.data.api.UploadResponseDto
-import java.net.ConnectException
-import java.net.SocketTimeoutException
+import app.onritsu.android.data.api.ScanReportDto
+import app.onritsu.android.data.isNetworkFailure
+import app.onritsu.android.data.readableMessage
+import app.onritsu.android.data.serverErrorText
 import java.net.URLDecoder
-import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 fun countOf(count: Int, noun: String): String = if (count == 1) "1 $noun" else "$count ${noun}s"
 
 /** Turns server error codes and network exceptions into one short line. */
-fun errorText(error: Throwable): String = when (error) {
-    is UnknownHostException -> "Server not found"
-    is ConnectException -> "Server not reachable"
-    is SocketTimeoutException -> "Server timed out"
-    is SSLException -> "Server certificate not trusted"
-    is ApiHttpException -> errorCodeText(error.message.orEmpty()).ifBlank { "HTTP ${error.statusCode}" }
+fun errorText(error: Throwable): String = when {
+    error is ApiHttpException || error.isNetworkFailure() -> error.readableMessage()
+    error is SSLException -> "Server certificate not trusted"
     else -> error.message?.takeIf { it.isNotBlank() }?.let { errorCodeText(it) } ?: "Unknown error"
 }
 
-fun errorCodeText(code: String): String = when (code) {
-    "invalid_credentials" -> "Wrong username or password"
-    "invalid_current_password" -> "Wrong current password"
-    "too_many_attempts" -> "Too many attempts"
-    "account_disabled" -> "Account disabled"
-    "username_taken" -> "Username taken"
-    "invalid_invite", "invite_expired_or_used" -> "Invite not valid"
-    "library_unavailable" -> "Library folder unavailable"
-    "cannot_write_to_library" -> "No write access to this library"
-    "insufficient_scope" -> "Not allowed"
-    "no_valid_audio" -> "No readable audio files"
-    "unsupported_format" -> "Unsupported format"
-    "unreadable_audio" -> "Not readable as audio"
-    "write_failed" -> "Could not be saved"
-    "too_large", "payload_too_large" -> "Too large"
-    "invalid_cover_image", "invalid_cover_base64", "unsupported_cover_format" -> "Cover image not supported"
-    "importer_unreachable" -> "Importer not reachable"
-    "internal_error" -> "Server error"
-    else -> if (ERROR_CODE.matches(code)) code.replace('_', ' ').replaceFirstChar { it.uppercase() } else code
+fun errorCodeText(code: String): String = serverErrorText(code)
+
+/** [asked] songs were chosen, [added] of them were not in the playlist yet. */
+fun playlistAddMessage(playlistName: String, asked: Int, added: Int): String = when (added) {
+    0 -> "Already in \"$playlistName\""
+    asked -> "Added ${countOf(asked, "song")} to \"$playlistName\""
+    else -> "Added $added of ${countOf(asked, "song")} to \"$playlistName\""
 }
-
-private val ERROR_CODE = Regex("[a-z0-9]+(_[a-z0-9]+)+")
-
-fun playlistAddMessage(playlistName: String, result: Result<Unit>): String =
-    result.fold({ "Added to $playlistName" }, { "Not added to $playlistName: ${errorText(it)}" })
 
 /** [onServer] is false when the server refused the playlist, not when it is only waiting to be sent. */
 fun playlistCreatedMessage(name: String, connected: Boolean, onServer: Boolean): String? =
-    if (connected && !onServer) "Created on phone only: $name" else null
+    if (connected && !onServer) "Created on this phone only: $name" else null
 
 fun sharedImportMessage(imported: Int, total: Int): String = when {
     imported <= 0 -> "Import failed"
@@ -58,40 +40,51 @@ fun sharedImportMessage(imported: Int, total: Int): String = when {
     else -> "Imported ${countOf(imported, "song")}"
 }
 
-fun deviceScanMessage(tracks: Int, permissionGranted: Boolean): String {
-    val scanned = "Scanned ${countOf(tracks, "track")}"
+fun deviceScanMessage(songs: Int, permissionGranted: Boolean): String {
+    val scanned = "Scanned ${countOf(songs, "song")}"
     return if (permissionGranted) scanned else "Audio permission denied. $scanned"
 }
 
 fun m3u8ImportMessage(result: ImportM3u8ResponseDto): String =
-    "Imported \"${result.name}\": ${result.matched} matched, ${result.unmatched} unmatched"
+    "Imported ${result.matched} of ${countOf(result.matched + result.unmatched, "song")}"
 
-/** Failed files with a readable reason; names the server listed without one come last. */
-fun uploadFailures(result: UploadResponseDto): List<Pair<String, String?>> {
-    val explained = result.failedDetails.map { it.name to errorCodeText(it.error) }
-    val names = explained.map { it.first }.toSet()
-    return explained + result.failed.filter { it !in names }.map { it to null }
-}
+fun passwordChangedText(deletedApiKeys: Int): String =
+    if (deletedApiKeys > 0) "Password changed, ${countOf(deletedApiKeys, "API key")} deleted" else "Password changed"
 
-fun uploadSummary(result: UploadResponseDto): String {
-    val failed = uploadFailures(result).size
-    return listOfNotNull(
-        "${result.uploaded.size} uploaded",
-        "${result.duplicates.size} already there".takeIf { result.duplicates.isNotEmpty() },
-        "$failed failed".takeIf { failed > 0 },
-    ).joinToString(" · ")
+/** What the row of a file says on the right. */
+fun uploadStateText(row: UploadRow): String = when (row.state) {
+    UploadState.WAITING -> "Waiting"
+    UploadState.UPLOADING -> "Uploading"
+    UploadState.ADDED -> "Added"
+    UploadState.DUPLICATE -> "Already there"
+    UploadState.CANCELLED -> "Cancelled"
+    UploadState.FAILED -> row.error?.let { errorCodeText(it) } ?: "Failed"
 }
 
 fun transferLabel(verb: String, total: Int, done: Int, failed: Int): String {
     val progress = "$verb ${done + failed} / $total"
-    return if (failed > 0) "$progress · $failed failed" else progress
+    return if (failed > 0) "$progress, $failed failed" else progress
 }
 
-fun libraryLabel(library: LibraryRecordDto): String = when {
-    !library.available -> "${library.name} · Unavailable"
-    !library.canWrite -> "${library.name} · Read only"
-    else -> library.name
-}
+/** The folder is only known to people who manage the server. */
+fun libraryLines(library: LibraryRecordDto, isScanning: Boolean): String =
+    listOf(library.rootPath, if (isScanning) "Scanning" else libraryDetails(library)).filter { it.isNotEmpty() }.joinToString("\n")
+
+/** For example "42 songs / Shared". */
+fun libraryDetails(library: LibraryRecordDto): String = listOfNotNull(
+    countOf(library.trackCount.toInt(), "song"),
+    if (library.isShared) "Shared" else "Private",
+    "Unavailable".takeIf { !library.available },
+).joinToString(" / ")
+
+fun libraryScanMessage(report: ScanReportDto): String = listOfNotNull(
+    "${report.added} added",
+    "${report.updated} updated",
+    "${report.removed} removed",
+    "${report.moved} moved".takeIf { report.moved > 0 },
+    "${report.restored} restored".takeIf { report.restored > 0 },
+    countOf(report.errors, "error").takeIf { report.errors > 0 },
+).joinToString(", ")
 
 fun acceptsUploads(library: LibraryRecordDto): Boolean = library.available && library.canWrite
 
@@ -108,8 +101,11 @@ fun isUnencryptedUrl(serverUrl: String): Boolean {
     return host != "127.0.0.1" && host != "localhost"
 }
 
-fun newPasswordError(password: String): String? =
-    if (password.length < 8) "New password must be at least 8 characters" else null
+fun newPasswordError(password: String, repeated: String): String? = when {
+    password.length < 8 -> "New password must be at least 8 characters"
+    password != repeated -> "New passwords do not match"
+    else -> null
+}
 
 /** Readable path of a document tree URI, for example "Music/FLAC" or "1A2B-3C4D/Music". */
 fun folderLabel(treeUri: String): String {

@@ -6,24 +6,33 @@ import android.content.IntentSender
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.onritsu.android.OnritsuApp
-import app.onritsu.android.data.api.ImportM3u8ResponseDto
+import app.onritsu.android.data.Notice
+import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.TagWriteResult
+import app.onritsu.android.player.PlaySource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -36,9 +45,38 @@ data class TagEditorState(
     val busy: Boolean = false,
     val consentAsked: Boolean = false,
     val error: String? = null,
+    /** Tells two editors apart, also for the same song. */
+    val opened: Any = Any(),
 ) {
     val isUnchanged: Boolean
         get() = form == TagForm.from(track) && cover == null && !clearCover
+}
+
+/** The part of the player state that lists follow. */
+data class PlayingQueue(
+    val tracks: List<TrackEntity> = emptyList(),
+    val index: Int = -1,
+    val source: PlaySource? = null,
+) {
+    /** For example "4 of 42", empty without a queue. */
+    val place: String
+        get() = if (tracks.isEmpty()) "" else "${index + 1} of ${tracks.size}"
+}
+
+/** The dialog that is open. Kept here, so it stays open when the screen is rotated. */
+sealed interface OpenDialog {
+    /** [selection] is the one that [tracks] come from. */
+    data class PickPlaylist(val tracks: List<TrackEntity>, val selection: Set<String>? = null) : OpenDialog
+    data object NewPlaylist : OpenDialog
+    data class SaveQueue(val tracks: List<TrackEntity>) : OpenDialog
+    data class RenamePlaylist(val playlist: PlaylistEntity) : OpenDialog
+    data class DeletePlaylist(val playlist: PlaylistEntity) : OpenDialog
+    data class ImportPlaylist(val name: String, val content: String) : OpenDialog
+    data class RemoveFolder(val uri: String) : OpenDialog
+    data class RemoveImporter(val importer: ImporterSummaryDto) : OpenDialog
+    data object AddImporter : OpenDialog
+    data object ChangePassword : OpenDialog
+    data object SignOut : OpenDialog
 }
 
 /** Screen state and actions that must outlive rotation and leaving a screen. */
@@ -46,27 +84,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val repository = (application as OnritsuApp).repository
     val playback = (application as OnritsuApp).playbackManager
 
-    private val pendingMessages = Channel<String>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-
     /** Everything a screen has to tell the user: results of its own actions, background work and playback errors. */
-    val messages: Flow<String> = pendingMessages.receiveAsFlow()
+    val messages = Channel<Notice>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     // Null until the first database result, so a restored scroll position is not applied to an empty list.
     val allTracks = repository.allTracks.held()
     val offlineTracks = repository.offlineTracks.held()
-    val quickPlayTracks = repository.quickPlayTracks.map { mix -> mix.distinctBy { it.id } }.held()
     val favorites = repository.favoriteTracks.held()
     val mostPlayed = repository.mostPlayedTracks.held()
     val recentlyAdded = repository.recentlyAddedTracks.held()
     val neverPlayed = repository.neverPlayedTracks.held()
     val playlists = repository.playlists.held()
+    val playlistSizes = repository.playlistSizes.map { sizes -> sizes.associate { it.playlistId to it.songs } }.held()
 
+    /** The queue holds copies of its songs, so the loaded one is followed in the library. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     val currentTrack: StateFlow<TrackEntity?> = playback.state
         .map { it.currentTrack }
+        .distinctUntilChangedBy { it?.id }
+        .flatMapLatest { queued ->
+            if (queued == null) {
+                flowOf(null)
+            } else {
+                repository.observeTrack(queued.id).map { it ?: queued }.onStart { emit(queued) }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, playback.state.value.currentTrack)
-    val isPlaying: StateFlow<Boolean> = playback.state
-        .map { it.isPlaying }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, playback.state.value.isPlaying)
+    val queue: StateFlow<PlayingQueue> = playback.state
+        .map { PlayingQueue(it.queue, it.currentIndex, it.source) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PlayingQueue())
 
     var serverConnected by mutableStateOf(repository.isServerConnected())
         private set
@@ -84,22 +130,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var scanning by mutableStateOf(false)
         private set
-    var playlistPickerTrack by mutableStateOf<TrackEntity?>(null)
+
+    /** Sort order by [Page.key], for as long as the app runs. */
+    val sortOrders = mutableStateMapOf<String, SortOrder>()
+
+    /** Keys of the selected songs on the open page, null while nothing can be selected. */
+    var selection by mutableStateOf<Set<String>?>(null)
+    var dialog by mutableStateOf<OpenDialog?>(null)
     var tagEditor by mutableStateOf<TagEditorState?>(null)
         private set
     var consentRequest by mutableStateOf<IntentSender?>(null)
         private set
-    var m3u8Draft by mutableStateOf("")
 
-    /** Set after an import that left entries without a matching song. */
-    var m3u8Result by mutableStateOf<ImportM3u8ResponseDto?>(null)
+    /** Entries of the last imported playlist file that are not in the library. */
+    var notFound by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /** Changes when an importer was added or removed. */
+    var importersVersion by mutableIntStateOf(0)
+        private set
 
     init {
         viewModelScope.launch {
-            merge(repository.messages, playback.errors).collect { show(it) }
+            merge(repository.messages, playback.errors.map { Notice(it, isError = true) }).collect { messages.trySend(it) }
         }
         viewModelScope.launch {
-            repository.sessionExpired.collect { expired -> if (expired) show("Session expired") }
+            repository.sessionExpired.collect { expired -> if (expired) fail("Session expired") }
         }
     }
 
@@ -107,7 +163,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         map<T, T?> { it }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
 
     fun show(message: String) {
-        pendingMessages.trySend(message)
+        messages.trySend(Notice(message))
+    }
+
+    fun fail(message: String) {
+        messages.trySend(Notice(message, isError = true))
     }
 
     /** Runs work the user started; it continues when the screen that started it is gone. */
@@ -115,84 +175,131 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { block() }
     }
 
-    // Tracks
+    // Songs
 
-    fun playNext(track: TrackEntity) {
-        playback.playNext(track)
-        show("Playing next: ${track.title}")
+    fun playNext(tracks: List<TrackEntity>) {
+        playback.playNext(tracks)
+        show(if (tracks.size == 1) "Plays next" else "${countOf(tracks.size, "song")} play next")
     }
 
-    fun addToQueue(track: TrackEntity) {
-        playback.enqueue(track)
-        show("Added to queue: ${track.title}")
+    fun addToQueue(tracks: List<TrackEntity>) {
+        playback.enqueue(tracks)
+        show("Added ${countOf(tracks.size, "song")} to the queue")
     }
+
+    /** False when the queue has changed since a list showed [track] at [index]. */
+    fun isQueued(track: TrackEntity, index: Int): Boolean = playback.state.value.queue.getOrNull(index)?.id == track.id
 
     fun toggleFavorite(track: TrackEntity) = launch {
-        repository.toggleFavorite(track).onFailure { show("Favorite not saved: ${errorText(it)}") }
+        repository.toggleFavorite(track).onFailure { fail("Favorite not saved: ${errorText(it)}") }
     }
 
     fun removeOfflineCopy(track: TrackEntity) = launch {
         outcome { repository.removeOfflineCopy(track) }
-            .onSuccess { show("Removed offline copy") }
-            .onFailure { show("Offline copy not removed: ${errorText(it)}") }
+            .onSuccess { show("Removed from phone: ${track.title}") }
+            .onFailure { fail("Not removed from phone: ${errorText(it)}") }
     }
 
-    fun addToPlaylist(playlist: PlaylistEntity, track: TrackEntity) = launch {
-        show(playlistAddMessage(playlist.name, repository.addTrackToPlaylist(playlist, track)))
+    fun addToPlaylist(playlist: PlaylistEntity, picked: OpenDialog.PickPlaylist) = launch {
+        repository.addToPlaylist(playlist, picked.tracks)
+            .onSuccess {
+                show(playlistAddMessage(playlist.name, picked.tracks.size, it))
+                endSelection(picked)
+            }
+            .onFailure { fail("Not added to \"${playlist.name}\": ${errorText(it)}") }
+    }
+
+    /** The songs are in a playlist now. Another selection made meanwhile stays. */
+    fun endSelection(picked: OpenDialog.PickPlaylist) {
+        if (selection == picked.selection) selection = null
     }
 
     fun removeFromPlaylist(playlist: PlaylistEntity, track: TrackEntity) = launch {
         repository.removeTrackFromPlaylist(playlist, track)
-            .onSuccess { show("Removed from ${playlist.name}") }
-            .onFailure { show("Not removed from ${playlist.name}: ${errorText(it)}") }
+            .onFailure { fail("Not removed from \"${playlist.name}\": ${errorText(it)}") }
     }
 
     fun reorderPlaylist(playlist: PlaylistEntity, tracks: List<TrackEntity>) = launch {
         repository.reorderPlaylistTracks(playlist, tracks)
-            .onFailure { show("Order not saved: ${errorText(it)}") }
+            .onFailure { fail("Order not saved: ${errorText(it)}") }
     }
 
-    fun createPlaylist(name: String) = launch {
-        outcome { repository.createPlaylist(name) }
+    fun createPlaylist(name: String, tracks: List<TrackEntity>, onCreated: (PlaylistEntity) -> Unit) = launch {
+        repository.createPlaylist(name, tracks)
             .onSuccess { created ->
-                playlistCreatedMessage(created.name, serverConnected, created.source == "remote")?.let { show(it) }
+                onCreated(created)
+                playlistCreatedMessage(created.name, serverConnected, created.source == "remote")?.let { fail(it) }
             }
-            .onFailure { show("Playlist not created: ${errorText(it)}") }
+            .onFailure { fail("Playlist not created: ${errorText(it)}") }
+    }
+
+    /** [step] is -1 for up and 1 for down. */
+    fun movePlaylist(playlist: PlaylistEntity, step: Int) = launch {
+        val current = playlists.value.orEmpty()
+        val from = current.indexOfFirst { it.id == playlist.id }
+        repository.orderPlaylists(current.withMoved(from, from + step))
+            .onFailure { fail("Order not saved: ${errorText(it)}") }
     }
 
     fun renamePlaylist(playlist: PlaylistEntity, name: String) = launch {
         repository.renamePlaylist(playlist, name)
-            .onSuccess { show("Renamed playlist to $name") }
-            .onFailure { show("Playlist not renamed: ${errorText(it)}") }
+            .onFailure { fail("Playlist not renamed: ${errorText(it)}") }
     }
 
     fun deletePlaylist(playlist: PlaylistEntity) = launch {
         repository.deletePlaylist(playlist)
-            .onSuccess { show("Deleted ${playlist.name}") }
-            .onFailure { show("${playlist.name} not deleted: ${errorText(it)}") }
+            .onFailure { fail("\"${playlist.name}\" not deleted: ${errorText(it)}") }
     }
 
-    fun importM3u8(name: String) = launch {
-        repository.importM3u8(name, m3u8Draft)
-            .onSuccess {
-                m3u8Draft = ""
-                if (it.unmatchedEntries.isNotEmpty()) m3u8Result = it else show(m3u8ImportMessage(it))
+    /** Reads a playlist file and asks for the name of the playlist. */
+    fun openPlaylistFile(uri: Uri) = launch {
+        notFound = emptyList()
+        repository.readPlaylistFile(uri)
+            .onSuccess { (name, content) ->
+                // Not in place of a dialog that was opened meanwhile.
+                snapshotFlow { dialog }.first { it == null }
+                dialog = OpenDialog.ImportPlaylist(name, content)
             }
-            .onFailure { show("Import failed: ${errorText(it)}") }
+            .onFailure { fail("File not read: ${errorText(it)}") }
+    }
+
+    fun importPlaylist(name: String, content: String, onComplete: (playlistId: String) -> Unit) = launch {
+        repository.importM3u8(name, content)
+            .onSuccess {
+                notFound = it.unmatchedEntries
+                show(m3u8ImportMessage(it))
+                if (it.unmatched == 0) onComplete(it.playlistId)
+            }
+            .onFailure { fail("Import failed: ${errorText(it)}") }
+    }
+
+    fun addImporter(name: String, url: String, secret: String?) = launch {
+        repository.createImporter(name, url, secret)
+            .onSuccess { importersVersion++ }
+            .onFailure { fail("Importer not added: ${errorText(it)}") }
+    }
+
+    fun removeImporter(importer: ImporterSummaryDto) = launch {
+        repository.deleteImporter(importer.id)
+            .onSuccess { importersVersion++ }
+            .onFailure { fail("Importer not removed: ${errorText(it)}") }
     }
 
     // Shared files, device scan, folders and backup
 
     fun importShared(uris: List<Uri>) = launch {
         outcome { repository.importSharedAudioUris(uris) }
-            .onSuccess { show(sharedImportMessage(it, uris.size)) }
-            .onFailure { show("Import failed: ${errorText(it)}") }
+            .onSuccess { if (it == uris.size) show(sharedImportMessage(it, uris.size)) else fail(sharedImportMessage(it, uris.size)) }
+            .onFailure { fail("Import failed: ${errorText(it)}") }
     }
 
     fun scanDevice(permissionGranted: Boolean) = scan {
         outcome { repository.scanLocalLibrary() }
-            .onSuccess { show(deviceScanMessage(it, permissionGranted)) }
-            .onFailure { show("Scan failed: ${errorText(it)}") }
+            .onSuccess {
+                val message = deviceScanMessage(it, permissionGranted)
+                if (permissionGranted) show(message) else fail(message)
+            }
+            .onFailure { fail("Scan failed: ${errorText(it)}") }
     }
 
     fun addFolder(uri: Uri) = scan {
@@ -201,14 +308,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         repository.addLocalFolder(uri)
-            .onSuccess { show("Added ${folderLabel(uri.toString())}: ${countOf(it, "track")}") }
-            .onFailure { show("Folder not added: ${errorText(it)}") }
+            .onSuccess { show("Added ${folderLabel(uri.toString())}: ${countOf(it, "song")}") }
+            .onFailure { fail("Folder not added: ${errorText(it)}") }
     }
 
     fun removeFolder(uri: String) = scan {
         repository.removeLocalFolder(uri)
             .onSuccess { show("Removed ${folderLabel(uri)}") }
-            .onFailure { show("Folder not removed: ${errorText(it)}") }
+            .onFailure { fail("Folder not removed: ${errorText(it)}") }
     }
 
     private fun scan(block: suspend () -> Unit) {
@@ -227,7 +334,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportData(target: Uri) = launch {
         repository.exportLibraryData(target)
             .onSuccess { show("Exported ${entryCount(it)}") }
-            .onFailure { show("Export failed: ${errorText(it)}") }
+            .onFailure { fail("Export failed: ${errorText(it)}") }
     }
 
     fun importData(source: Uri) = launch {
@@ -237,7 +344,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playback.onSettingsImported()
                 show("Imported ${entryCount(it)}")
             }
-            .onFailure { show("Import failed: ${errorText(it)}") }
+            .onFailure { fail("Import failed: ${errorText(it)}") }
     }
 
     private fun entryCount(count: Int): String = if (count == 1) "1 entry" else "$count entries"
@@ -258,7 +365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         launch {
             block()
                 .onSuccess { show("Signed in as $it") }
-                .onFailure { show("$failure: ${errorText(it)}") }
+                .onFailure { fail("$failure: ${errorText(it)}") }
             serverConnected = repository.isServerConnected()
             authBusy = false
         }
@@ -289,11 +396,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun disconnect(keepDownloads: Boolean) = launch {
+    fun changePassword(current: String, next: String) = launch {
+        repository.changePassword(current, next)
+            .onSuccess { keys -> show(passwordChangedText(keys)) }
+            .onFailure { fail("Password not changed: ${errorText(it)}") }
+    }
+
+    fun signOut(keepDownloads: Boolean) = launch {
         playback.clearRemotePlayback()
         outcome { repository.disconnectServer(keepDownloads = keepDownloads) }
-            .onSuccess { show("Disconnected") }
-            .onFailure { show("Disconnect failed: ${errorText(it)}") }
+            .onSuccess { show("Signed out") }
+            .onFailure { fail("Sign out failed: ${errorText(it)}") }
         serverConnected = repository.isServerConnected()
     }
 
@@ -322,10 +435,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pickCover(uri: Uri) {
-        val trackId = tagEditor?.track?.id ?: return
+        val editor = tagEditor ?: return
         launch {
             val picked = outcome { CoverImage.load(getApplication(), uri) }
-            val open = tagEditor?.takeIf { it.track.id == trackId } ?: return@launch
+            val open = stillOpen(editor) ?: return@launch
             tagEditor = picked.fold(
                 { open.copy(cover = it, clearCover = false, error = null) },
                 { open.copy(error = "Cover not loaded: ${errorText(it)}") },
@@ -348,22 +461,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** The current state of [editor], or null when it was closed since. */
+    private fun stillOpen(editor: TagEditorState): TagEditorState? = tagEditor?.takeIf { it.opened === editor.opened }
+
     private suspend fun writeTags(editor: TagEditorState) {
         val track = editor.track
         val edit = editor.form.toEdit()
         when (editor.target) {
             TagEditTarget.SERVER ->
                 repository.editServerTags(track, edit, editor.cover?.base64, editor.cover?.mime, editor.clearCover)
-                    .onSuccess { tagsSaved(track, edit.title) }
-                    .onFailure { tagsFailed(track, errorText(it)) }
+                    .onSuccess { tagsSaved(editor) }
+                    .onFailure { tagsFailed(editor, errorText(it)) }
             TagEditTarget.DEVICE -> when (val result = repository.editLocalTags(track, edit)) {
-                TagWriteResult.Done -> tagsSaved(track, edit.title)
-                is TagWriteResult.Failed -> tagsFailed(track, result.message)
+                TagWriteResult.Done -> tagsSaved(editor)
+                is TagWriteResult.Failed -> tagsFailed(editor, result.message)
                 is TagWriteResult.NeedsConsent -> {
                     // Closed in the meantime means cancelled, so there is nothing left to ask for.
-                    val open = tagEditor?.takeIf { it.track.id == track.id } ?: return
+                    val open = stillOpen(editor) ?: return
                     if (open.consentAsked) {
-                        tagsFailed(track, "No write access to this file")
+                        tagsFailed(editor, "No write access to this file")
                     } else {
                         tagEditor = open.copy(consentAsked = true)
                         consentRequest = result.sender
@@ -373,17 +489,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun tagsSaved(track: TrackEntity, title: String) {
-        if (tagEditor?.track?.id == track.id) tagEditor = null
-        show("Saved tags for $title")
+    private fun tagsSaved(editor: TagEditorState) {
+        if (stillOpen(editor) != null) tagEditor = null
+        show("Saved")
     }
 
-    private fun tagsFailed(track: TrackEntity, message: String) {
-        val open = tagEditor?.takeIf { it.track.id == track.id }
+    private fun tagsFailed(editor: TagEditorState, message: String) {
+        val open = stillOpen(editor)
         if (open != null) {
             tagEditor = open.copy(busy = false, consentAsked = false, error = "Not saved: $message")
         } else {
-            show("Tags not saved for ${track.title}: $message")
+            fail("Tags not saved for ${editor.track.title}: $message")
         }
     }
 
@@ -397,7 +513,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (granted) {
             launch { writeTags(editor) }
         } else {
-            tagsFailed(editor.track, "No write access to this file")
+            tagsFailed(editor, "No write access to this file")
         }
     }
 

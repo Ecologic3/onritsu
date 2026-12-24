@@ -18,8 +18,8 @@ class OfflineStore(
 
     /** Downloads whatever part of the offline copy is missing or outdated. */
     suspend fun download(requested: TrackEntity): File {
-        val track = dao.getTrackById(requested.id) ?: throw UserMessageException("Track is no longer on the server")
-        val remoteId = track.remoteId ?: throw UserMessageException("Track is already on this device")
+        val track = dao.getTrackById(requested.id) ?: throw UserMessageException("Song is no longer on the server")
+        val remoteId = track.remoteId ?: throw UserMessageException("Song is already on this phone")
         val current = track.offlinePath?.let { File(it) }
         val audio = if (current != null && isAudioCurrent(track)) {
             current
@@ -32,7 +32,7 @@ class OfflineStore(
             // Sync or a disconnect may have removed the track in the meantime.
             if (dao.setOfflineFile(track.id, dest.absolutePath, track.fileSize) == 0) {
                 dest.delete()
-                throw UserMessageException("Track is no longer on the server")
+                throw UserMessageException("Song is no longer on the server")
             }
             if (current != null && current != dest) current.delete()
             dest

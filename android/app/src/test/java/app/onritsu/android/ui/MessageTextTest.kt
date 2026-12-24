@@ -1,8 +1,9 @@
 package app.onritsu.android.ui
 
+import app.onritsu.android.data.UploadRow
+import app.onritsu.android.data.UploadState
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.LibraryRecordDto
-import app.onritsu.android.data.api.UploadResponseDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,17 +18,16 @@ class MessageTextTest {
         LibraryRecordDto(id = id, name = id, rootPath = "/music", canWrite = canWrite, available = available)
 
     @Test
-    fun playlistMessageReflectsTheRealResult() {
-        assertEquals("Added to Mix", playlistAddMessage("Mix", Result.success(Unit)))
-        assertEquals(
-            "Not added to Mix: Song is not on the server",
-            playlistAddMessage("Mix", Result.failure(IllegalStateException("Song is not on the server"))),
-        )
+    fun playlistMessageCountsWhatWasNew() {
+        assertEquals("Added 1 song to \"Mix\"", playlistAddMessage("Mix", asked = 1, added = 1))
+        assertEquals("Added 3 songs to \"Mix\"", playlistAddMessage("Mix", asked = 3, added = 3))
+        assertEquals("Added 1 of 3 songs to \"Mix\"", playlistAddMessage("Mix", asked = 3, added = 1))
+        assertEquals("Already in \"Mix\"", playlistAddMessage("Mix", asked = 3, added = 0))
     }
 
     @Test
     fun playlistThatOnlyExistsOnThePhoneSaysSo() {
-        assertEquals("Created on phone only: Mix", playlistCreatedMessage("Mix", connected = true, onServer = false))
+        assertEquals("Created on this phone only: Mix", playlistCreatedMessage("Mix", connected = true, onServer = false))
         assertNull(playlistCreatedMessage("Mix", connected = true, onServer = true))
         assertNull(playlistCreatedMessage("Mix", connected = false, onServer = false))
     }
@@ -39,10 +39,17 @@ class MessageTextTest {
         assertEquals("Playlist not found", errorText(ApiHttpException(404, "playlist_not_found")))
         assertEquals("HTTP 502", errorText(ApiHttpException(502, "HTTP 502")))
         assertEquals("HTTP 500", errorText(ApiHttpException(500, "")))
-        assertEquals("Server not found", errorText(UnknownHostException("nas.local")))
+        assertEquals("Server unreachable", errorText(UnknownHostException("nas.local")))
         assertEquals("Server certificate not trusted", errorText(SSLHandshakeException("Trust anchor not found")))
-        assertEquals("disk full", errorText(IOException("disk full")))
+        assertEquals("Disk full", errorText(IOException("disk full")))
         assertEquals("Unknown error", errorText(IOException()))
+    }
+
+    @Test
+    fun passwordMessageCountsDeletedApiKeys() {
+        assertEquals("Password changed", passwordChangedText(0))
+        assertEquals("Password changed, 1 API key deleted", passwordChangedText(1))
+        assertEquals("Password changed, 2 API keys deleted", passwordChangedText(2))
     }
 
     @Test
@@ -63,7 +70,7 @@ class MessageTextTest {
     @Test
     fun transferLabelShowsFailuresOnlyWhenThereAreSome() {
         assertEquals("Downloading 3 / 12", transferLabel("Downloading", total = 12, done = 3, failed = 0))
-        assertEquals("Uploading 4 / 12 · 1 failed", transferLabel("Uploading", total = 12, done = 3, failed = 1))
+        assertEquals("Uploading 4 / 12, 1 failed", transferLabel("Uploading", total = 12, done = 3, failed = 1))
     }
 
     @Test
@@ -73,17 +80,26 @@ class MessageTextTest {
         assertEquals("b", pickUploadTarget(libs, "b"))
         assertEquals("a", pickUploadTarget(libs, "readonly"))
         assertEquals("", pickUploadTarget(libs.take(2), "gone"))
-        assertEquals("gone · Unavailable", libraryLabel(libs[0]))
-        assertEquals("readonly · Read only", libraryLabel(libs[1]))
-        assertEquals("a", libraryLabel(libs[2]))
+        assertEquals("0 songs / Private / Unavailable", libraryDetails(libs[0]))
+        assertEquals("1 song / Shared", libraryDetails(libs[2].copy(isShared = true, trackCount = 1L)))
     }
 
     @Test
-    fun uploadSummaryCountsDuplicatesAndFailures() {
-        assertEquals("2 uploaded", uploadSummary(UploadResponseDto(uploaded = listOf("a.flac", "b.flac"))))
-        val mixed = UploadResponseDto(uploaded = listOf("a.flac"), duplicates = listOf("b.flac"), failed = listOf("c.txt"))
-        assertEquals("1 uploaded · 1 already there · 1 failed", uploadSummary(mixed))
-        assertEquals(listOf("c.txt" to null), uploadFailures(mixed))
+    fun theFolderOfALibraryIsLeftOutWhenTheServerKeepsItSecret() {
+        val library = library("a").copy(rootPath = "/music", trackCount = 2L)
+        assertEquals("/music\n2 songs / Private", libraryLines(library, isScanning = false))
+        assertEquals("/music\nScanning", libraryLines(library, isScanning = true))
+        assertEquals("2 songs / Private", libraryLines(library.copy(rootPath = ""), isScanning = false))
+        assertEquals("Scanning", libraryLines(library.copy(rootPath = ""), isScanning = true))
+    }
+
+    @Test
+    fun uploadRowsSayWhatHappened() {
+        val row = UploadRow("key", "a.flac")
+        assertEquals("Waiting", uploadStateText(row))
+        assertEquals("Already there", uploadStateText(row.copy(state = UploadState.DUPLICATE)))
+        assertEquals("Failed", uploadStateText(row.copy(state = UploadState.FAILED)))
+        assertEquals("Not readable as audio", uploadStateText(row.copy(state = UploadState.FAILED, error = "unreadable_audio")))
     }
 
     @Test
@@ -105,8 +121,9 @@ class MessageTextTest {
     }
 
     @Test
-    fun rejectsShortPasswords() {
-        assertEquals("New password must be at least 8 characters", newPasswordError("1234567"))
-        assertNull(newPasswordError("12345678"))
+    fun rejectsShortAndMistypedPasswords() {
+        assertEquals("New password must be at least 8 characters", newPasswordError("1234567", "1234567"))
+        assertEquals("New passwords do not match", newPasswordError("12345678", "12345679"))
+        assertNull(newPasswordError("12345678", "12345678"))
     }
 }

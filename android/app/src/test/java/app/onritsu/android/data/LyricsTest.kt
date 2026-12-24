@@ -60,7 +60,10 @@ class LyricsTest : AndroidDataTest() {
         val polish = "Był sobie król, a że się bał, poszedł z nią"
         val french = "¿Qué? À la mère, un cœur d'été, très près de l'hôtel"
         for ((charset, text) in listOf("windows-1250" to slovak, "windows-1250" to polish, "windows-1252" to french)) {
-            assertEquals(text, LyricsText.decode(text.toByteArray(Charset.forName(charset)), "en"))
+            // Between these two the bytes decide, not the language of the phone.
+            for (phone in listOf("en", "sk")) {
+                assertEquals(text, LyricsText.decode(text.toByteArray(Charset.forName(charset)), phone))
+            }
         }
         val damaged = slovak.toByteArray() + 0xC5.toByte()
         assertTrue(LyricsText.decode(damaged, "sk")!!.startsWith(slovak))
@@ -76,6 +79,36 @@ class LyricsTest : AndroidDataTest() {
         val lines = LrcParser.parse("[ar:Artist]\n[00:12.50][01:02]Chorus [00:99.00] text\n[00:01.250] First\nplain")
         assertEquals(listOf(1.25, 12.5, 62.0), lines.map { it.t })
         assertEquals(listOf("First", "Chorus [00:99.00] text", "Chorus [00:99.00] text"), lines.map { it.text })
+    }
+
+    /** A positive offset shows the lines earlier, wherever in the file it is. */
+    @Test
+    fun theOffsetMovesEveryLine() {
+        fun times(offset: String) = LrcParser.parse("[00:00.20]a\n$offset\n[00:10.00][01:00.00]b").map { it.t }
+        assertEquals(listOf(0.0, 9.5, 59.5), times("[offset:500]"))
+        assertEquals(listOf(0.0, 9.5, 59.5), times("[Offset: +500 ]"))
+        assertEquals(listOf(1.7, 11.5, 61.5), times("[offset:-1500]"))
+        assertEquals(listOf(0.2, 10.0, 60.0), times("[offset:soon]"))
+    }
+
+    @Test
+    fun timesOfSingleWordsAreNotShown() {
+        val lines = LrcParser.parse("[00:12.00]<00:12.00> When <00:12.50> the  <00:13> sun\n[00:15.00]Hel<00:15.20>lo\n[00:16.00]I <3  you")
+        assertEquals(listOf("When the sun", "Hello", "I <3  you"), lines.map { it.text })
+    }
+
+    @Test
+    fun aSmallFileCannotBecomeAHugeText() {
+        val stamps = List(60_000) { "[00:01.00]" }.joinToString("")
+        assertEquals(List(50) { "again" }, LrcParser.parse(stamps + "again").map { it.text })
+
+        val fifty = stamps.take(50 * 10)
+        assertEquals(5_000, LrcParser.parse(List(200) { fifty + "x" }.joinToString("\n")).size)
+        assertEquals(5_000, LrcParser.parse(List(200) { fifty }.joinToString("\n")).size)
+
+        val long = "\u017e".repeat(50_000)
+        val lines = LrcParser.parse("[00:00.50]first\n$fifty$long\n[00:02.00]last")
+        assertEquals(listOf("first") + List(10) { long }, lines.map { it.text })
     }
 
     @Test

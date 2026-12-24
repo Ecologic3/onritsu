@@ -13,9 +13,11 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.MediaCodecInfoBuilder
 import org.robolectric.shadows.ShadowMediaCodec
 import org.robolectric.shadows.ShadowMediaCodecList
@@ -123,6 +125,8 @@ class LiveTranscodeTest : PlayerHarness() {
     fun startingInTheMiddleWaitsForTheEncoder() {
         startAt12Seconds()
         waitFor("the question to the server") { probes.get() > 0 }
+        // Android allows this only shortly after the tap that started it.
+        assertNotNull(shadowOf(service.get()).lastForegroundNotification)
         encoded.countDown()
         waitFor("playback") { positions.addIfPlaying() }
         assertTrue("started at $positions", positions.first() >= 12_000L)

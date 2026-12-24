@@ -1,6 +1,7 @@
 package app.onritsu.android.data
 
 import app.onritsu.android.data.MusicRepository.Companion.normalized
+import app.onritsu.android.data.api.DailyPlaysDto
 import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.api.TopArtistStatDto
 import app.onritsu.android.data.db.PlayEventEntity
@@ -12,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
 
 class LibraryLogicTest {
     // Playlists and favorites
@@ -32,15 +34,6 @@ class LibraryLogicTest {
         assertEquals(mapOf("x" to 7L), FavoriteOrder.assignTimes(emptyList(), listOf("x"), mapOf("x" to 7L), 100L))
     }
 
-    @Test
-    fun quickPlayKeepsWhatItAlreadyShows() {
-        val first = QuickPlayMix.extend(emptyList(), listOf("r1", "r2"), listOf("r2", "x", "y"))
-        assertEquals(setOf("r1", "r2", "x", "y"), first.toSet())
-        assertEquals(4, first.size)
-        assertEquals(first + "z", QuickPlayMix.extend(first, listOf("other"), listOf("x", "z")))
-        assertEquals(QuickPlayMix.SIZE, QuickPlayMix.extend(emptyList(), emptyList(), List(90) { "$it" }).size)
-    }
-
     // Stats
 
     private fun play(track: String, listenedMs: Long, skipped: Boolean = false) =
@@ -54,6 +47,32 @@ class LibraryLogicTest {
         assertEquals(1L, stats.skippedPlays)
         assertEquals(18_000L, stats.totalListenedMs)
         assertEquals(listOf(1L, 1L), stats.topTracks.map { it.plays })
+    }
+
+    @Test
+    fun songsThatAreGoneCountNowhere() {
+        val tracks = listOf(localTrack("a"), localTrack("gone").copy(missingSince = 1L)).associateBy { it.id }
+        val events = listOf(play("a", 9_000), play("gone", 9_000), play("gone", 8_000, skipped = true), play("deleted", 9_000))
+        val stats = PlayStats.compute("all", events, tracks)
+        assertEquals(1L, stats.totalPlays)
+        assertEquals(1L, stats.completedPlays)
+        assertEquals(0L, stats.skippedPlays)
+        assertEquals(9_000L, stats.totalListenedMs)
+        assertEquals(stats.totalPlays, stats.daily.sumOf { it.plays })
+    }
+
+    @Test
+    fun dailyPlaysFollowTheLocalDay() {
+        val tracks = mapOf("a" to localTrack("a"))
+        val midnight = 1_766_448_000L // 2025-12-23 00:00 UTC
+        val events = listOf(-1_800L, 1_800L, 3_600L).map { play("a", it + 9_000L).copy(startedAt = midnight + it) }
+        fun days(zone: String) = PlayStats.compute("week", events, tracks, ZoneId.of(zone)).daily
+        assertEquals(listOf(DailyPlaysDto("2025-12-22", 1L), DailyPlaysDto("2025-12-23", 2L)), days("UTC"))
+        assertEquals(listOf(DailyPlaysDto("2025-12-23", 3L)), days("Europe/Bratislava"))
+
+        val server = StatsResponseDto(daily = listOf(DailyPlaysDto("2025-12-21", 4L), DailyPlaysDto("2025-12-23", 1L)))
+        val merged = PlayStats.merge(server, StatsResponseDto(daily = days("UTC")))
+        assertEquals(listOf("2025-12-21" to 4L, "2025-12-22" to 1L, "2025-12-23" to 3L), merged.daily.map { it.day to it.plays })
     }
 
     @Test

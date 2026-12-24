@@ -50,6 +50,14 @@ class LocalScanner(private val context: Context) : LocalFileReader {
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
+    /** Those of [folderUris] this app may no longer read. A card that is not inserted does not count. */
+    fun withoutAccess(folderUris: Set<String>): Set<String> {
+        val readable = context.contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission }
+            .mapTo(HashSet()) { it.uri.toString() }
+        return folderUris - readable
+    }
+
     override fun list(folderUris: Set<String>): LocalListing {
         val files = ArrayList<LocalFile>()
         val incomplete = HashSet<String>()

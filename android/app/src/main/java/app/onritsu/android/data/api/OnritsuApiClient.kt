@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -123,7 +124,12 @@ class OnritsuApiClient(
         client: OkHttpClient = httpClient,
     ): T = client.executeCancellable(request) { res ->
         requireSuccess(res)
-        json.decodeFromString<T>(res.body?.string().orEmpty())
+        val body = res.body?.string().orEmpty()
+        try {
+            json.decodeFromString<T>(body)
+        } catch (e: SerializationException) {
+            throw ApiHttpException(res.code, "bad_response", body)
+        }
     }
 
     private suspend fun executeUnit(request: Request) =
@@ -193,7 +199,8 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
-    suspend fun changePassword(currentPassword: String, newPassword: String) {
+    /** Returns how many API keys were deleted with it. */
+    suspend fun changePassword(currentPassword: String, newPassword: String): Int {
         val payload = buildJsonObject {
             put("current_password", currentPassword)
             put("new_password", newPassword)
@@ -203,7 +210,12 @@ class OnritsuApiClient(
             .url("${baseUrl()}/api/v1/auth/change-password")
             .post(payload.toRequestBody(jsonMedia))
             .build()
-        executeUnit(req)
+        return httpClient.executeCancellable(req) { res ->
+            requireSuccess(res)
+            // Older servers answer without a body.
+            val body = res.body?.string().orEmpty().ifEmpty { "{}" }
+            json.decodeFromString<PasswordChangeDto>(body).revokedApiKeys
+        }
     }
 
     suspend fun libraries(): LibrariesResponseDto {
@@ -224,6 +236,11 @@ class OnritsuApiClient(
             .url("${baseUrl()}/api/v1/tracks?limit=$limit&offset=$offset")
             .get()
             .build()
+        return executeJson(req)
+    }
+
+    suspend fun track(remoteTrackId: String): RemoteTrackDto {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/tracks/$remoteTrackId").get().build()
         return executeJson(req)
     }
 

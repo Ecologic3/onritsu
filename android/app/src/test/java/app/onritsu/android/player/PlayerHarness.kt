@@ -10,15 +10,17 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
-import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
 import app.onritsu.android.OnritsuApp
 import app.onritsu.android.data.db.OnritsuDatabase
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.TrackEntity
+import app.onritsu.android.widget.WidgetState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -70,6 +72,9 @@ abstract class PlayerHarness {
 
     protected fun plays(): List<PlayEventEntity> = runBlocking { app.repository.dao.getPlaysSince(0L) }
 
+    /** What the widgets show right now. */
+    protected fun widget(): WidgetState = runBlocking { WidgetState.of(playback.state, app.repository).first() }
+
     protected fun assertSameOrder() {
         val player = player!!
         val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
@@ -98,7 +103,7 @@ abstract class PlayerHarness {
 
     private fun startService() {
         service = Robolectric.buildService(OnritsuPlaybackService::class.java).create()
-        val binder = service.get().onBind(Intent(MediaLibraryService.SERVICE_INTERFACE))
+        val binder = service.get().onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
         shadowOf(app as Application).setComponentNameAndServiceForBindService(
             ComponentName(app, OnritsuPlaybackService::class.java),
             binder,

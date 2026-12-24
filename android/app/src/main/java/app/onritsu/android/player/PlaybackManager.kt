@@ -59,7 +59,11 @@ enum class RepeatMode { OFF, ALL, ONE }
 data class PlaybackUiState(
     val queue: List<TrackEntity> = emptyList(),
     val currentIndex: Int = -1,
+    /** Null when the queue was put together song by song. */
+    val source: PlaySource? = null,
     val isPlaying: Boolean = false,
+    /** Playback should run, but the song is still loading. Never true without [isPlaying]. */
+    val isBuffering: Boolean = false,
     val shuffle: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val speed: Float = 1.0f,
@@ -153,7 +157,10 @@ class PlaybackManager(
     private var isReloading = false
     private var visibleActivities = 0
 
-    /** The slot whose listening time is being counted. */
+    /** The last track of the round for which [planNextRound] has chosen. */
+    private var plannedAfter: Long? = null
+
+    /** The slot whose listening time is being counted. Outlives the service, as the play goes on later. */
     private var heardEntry: QueueEntry? = null
     private var startedAtSec = 0L
 
@@ -185,6 +192,7 @@ class PlaybackManager(
             queueToSave.filterNotNull().collectLatest { snapshot ->
                 delay(SAVE_DELAY_MS)
                 withContext(Dispatchers.IO) { store.writeQueue(snapshot) }
+                store.hasQueue = snapshot.entries.isNotEmpty()
             }
         }
         scope.launch {
@@ -213,9 +221,7 @@ class PlaybackManager(
         }
         scope.launch {
             restoreJob.join()
-            state.map { WidgetState.of(it) }
-                .distinctUntilChanged()
-                .collect { OnritsuWidgetUpdater.refresh(context) }
+            WidgetState.of(state, repository).collect { OnritsuWidgetUpdater.refresh(context) }
         }
     }
 
@@ -239,10 +245,18 @@ class PlaybackManager(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val player = player ?: return
             if (mediaItem == null || isReloading) return
+            val index = player.currentMediaItemIndex
             val completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-            flushPlay(completed = completed, skipped = !completed)
-            setQueue(queue.withCurrent(player.currentMediaItemIndex))
+            // The saved queue comes back with the track that was being heard, and that play goes on.
+            if (completed || queue.entries.getOrNull(index)?.uid != heardEntry?.uid) {
+                flushPlay(completed = completed, skipped = !completed)
+            }
+            if (index == 0 && queue.currentIndex > 0 && queue.currentIndex == queue.entries.lastIndex) {
+                startNewRound(player)
+            } else {
+                setQueue(queue.withCurrent(index))
+            }
             beginTrack()
         }
 
@@ -307,6 +321,7 @@ class PlaybackManager(
             }
             store.repeatMode = mode
             _state.update { it.copy(repeatMode = mode) }
+            planNextRound()
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -346,17 +361,15 @@ class PlaybackManager(
 
     internal fun unbindService() {
         val player = host.value?.player ?: return
+        listenClock.pause()
+        healthClock.pause()
         if (isLoaded) {
             publishPosition()
             savePosition()
         }
-        flushPlay(completed = false, skipped = false)
-        heardEntry = null
         retryJob?.cancel()
         cancelPendingSeek()
         player.removeListener(listener)
-        listenClock.pause()
-        healthClock.pause()
         audible.value = false
         isLoaded = false
         host.value = null
@@ -430,13 +443,15 @@ class PlaybackManager(
         val saved = withContext(Dispatchers.IO) { store.readQueue() } ?: return
         val index = store.index
         val positionMs = store.positionMs
+        val heardMs = store.heardMs
+        val startedAt = store.startedAtSec
         val dao = repository.dao
         val byId = if (saved.trackIds.size <= SMALL_QUEUE) {
             saved.trackIds.distinct().mapNotNull { dao.getTrackById(it) }.associateBy { it.id }
         } else {
             (dao.getTracksBySource("local") + dao.getTracksBySource("remote")).associateBy { it.id }
         }
-        val restored = PlayQueue.restore(saved.trackIds.map { byId[it] }, index, saved.sourceOrder)
+        val restored = PlayQueue.restore(saved.trackIds.map { byId[it] }, index, saved.sourceOrder, saved.played)
         if (queue.entries.isNotEmpty()) return
         val current = restored.current
         if (current == null) {
@@ -445,8 +460,15 @@ class PlaybackManager(
             return
         }
         setQueue(restored)
+        _state.update { it.copy(source = store.source) }
+        val isSameTrack = current.uid == index.toLong()
+        if (isSameTrack) {
+            heardEntry = current
+            listenClock.resumeFrom(heardMs)
+            startedAtSec = startedAt
+        }
         _position.value = PlaybackPosition(
-            positionMs = if (current.uid == index.toLong()) positionMs else 0L,
+            positionMs = if (isSameTrack) positionMs else 0L,
             durationMs = current.track.durationMs,
         )
         savePosition()
@@ -455,11 +477,12 @@ class PlaybackManager(
 
     private fun savePosition() {
         val positionMs = pendingSeekMs ?: player?.currentPosition ?: _position.value.positionMs
-        store.savePosition(queue.currentIndex, positionMs.coerceAtLeast(0L))
+        store.savePosition(queue.currentIndex, positionMs.coerceAtLeast(0L), listenClock.heardMs, startedAtSec)
     }
 
     private fun setQueue(next: PlayQueue) {
         val edited = next.entries !== queue.entries
+        val changed = edited || next.played != queue.played
         queue = next
         _state.update {
             it.copy(
@@ -468,16 +491,17 @@ class PlaybackManager(
                 shuffle = next.shuffle,
             )
         }
-        if (edited) queueToSave.value = next
+        if (changed) queueToSave.value = next
     }
 
     // Loading
 
-    /** Starts [queue] at its current track, creating the service first when it is not running. */
+    /**
+     * Starts [queue] at its current track, creating the service first when it is not running. A
+     * track that was being heard goes on as the same play.
+     */
     private fun startQueue(positionMs: Long) {
         val current = queue.current ?: return
-        flushPlay(completed = false, skipped = true)
-        heardEntry = null
         forgetFailures()
         cancelPendingSeek()
         isLoaded = false
@@ -490,14 +514,16 @@ class PlaybackManager(
         loadJob?.cancel()
         loadJob = scope.launch {
             connect()
+            val host = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { host.filterNotNull().first() }
+            // Before the waiting below: a tap on a widget only allows this for a few seconds.
+            if (visibleActivities == 0) host?.service?.enterForeground()
             var items = buildPlayableItems()
             val built = queue.entries
-            val host = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { host.filterNotNull().first() }
             awaitSeekable(items.getOrNull(queue.currentIndex))
             // Edited while the service was starting.
             if (queue.entries !== built) items = buildPlayableItems()
             if (items.isEmpty() || host == null) {
-                _errors.tryEmit(if (items.isEmpty()) "No playable tracks" else "Playback could not start")
+                _errors.tryEmit(if (items.isEmpty()) "No playable songs" else "Playback could not start")
                 host?.player?.stop()
                 host?.player?.clearMediaItems()
                 setPlaying(false)
@@ -555,17 +581,16 @@ class PlaybackManager(
             .build()
     }
 
+    /** False once the player was closed. True while the saved queue is still being read. */
+    internal val canResume: Boolean
+        get() = queue.entries.isNotEmpty() || store.hasQueue
+
     /**
-     * Playback resumption after the service or the process died: a headset button or the system's
-     * media controls asked to play. For [forPlayback] Media3 loads and starts the returned items.
+     * Playback resumption after the service or the process died, for example with a headset button.
+     * Media3 loads and starts the returned items.
      */
-    internal suspend fun resumptionItems(forPlayback: Boolean): MediaSession.MediaItemsWithStartPosition? {
+    internal suspend fun resumptionItems(): MediaSession.MediaItemsWithStartPosition? {
         awaitRestored()
-        if (!forPlayback) {
-            val track = queue.current?.track ?: return null
-            val item = withContext(Dispatchers.IO) { buildMediaItem(track) } ?: return null
-            return MediaSession.MediaItemsWithStartPosition(listOf(item), 0, _position.value.positionMs)
-        }
         loadJob?.cancel()
         val items = buildPlayableItems()
         if (items.isEmpty()) {
@@ -575,7 +600,7 @@ class PlaybackManager(
         forgetFailures()
         val built = queue.entries
         awaitSeekable(items[queue.currentIndex])
-        if (queue.entries !== built) return resumptionItems(forPlayback = true)
+        if (queue.entries !== built) return resumptionItems()
         isLoaded = true
         return MediaSession.MediaItemsWithStartPosition(items, queue.currentIndex, _position.value.positionMs)
     }
@@ -585,28 +610,39 @@ class PlaybackManager(
     private fun beginTrack() {
         cancelPendingSeek()
         val entry = queue.current
+        // Only differs here when the track that was being heard has no source any more.
+        if (heardEntry?.uid != entry?.uid) flushPlay(completed = false, skipped = false)
         heardEntry = entry
+        planNextRound()
         publishPosition()
         savePosition()
         applyOutput()
         loadDetails()
         publishPresence()
 
-        // Loudness, tags and the offline copy may be newer than the row the queue was built with.
+        // Tags and the offline copy may be newer than the row the queue was built with, and the
+        // server may have measured the loudness by now.
         rowJob?.cancel()
         if (entry == null) return
         rowJob = scope.launch {
-            val fresh = repository.dao.getTrackById(entry.track.id) ?: return@launch
-            if (fresh == entry.track || queue.current?.uid != entry.uid) return@launch
-            setQueue(queue.withTrack(entry.uid, fresh))
-            applyOutput()
+            val row = repository.dao.getTrackById(entry.track.id) ?: return@launch
+            updateRow(entry.uid, row)
+            if (row.replayGainDb == null) repository.askForLoudness(row)?.let { updateRow(entry.uid, it) }
         }
+    }
+
+    private fun updateRow(uid: Long, row: TrackEntity) {
+        val entry = queue.current
+        if (entry?.uid != uid || entry.track == row) return
+        setQueue(queue.withTrack(uid, row))
+        applyOutput()
     }
 
     private fun flushPlay(completed: Boolean, skipped: Boolean) {
         val heardMs = listenClock.take()
         val started = startedAtSec
         startedAtSec = nowSec()
+        store.clearHeard()
         val track = heardEntry?.track ?: return
         if (heardMs < MIN_PLAY_MS) return
         scope.launch {
@@ -634,9 +670,12 @@ class PlaybackManager(
     }
 
     private fun setPlaying(playing: Boolean) {
-        if (_state.value.isPlaying == playing) return
-        _state.update { it.copy(isPlaying = playing) }
-        publishPresence()
+        val playbackState = player?.playbackState
+        val buffering = playing && (playbackState == null || playbackState == Player.STATE_BUFFERING)
+        val old = _state.value
+        if (old.isPlaying == playing && old.isBuffering == buffering) return
+        _state.update { it.copy(isPlaying = playing, isBuffering = buffering) }
+        if (old.isPlaying != playing) publishPresence()
     }
 
     private fun publishPresence() {
@@ -725,7 +764,7 @@ class PlaybackManager(
                 hasNext = player.hasNextMediaItem(),
                 queueSize = queue.entries.size,
             )
-            if (recovery.isFirstFailure) _errors.tryEmit(messageFor(failure, entry.track))
+            if (recovery.isFirstFailure) _errors.tryEmit(messageFor(failure))
             when (step) {
                 is RecoveryStep.Retry -> {
                     delay(step.delayMs)
@@ -762,75 +801,124 @@ class PlaybackManager(
         )
     }
 
-    private fun messageFor(failure: PlaybackFailure, track: TrackEntity): String = when (failure) {
-        PlaybackFailure.NETWORK -> "No connection to the server"
+    private fun messageFor(failure: PlaybackFailure): String = when (failure) {
+        PlaybackFailure.NETWORK -> "Server unreachable"
         PlaybackFailure.SIGNED_OUT -> "Server session expired"
         PlaybackFailure.CERTIFICATE -> "Server certificate not trusted"
-        else -> "Can't play ${track.title}"
+        else -> "This song cannot be played"
     }
 
     // Queue commands
 
-    fun playList(tracks: List<TrackEntity>, startIndex: Int = 0) {
+    fun playList(tracks: List<TrackEntity>, startIndex: Int = 0, source: PlaySource? = null) {
         if (tracks.isEmpty()) return
+        endListen(skipped = true)
+        setSource(source)
         setQueue(PlayQueue.of(tracks, startIndex, queue.shuffle))
         startQueue(0L)
     }
 
-    fun playShuffled(tracks: List<TrackEntity>) {
+    fun playShuffled(tracks: List<TrackEntity>, source: PlaySource? = null) {
         if (tracks.isEmpty()) return
+        endListen(skipped = true)
+        setSource(source)
         store.shuffle = true
         setQueue(PlayQueue.of(tracks, tracks.indices.random(), shuffle = true))
         host.value?.player?.shuffleModeEnabled = true
         startQueue(0L)
     }
 
-    fun clearQueue() {
-        flushPlay(completed = false, skipped = false)
+    /** Records the play of a track that is left for good. */
+    private fun endListen(skipped: Boolean) {
+        flushPlay(completed = false, skipped = skipped)
         heardEntry = null
-        loadJob?.cancel()
-        retryJob?.cancel()
-        cancelPendingSeek()
-        isLoaded = false
-        host.value?.player?.run {
-            stop()
-            clearMediaItems()
-        }
+    }
+
+    private fun setSource(source: PlaySource?) {
+        store.source = source
+        _state.update { it.copy(source = source) }
+    }
+
+    /** Closes the player. Nothing is left that could bring it back before something is played again. */
+    fun clearQueue() {
+        setSleepTimer(null)
+        endListen(skipped = false)
+        unload()
+        store.hasQueue = false
+        setSource(null)
         setQueue(PlayQueue(shuffle = queue.shuffle))
         _position.value = PlaybackPosition()
         savePosition()
         loadDetails()
-        setPlaying(false)
+        _state.update { it.copy(isPlaying = false, isBuffering = false) }
         publishPresence()
+    }
+
+    /** Pauses and takes the media controls away. The queue stays, to go on from the app or a headset. */
+    internal fun stop() {
+        publishPosition()
+        unload()
+        savePosition()
+        setPlaying(false)
+    }
+
+    private fun unload() {
+        loadJob?.cancel()
+        retryJob?.cancel()
+        cancelPendingSeek()
+        listenClock.pause()
+        isLoaded = false
+        host.value?.let { host ->
+            host.player.pause()
+            host.player.stop()
+            host.player.clearMediaItems()
+            host.service.end()
+        }
+        releaseController()
     }
 
     fun clearRemotePlayback() {
         if (queue.entries.any { it.track.source == "remote" }) clearQueue()
     }
 
-    fun enqueue(track: TrackEntity) = insert(track) { queue.append(track) }
+    fun enqueue(tracks: List<TrackEntity>) = insert(tracks) { queue.append(it) }
 
-    fun playNext(track: TrackEntity) = insert(track) { queue.insertNext(track) }
+    fun playNext(tracks: List<TrackEntity>) = insert(tracks) { queue.insertNext(it) }
 
-    private fun insert(track: TrackEntity, edit: () -> PlayQueue) {
+    private fun insert(tracks: List<TrackEntity>, edit: (List<TrackEntity>) -> PlayQueue) {
+        if (tracks.isEmpty()) return
         if (queue.entries.isEmpty()) {
-            playList(listOf(track), 0)
+            playList(tracks, 0)
             return
         }
+        if (tracks.size <= SMALL_QUEUE) {
+            insertItems(tracks, tracks.map { buildMediaItem(it) }, edit)
+            return
+        }
+        scope.launch {
+            val items = withContext(Dispatchers.IO) { tracks.map { buildMediaItem(it) } }
+            // Otherwise the player was closed in the meantime.
+            if (queue.entries.isNotEmpty()) insertItems(tracks, items, edit)
+        }
+    }
+
+    /** [items] holds null for songs that have no source right now. */
+    private fun insertItems(tracks: List<TrackEntity>, items: List<MediaItem?>, edit: (List<TrackEntity>) -> PlayQueue) {
         val player = player
         if (player == null) {
-            setQueue(edit())
+            setQueue(edit(tracks))
             return
         }
-        val item = buildMediaItem(track)
-        if (item == null) {
-            _errors.tryEmit("Can't play ${track.title}")
+        val playable = tracks.filterIndexed { i, _ -> items[i] != null }
+        if (playable.isEmpty()) {
+            _errors.tryEmit(if (tracks.size == 1) "Can't play ${tracks.first().title}" else "No playable songs")
             return
         }
         val before = queue.entries
-        setQueue(edit())
+        setQueue(edit(playable))
         val index = queue.entries.indices.first { before.getOrNull(it)?.uid != queue.entries[it].uid }
-        player.addMediaItem(index, item)
+        player.addMediaItems(index, items.filterNotNull())
+        planNextRound()
         applyOutput()
     }
 
@@ -839,6 +927,7 @@ class PlaybackManager(
         if (moved === queue) return
         setQueue(moved)
         player?.moveMediaItem(from, to)
+        planNextRound()
         savePosition()
     }
 
@@ -848,12 +937,21 @@ class PlaybackManager(
             clearQueue()
             return
         }
+        val uid = queue.entries[index].uid
         val removesCurrent = index == queue.currentIndex
-        setQueue(queue.remove(index))
         val player = player
+        if (removesCurrent && index == queue.entries.lastIndex) {
+            leaveLastTrack(player)
+        } else if (removesCurrent && player == null) {
+            endListen(skipped = true)
+        }
+        // A new round may have moved it.
+        val at = queue.entries.indexOfFirst { it.uid == uid }
+        setQueue(queue.remove(at))
         if (player != null) {
             // Removing the current item makes the listener start the next track.
-            player.removeMediaItem(index)
+            player.removeMediaItem(at)
+            planNextRound()
             savePosition()
         } else if (removesCurrent) {
             _position.value = PlaybackPosition(0L, queue.current?.track?.durationMs ?: 0L)
@@ -861,6 +959,24 @@ class PlaybackManager(
             loadDetails()
         }
     }
+
+    /** The last track is about to be removed: back to the first one, which only Repeat all plays on. */
+    private fun leaveLastTrack(player: ExoPlayer?) {
+        if (player == null) {
+            endListen(skipped = true)
+            setQueue(queue.newRound(reshuffle = repeatsAll))
+            if (!repeatsAll) {
+                playWhenLoaded = false
+                setPlaying(false)
+            }
+            return
+        }
+        if (!repeatsAll) player.pause()
+        player.seekTo(0, 0L)
+    }
+
+    private val repeatsAll: Boolean
+        get() = _state.value.repeatMode == RepeatMode.ALL
 
     fun toggleShuffle() = setShuffle(!queue.shuffle)
 
@@ -870,14 +986,37 @@ class PlaybackManager(
         val old = queue
         setQueue(old.withShuffle(enabled))
         host.value?.player?.shuffleModeEnabled = enabled
-        player?.let { player ->
-            // Swaps everything around the current item, which keeps playing.
-            val itemByUid = old.entries.withIndex().associate { (i, entry) -> entry.uid to player.getMediaItemAt(i) }
-            val items = queue.entries.map { itemByUid.getValue(it.uid) }
-            player.replaceMediaItems(old.currentIndex + 1, items.size, items.subList(queue.currentIndex + 1, items.size))
-            player.replaceMediaItems(0, old.currentIndex, items.subList(0, queue.currentIndex))
-        }
+        player?.let { rearrange(it, old) }
+        planNextRound()
         savePosition()
+    }
+
+    /** Swaps everything around the current item of [player], which keeps playing. */
+    private fun rearrange(player: ExoPlayer, old: PlayQueue) {
+        val itemByUid = old.entries.withIndex().associate { (i, entry) -> entry.uid to player.getMediaItemAt(i) }
+        val items = queue.entries.map { itemByUid.getValue(it.uid) }
+        player.replaceMediaItems(old.currentIndex + 1, items.size, items.subList(queue.currentIndex + 1, items.size))
+        player.replaceMediaItems(0, old.currentIndex, items.subList(0, queue.currentIndex))
+    }
+
+    /** The last track of a shuffled round decides which one the next round starts with. */
+    private fun planNextRound() {
+        val last = queue.current?.uid?.takeIf { queue.shuffle && repeatsAll && queue.currentIndex == queue.entries.lastIndex }
+        if (last == plannedAfter) return
+        plannedAfter = last
+        if (last == null) return
+        val first = queue.withNextRoundPlanned()
+        val from = queue.entries.indexOf(first.entries.first())
+        if (from == 0) return
+        setQueue(first)
+        player?.moveMediaItem(from, 0)
+    }
+
+    /** [player] went from the last track to the first one. */
+    private fun startNewRound(player: ExoPlayer) {
+        val old = queue.newRound(reshuffle = false)
+        setQueue(old.newRound(reshuffle = repeatsAll))
+        if (queue.entries !== old.entries) rearrange(player, old)
     }
 
     fun cycleRepeat() {
@@ -889,6 +1028,7 @@ class PlaybackManager(
         store.repeatMode = next
         _state.update { it.copy(repeatMode = next) }
         host.value?.player?.repeatMode = next.toPlayerMode()
+        planNextRound()
     }
 
     // Transport
@@ -915,36 +1055,56 @@ class PlaybackManager(
     fun next() {
         val player = player
         if (player == null) {
-            startAt(queue.nextIndex(wrap = _state.value.repeatMode == RepeatMode.ALL))
+            startAt(queue.nextIndex(wrap = repeatsAll) ?: return)
         } else if (player.hasNextMediaItem()) {
+            // Repeat all with a single song would count it as completed.
+            flushPlay(completed = false, skipped = true)
             navigate(player) { seekToNextMediaItem() }
+            startPlaying()
         }
+    }
+
+    /** Next, Previous and a tap in the queue also start a paused player. */
+    private fun startPlaying() {
+        val host = host.value ?: return
+        if (Util.shouldShowPlayButton(host.player)) play(host)
     }
 
     fun prev() {
         val player = player
         val restart = (player?.currentPosition ?: _position.value.positionMs) > RESTART_THRESHOLD_MS
-        when {
-            player == null && restart -> startAt(queue.currentIndex)
-            player == null -> startAt(queue.previousIndex(wrap = _state.value.repeatMode == RepeatMode.ALL))
-            restart || !player.hasPreviousMediaItem() -> navigate(player) { seekTo(0L) }
-            else -> navigate(player) { seekToPreviousMediaItem() }
+        // The end of a shuffled round was not heard yet, so there is no way around to it.
+        val previous = if (restart) null else queue.previousIndex(wrap = repeatsAll && !queue.shuffle)
+        if (player == null) {
+            startAt(previous ?: queue.currentIndex)
+            return
         }
+        navigate(player) { if (previous == null) seekTo(0L) else seekTo(previous, 0L) }
+        startPlaying()
     }
 
     fun jumpToQueueIndex(index: Int) {
         if (index !in queue.entries.indices) return
         val player = player
+        if (index != queue.currentIndex) endListen(skipped = true)
+        val jumped = queue.jumpTo(index)
+        setQueue(jumped)
         if (player == null) {
-            startAt(index)
-        } else {
-            navigate(player) { seekTo(index, 0L) }
-            player.play()
+            startQueue(0L)
+            return
         }
+        if (jumped.currentIndex != index) player.moveMediaItem(index, jumped.currentIndex)
+        navigate(player) { seekTo(jumped.currentIndex, 0L) }
+        startPlaying()
     }
 
-    private fun startAt(index: Int?) {
-        setQueue(queue.withCurrent(index ?: return))
+    private fun startAt(index: Int) {
+        if (index != queue.currentIndex) endListen(skipped = true)
+        if (index == 0 && queue.currentIndex > 1 && queue.currentIndex == queue.entries.lastIndex) {
+            setQueue(queue.newRound(reshuffle = repeatsAll))
+        } else {
+            setQueue(queue.withCurrent(index))
+        }
         startQueue(0L)
     }
 

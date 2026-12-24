@@ -3,6 +3,10 @@ package app.onritsu.android.data
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.PlaylistEntity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -55,6 +59,36 @@ class ServerSyncTest : AndroidDataTest() {
         val result = resultOf { sync.pushPlaylistEdits() }
         assertTrue(result.exceptionOrNull() is IOException)
         server.reachable = true
+    }
+
+    /** Signs out while the server is still answering [request]. */
+    private suspend fun signOutDuring(request: String) = coroutineScope {
+        val asked = CompletableDeferred<Unit>()
+        server.onRequest = { path ->
+            if (path == request) {
+                asked.complete(Unit)
+                Thread.sleep(300L)
+            }
+        }
+        val result = async(Dispatchers.IO) { resultOf { sync.sync() } }
+        asked.await()
+        sync.changeSession {
+            server.token = null
+            dao.deleteAllRemoteTracks()
+        }
+        result.await()
+    }
+
+    @Test
+    fun aSyncThatWasRunningAtSignOutBringsNothingBack() = runBlocking {
+        for (request in listOf("GET /tracks", "GET /smart-playlists/favorites")) {
+            server.token = "token"
+            assertEquals("Signed out", signOutDuring(request).exceptionOrNull()?.message)
+            assertEquals(emptyList<String>(), dao.getTracksBySource("remote").map { it.id })
+        }
+        server.onRequest = {}
+        server.token = "token"
+        assertEquals(3, sync.sync().trackCount)
     }
 
     // Tracks, favorites and plays
@@ -291,7 +325,7 @@ class ServerSyncTest : AndroidDataTest() {
         sync.pushPlaylistEdits()
         assertEquals("local", dao.getPlaylistById(made.id)!!.source)
         assertEquals(0, dao.getPlaylistEdits().size)
-        assertEquals(listOf("Refused: playlist name required"), messages)
+        assertEquals(listOf("Refused: Playlist name required"), messages)
         sync.sync()
         assertEquals(listOf("remote_a"), entries(made.id))
     }
@@ -322,7 +356,41 @@ class ServerSyncTest : AndroidDataTest() {
         assertEquals(listOf("remote_b", "remote_c", "remote_d"), entries(playlist.id))
     }
 
+    private suspend fun playlistNames() = dao.getPlaylists().map { it.name }
+
+    @Test
+    fun theOrderOfPlaylistsReachesTheServerAndSurvivesASync() = runBlocking {
+        for (name in listOf("One", "Two", "Three")) server.playlists[name] = FakeServer.Playlist(name)
+        sync.sync()
+        assertEquals(listOf("One", "Two", "Three"), playlistNames())
+        val (one, two, three) = dao.getPlaylists().map { it.id }
+
+        edits.orderPlaylists(listOf(three, one, two))
+        offlineSync()
+        assertEquals(listOf("Three", "One", "Two"), playlistNames())
+        sync.sync()
+        assertEquals(listOf("Three", "One", "Two"), server.playlists.keys.toList())
+        assertEquals(listOf("Three", "One", "Two"), playlistNames())
+
+        // Changed on another device since.
+        val first = server.playlists.remove("Three")!!
+        server.playlists["Three"] = first
+        sync.sync()
+        assertEquals(listOf("One", "Two", "Three"), playlistNames())
+    }
+
     // Session
+
+    @Test
+    fun aNewPasswordCountsDeletedKeysAndOlderServersSendNoBody() = runBlocking {
+        for ((answer, keys) in listOf(200 to """{"revoked_api_keys":2}""" to 2, 204 to "" to 0)) {
+            server.answer = { answer }
+            assertEquals(keys, server.api.changePassword("x", "y"))
+        }
+        server.answer = { 200 to "<html>" }
+        val error = resultOf { server.api.playlists() }.exceptionOrNull()!!
+        assertEquals("Unexpected server response", error.readableMessage())
+    }
 
     @Test
     fun only401OfTheCurrentTokenEndsTheSession() = runBlocking {

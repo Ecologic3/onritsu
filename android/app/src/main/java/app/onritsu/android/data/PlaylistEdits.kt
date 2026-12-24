@@ -15,6 +15,9 @@ object PlaylistEditKind {
     const val REMOVE = "remove"
     const val REORDER = "reorder"
     const val DELETE = "delete"
+
+    /** The order of the playlists themselves. Belongs to no single playlist. */
+    const val ORDER = "order"
 }
 
 const val REMOTE_ID_PREFIX = "remote_"
@@ -64,7 +67,7 @@ class PlaylistEdits(
             id = "local_pl_${UUID.randomUUID()}",
             source = if (onServer) "remote" else "local",
             name = requireName(name),
-            sortOrder = if (onServer) (dao.getPlaylists().maxOfOrNull { it.sortOrder } ?: -1) + 1 else 0,
+            sortOrder = (dao.getPlaylists().maxOfOrNull { it.sortOrder } ?: -1) + 1,
             updatedAt = nowSec(),
         )
         dao.upsertPlaylist(playlist)
@@ -113,6 +116,18 @@ class PlaylistEdits(
         val order = mergePlaylistOrder(entries.map { it.trackId }, orderedIds) { it in hidden }
         replaceEntries(playlist.id, entries, order)
         queue(playlist, PlaylistEditKind.REORDER, remoteTrackIds = serverIds(order))
+    }
+
+    /** Orders the playlists. The server gets the order as it is by the time the change is sent. */
+    suspend fun orderPlaylists(orderedIds: List<String>) = db.withTransaction {
+        saveOrder(mergePlaylistOrder(dao.getPlaylists().map { it.id }, orderedIds) { true })
+        dao.deletePlaylistEditsOfKind(PlaylistEditKind.ORDER)
+        if (hasServer()) dao.insertPlaylistEdit(PendingPlaylistEditEntity(playlistId = "", kind = PlaylistEditKind.ORDER))
+    }
+
+    suspend fun saveOrder(orderedIds: List<String>) {
+        val current = dao.getPlaylists().associate { it.id to it.sortOrder }
+        orderedIds.forEachIndexed { idx, id -> if (current[id] != idx) dao.setPlaylistOrder(id, idx) }
     }
 
     suspend fun delete(playlistId: String) = db.withTransaction {

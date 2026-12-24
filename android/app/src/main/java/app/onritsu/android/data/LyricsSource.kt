@@ -20,10 +20,8 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
 import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -68,21 +66,9 @@ class LyricsSource(
         ).distinct()
         sources.firstNotNullOfOrNull { address ->
             val bytes = runCatching {
-                context.contentResolver.openInputStream(Uri.parse(address))?.use { readSmall(it) }
+                context.contentResolver.openInputStream(Uri.parse(address))?.use { it.readAtMost(MAX_FILE_BYTES) }
             }.getOrNull()
             bytes?.let { LyricsText.decode(it) }?.let { fromFile(it) }
-        }
-    }
-
-    /** Null for files far too large to be lyrics. */
-    private fun readSmall(input: InputStream): ByteArray? {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) return out.toByteArray()
-            out.write(buffer, 0, count)
-            if (out.size() > MAX_FILE_BYTES) return null
         }
     }
 

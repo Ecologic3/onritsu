@@ -1,0 +1,383 @@
+package app.onritsu.android.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.Settings
+import android.view.KeyEvent
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.style.ResolvedTextDirection
+import app.onritsu.android.data.db.TagUpdate
+import app.onritsu.android.data.db.TrackEntity
+import app.onritsu.android.player.PlaySource
+import app.onritsu.android.player.RepeatMode
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+
+@Config(sdk = [34], qualifiers = "w390dp-h760dp-xhdpi")
+class AppTest : UiHarness() {
+    private val dao get() = app.repository.dao
+
+    private fun loadPaused(tracks: List<TrackEntity>, index: Int = 0) {
+        // The simulated speaker is fast and could be at the next song already.
+        repeat(RepeatMode.ONE)
+        playback.playList(tracks, index, PlaySource("all", "All songs"))
+        waitFor("playback") { player?.isPlaying == true }
+        playback.togglePlayPause()
+        waitFor("pause") { !playback.state.value.isPlaying }
+        repeat(RepeatMode.OFF)
+        playback.seekTo(1_000L)
+        settle()
+    }
+
+    private fun repeat(mode: RepeatMode) {
+        while (playback.state.value.repeatMode != mode) playback.cycleRepeat()
+    }
+
+    private fun SemanticsNode.state() = config.getOrNull(SemanticsProperties.StateDescription)
+
+    /** The bar is below the list, where the song has a row of its own. */
+    private fun openPlayer() {
+        tap("Title one Artist one", nth = all("Title one Artist one").lastIndex)
+        await("Playing from")
+    }
+
+    private fun openPage(name: String) {
+        tap("Menu")
+        tap(name)
+    }
+
+    @Test
+    fun theSelectionCountsOnlyWhatTheFilterShows() {
+        serverSongs("one", "two", "three")
+        launch()
+        await("Title one")
+        tap("Select")
+        tap("Title one")
+        tap("Title two")
+        await("2 selected")
+        assertEquals(true, await("Title one").node.config.getOrNull(SemanticsProperties.Selected))
+        assertEquals(false, await("Title three").node.config.getOrNull(SemanticsProperties.Selected))
+
+        tap("Filter")
+        type("Filter", "two")
+        await("1 selected")
+        type("Filter", "three")
+        await("0 selected")
+        assertTrue(await("Play next").node.config.contains(SemanticsProperties.Disabled))
+        // The empty place keeps the button, so the text can be typed again at once.
+        tap("Clear")
+        await("2 selected")
+        assertTrue(find { it.config.contains(SemanticsActions.SetText) }.config[SemanticsProperties.Focused])
+    }
+
+    @Test
+    fun aPlaylistForTheSelection() {
+        serverSongs("one", "two")
+        launch()
+        await("Title one")
+        tap("Select")
+        tap("Title one")
+        tap("Add to playlist")
+        await("New playlist")
+        tap("Cancel")
+        assertNull(model.dialog)
+        assertTrue(has("1 selected"))
+
+        // Back closes only the dialog on top.
+        tap("Add to playlist")
+        tap("New playlist")
+        assertEquals(3, windows.size)
+        type("Name", "Mix")
+        back()
+        assertEquals(2, windows.size)
+        assertTrue(has("1 selected"))
+        assertNotNull(model.dialog)
+
+        tap("New playlist")
+        type("Name", "Mix")
+        tap("Create")
+        await("Added 1 song to \"Mix\"")
+        assertNull(model.dialog)
+        assertNull(model.selection)
+        val playlist = runBlocking { dao.getPlaylists() }.single()
+        assertEquals("Mix", playlist.name)
+    }
+
+    @Test
+    fun aLateAnswerLeavesTheNextDialogOpen() {
+        val songs = serverSongs("one", "two")
+        launch()
+        // The server cannot be reached, so saving takes a moment and fails.
+        model.openTagEditor(songs[0])
+        model.updateTagForm(model.tagEditor!!.form.copy(title = "Other"))
+        model.saveTags()
+        assertTrue(model.tagEditor!!.busy)
+        model.closeTagEditor()
+        model.openTagEditor(songs[0])
+        val reopened = model.tagEditor!!
+        await("Tags not saved for Title one:")
+        assertEquals(reopened, model.tagEditor)
+        model.closeTagEditor()
+
+        model.selection = setOf("one#1")
+        model.addToPlaylist(runBlocking { app.repository.createPlaylist("Mix").getOrThrow() }, OpenDialog.PickPlaylist(songs, setOf("one#1")))
+        model.dialog = OpenDialog.PickPlaylist(songs)
+        model.selection = setOf("two#1")
+        await("Added 2 songs to \"Mix\"")
+        assertEquals(setOf("two#1"), model.selection)
+        assertEquals(OpenDialog.PickPlaylist(songs), model.dialog)
+    }
+
+    @Test
+    fun listsFollowFavoritesAndTags() {
+        val songs = serverSongs("one", "two") { it.copy(isFavorite = true) }
+        launch()
+        openPage("Favorites")
+        await("Title one")
+        await("Title two")
+        model.toggleFavorite(songs[0])
+        waitFor("one song") { settle(100); !has("Title one") }
+        assertTrue(has("1 / 0:30"))
+        model.toggleFavorite(songs[0].copy(isFavorite = false))
+        await("Title one")
+
+        openPage("Artists")
+        tap("Artist one")
+        await("Title one")
+        runBlocking { dao.updateTags(TagUpdate("one", "Title one", "Somebody", null, null, null, null, null, null, updatedAt = 1L)) }
+        await("No songs")
+        back()
+        await("Somebody")
+    }
+
+    @Test
+    fun theQueueOpensAtTheCurrentSong() {
+        val songs = serverSongs(*Array(60) { "$it" })
+        launch()
+        loadPaused(songs, 40)
+        openPage("Queue")
+        await("Title 41")
+        // Scrolled away, then opened again from Now playing.
+        repeat(8) { find { it.config.contains(SemanticsActions.ScrollToIndex) }.config[SemanticsActions.ScrollToIndex].action!!(0); settle(200) }
+        assertFalse(has("Title 41"))
+        await("Title 0")
+        model.playback.seekTo(1_000L)
+        tap("Artist 40")
+        await("Playing from")
+        tap("Queue")
+        await("Title 41")
+        await("60 / 30:00")
+    }
+
+    @Test
+    fun theSummaryKeepsItsPlaceWhileThePageLoads() {
+        launch()
+        val before = find { it.config.getOrNull(SemanticsProperties.Heading) != null && it.config[SemanticsProperties.Text].first().text == "All songs" }.boundsInWindow
+        await("0 / 0:00 / 0 MB")
+        val after = find { it.config.getOrNull(SemanticsProperties.Heading) != null && it.config[SemanticsProperties.Text].first().text == "All songs" }.boundsInWindow
+        assertEquals(before, after)
+    }
+
+    @Test
+    fun aTitleFromRightToLeftKeepsItsBeginning() {
+        val title = "אבגדהוזחטיכלמנסעפצקרשת ".repeat(6).trim()
+        serverSongs("one") { it.copy(title = title) }
+        launch()
+        await(title)
+        val layout = layoutOf(title)
+        assertEquals(ResolvedTextDirection.Rtl, layout.getParagraphDirection(0))
+        assertTrue(layout.isLineEllipsized(0))
+        // The first letter is at the right edge, the dots are at the left one.
+        assertTrue(layout.getBoundingBox(0).right > layout.size.width * 0.9f)
+        assertEquals(0f, layout.getLineLeft(0), 1f)
+        assertTrue(layout.getLineEnd(0, visibleEnd = true) < title.length)
+    }
+
+    @Test
+    fun aScreenReaderHearsTheStateOfToolsAndChoices() {
+        val songs = serverSongs("one", "two")
+        launch()
+        loadPaused(songs)
+        val bar = await("Title one Artist one", nth = 1).node
+        assertEquals("Now playing", bar.config[SemanticsActions.OnClick].label)
+
+        tap("Sort")
+        assertEquals(true, await("Default").node.config[SemanticsProperties.Selected])
+        assertEquals(false, await("Title").node.config[SemanticsProperties.Selected])
+        tap("Title")
+        tap("Sort")
+        assertEquals(true, await("Title").node.config[SemanticsProperties.Selected])
+        back()
+
+        openPlayer()
+        for (tool in listOf("Speed", "Lyrics", "Equalizer")) {
+            assertEquals(tool, "Off", await(tool).node.state())
+            tap(tool)
+            assertEquals(tool, "On", await(tool).node.state())
+            tap(tool)
+        }
+        tap("Sleep")
+        assertEquals(true, await("Off").node.config[SemanticsProperties.Selected])
+        tap("End of song")
+        tap("End of song")
+        assertEquals(true, await("End of song", 0).node.config[SemanticsProperties.Selected])
+        back()
+        back()
+        tap("Close player")
+        assertFalse(playback.state.value.sleepEndOfTrack)
+        assertFalse(has("Close player"))
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun theFilterFieldTakesNoFocusByItself() {
+        val songs = serverSongs("one", "two")
+        leaveTouchMode()
+        launch()
+        await("Title one")
+        fun focused() = nodes().filter { it.node.config.getOrNull(SemanticsProperties.Focused) == true }.map { it.spoken }
+        assertEquals(emptyList<String>(), focused())
+        // The keyboard still reaches everything.
+        val seen = mutableSetOf<String>()
+        repeat(40) {
+            press(KeyEvent.KEYCODE_TAB)
+            seen += focused()
+        }
+        assertTrue(seen.toString(), "Filter" in seen && "Settings" in seen && seen.any { it.startsWith("Title one") })
+
+        loadPaused(songs)
+        openNowPlayingAndBack()
+        assertFalse("Filter" in focused())
+    }
+
+    private fun isCentered(line: String): Boolean {
+        val cover = find { it.config.contains(SemanticsActions.ScrollToIndex) }.boundsInWindow
+        val at = all(line).firstOrNull()?.node?.boundsInWindow ?: return false
+        return abs(at.center.y - cover.center.y) < at.height
+    }
+
+    private fun openNowPlayingAndBack() {
+        tap("Now playing")
+        await("Playing from")
+        back()
+        await("Filter")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h560dp-xhdpi")
+    fun theCoverLeavesRoomForTheToolsOnASmallPhone() = assertToolsFit()
+
+    @Test
+    @Config(qualifiers = "w800dp-h400dp-land-xhdpi")
+    fun theCoverIsOnTheLeftOnAPhoneOnItsSide() {
+        assertToolsFit()
+        val cover = find { it.config.contains(SemanticsProperties.ProgressBarRangeInfo) }.boundsInWindow
+        assertTrue("$cover", cover.left > 800f * 2 * 0.3f)
+    }
+
+    @Test
+    @Config(qualifiers = "w914dp-h411dp-land-xhdpi")
+    fun theToolsFitOnALongPhoneOnItsSide() = assertToolsFit()
+
+    private fun assertToolsFit() {
+        val songs = serverSongs("one")
+        launch()
+        loadPaused(songs)
+        openPlayer()
+        val tools = await("Equalizer").node.boundsInWindow
+        assertTrue("$tools in ${windows.first().height}", tools.height >= 44 * 2 && tools.bottom <= windows.first().height)
+        tap("Equalizer")
+        await("Preset")
+    }
+
+    @Test
+    fun pagesAndFiltersOutliveTheProcess() {
+        serverSongs("one", "two")
+        launch()
+        await("Title one")
+        openPage("Favorites")
+        openPage("All songs")
+        tap("Filter")
+        type("Filter", "two")
+        relaunch()
+        await("Title two")
+        assertFalse(has("Title one"))
+    }
+
+    @Test
+    fun aFolderWithoutAccessOpensThePickerAgain() {
+        val folder = "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+        app.repository.prefs.localFolderUris = setOf(folder)
+        runBlocking { app.repository.scanLocalLibrary() }
+        launch()
+        openPage("Add music")
+        await("No access")
+        tap("Music")
+        val picker = shadowOf(activity.get()).nextStartedActivityForResult.intent
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, picker.action)
+        @Suppress("DEPRECATION")
+        assertEquals("$folder/document/primary%3AMusic", picker.getParcelableExtra<Uri>(DocumentsContract.EXTRA_INITIAL_URI).toString())
+    }
+
+    @Test
+    fun theMenuButtonStaysWhenTheFilterFindsNothing() {
+        serverSongs("one") { it.copy(relPath = "Music/one.flac") }
+        serverSongs("two") { it.copy(relPath = "two.flac") }
+        launch()
+        await("Title one")
+        tap("Filter")
+        type("Filter", "nothing like this")
+        await("No matches")
+        assertTrue(await("More").node.config.contains(SemanticsProperties.Disabled))
+
+        openPage("Folders")
+        await("Title two")
+        await("1 folder")
+    }
+
+    @Test
+    fun lyricsJumpWithoutAnimations() {
+        framesToALaterLine(animations = 0f).let { assertTrue("$it frames", it <= 4) }
+    }
+
+    @Test
+    fun lyricsScrollWithAnimations() {
+        assertTrue(framesToALaterLine(animations = 1f) > 5)
+    }
+
+    private fun framesToALaterLine(animations: Float): Int {
+        Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, animations)
+        val file = File(app.cacheDir, "one.lrc")
+        file.writeText((0 until 60).joinToString("\n") { "[00:%05.2f]Line $it".format(Locale.US, it * 0.5) })
+        val songs = serverSongs("one") { it.copy(lyricsUri = Uri.fromFile(file).toString()) }
+        launch()
+        loadPaused(songs)
+        openPlayer()
+        tap("Lyrics")
+        await("Line 2")
+        settle(2_000)
+        assertFalse(has("Line 50"))
+        playback.seekTo(25_100L)
+        waitFor("the position") { playback.position.value.positionMs == 25_100L }
+        var frames = 0
+        while (!isCentered("Line 50")) {
+            settle(20)
+            check(++frames < 200)
+        }
+        return frames
+    }
+}

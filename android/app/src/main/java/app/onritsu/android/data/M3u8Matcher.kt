@@ -39,7 +39,8 @@ class M3u8Matcher(tracks: List<TrackEntity>) {
         /** Every way to read "Artist - Title": either name may contain a dash itself. */
         fun names(): List<Pair<String, String>> = buildList {
             var at = display.indexOf(SEPARATOR)
-            while (at >= 0) {
+            var read = 0
+            while (at >= 0 && read++ < MAX_SEPARATORS) {
                 val artist = tagKey(display.substring(0, at))
                 val title = tagKey(display.substring(at + SEPARATOR.length))
                 if (artist.isNotEmpty() && title.isNotEmpty()) add(artist to title)
@@ -166,6 +167,10 @@ class M3u8Matcher(tracks: List<TrackEntity>) {
         private const val SEPARATOR = " - "
         private const val EXTINF = "#EXTINF:"
 
+        // A made up playlist could keep the app busy for hours. The server has the same limits.
+        private const val MAX_DISPLAY_LENGTH = 500
+        private const val MAX_SEPARATORS = 8
+
         /** One spelling for names that only differ in case or in Unicode composition. */
         fun fold(raw: String): String = nfc(nfc(raw).lowercase())
 
@@ -242,8 +247,10 @@ class M3u8Matcher(tracks: List<TrackEntity>) {
                 if (rest[i] == '"') quoted = !quoted
                 rest[i] == ',' && !quoted
             } ?: return null
+            val display = rest.substring(comma + 1).trim()
+            if (display.codePointCount(0, display.length) > MAX_DISPLAY_LENGTH) return null
             val seconds = rest.substring(0, comma).trim().substringBefore(' ').toDoubleOrNull() ?: 0.0
-            return ExtInf((seconds * 1000.0).toLong().coerceAtLeast(0L), rest.substring(comma + 1).trim())
+            return ExtInf((seconds * 1000.0).toLong().coerceAtLeast(0L), display)
         }
     }
 }

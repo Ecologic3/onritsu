@@ -12,7 +12,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -75,7 +74,7 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun theQueueSurvivesProcessDeath() {
-        playback.playShuffled(songs("a", "b", "c", "d"))
+        playback.playShuffled(songs("a", "b", "c", "d"), PlaySource("artists", "Artists"))
         waitFor("playback") { player?.isPlaying == true }
         playback.cycleRepeat()
         playback.setSpeed(1.25f)
@@ -90,6 +89,7 @@ class PlaybackServiceTest : PlayerHarness() {
         val after = revived.state.value
         assertEquals(before.queue.map { it.id }, after.queue.map { it.id })
         assertEquals(before.currentIndex, after.currentIndex)
+        assertEquals(PlaySource("artists", "Artists"), after.source)
         assertTrue(after.shuffle)
         assertEquals(RepeatMode.ALL, after.repeatMode)
         assertEquals(1.25f, after.speed)
@@ -134,7 +134,7 @@ class PlaybackServiceTest : PlayerHarness() {
         PlaybackButtonReceiver().onReceive(app, play)
         assertNull(shadowOf(app as Application).nextStartedService)
 
-        PlaybackStore(app).writeQueue(PlayQueue.of(songs("a")))
+        PlaybackStore(app).hasQueue = true
         PlaybackButtonReceiver().onReceive(app, play)
         assertEquals(
             OnritsuPlaybackService::class.java.name,
@@ -166,12 +166,12 @@ class PlaybackServiceTest : PlayerHarness() {
         assertSameOrder()
         assertEquals("c", player!!.currentMediaItem?.mediaId)
 
-        playback.playNext(songs("x").single())
+        playback.playNext(songs("x"))
         assertSameOrder()
         assertEquals("x", player!!.getMediaItemAt(player!!.nextMediaItemIndex).mediaId)
 
         playback.moveQueueItem(0, 3)
-        playback.enqueue(songs("y").single())
+        playback.enqueue(songs("y"))
         playback.removeFromQueue(1)
         assertSameOrder()
 
@@ -208,7 +208,7 @@ class PlaybackServiceTest : PlayerHarness() {
         File(app.cacheDir, "broken.wav").writeText("not audio")
         playback.playList(songs, startIndex = 1)
         waitFor("skip") { playback.state.value.currentTrack?.id == "c" && player?.isPlaying == true }
-        assertEquals(listOf("Can't play Title broken"), errors)
+        assertEquals(listOf("This song cannot be played"), errors)
     }
 
     @Test

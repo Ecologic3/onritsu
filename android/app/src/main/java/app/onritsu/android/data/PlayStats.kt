@@ -1,27 +1,33 @@
 package app.onritsu.android.data
 
+import app.onritsu.android.data.api.DailyPlaysDto
 import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.api.TopArtistStatDto
 import app.onritsu.android.data.api.TopTrackStatDto
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.TrackEntity
+import java.time.Instant
+import java.time.ZoneId
 
 object PlayStats {
     private const val TOP = 15
+    private const val DAYS = 60
 
-    /** Skipped plays only show up in `skippedPlays`. Tracks whose file is missing are in no list. */
+    /** Skipped plays only show up in `skippedPlays`. Tracks that are gone count nowhere, like on the server. */
     fun compute(
         range: String,
         events: List<PlayEventEntity>,
         tracks: Map<String, TrackEntity>,
+        zone: ZoneId = ZoneId.systemDefault(),
     ): StatsResponseDto {
-        val (skipped, played) = events.partition { it.skipped }
-        val byTrack = played.groupBy { it.trackId }
-            .mapNotNull { (id, plays) -> tracks[id]?.takeIf { it.missingSince == null }?.let { it to plays } }
+        val present = tracks.filterValues { it.missingSince == null }
+        val known = events.filter { it.trackId in present }
+        val (skipped, played) = known.partition { it.skipped }
+        val byTrack = played.groupBy { it.trackId }.map { (id, plays) -> present.getValue(id) to plays }
         return StatsResponseDto(
             range = range,
             totalPlays = played.size.toLong(),
-            totalListenedMs = events.sumOf { it.listenedMs },
+            totalListenedMs = known.sumOf { it.listenedMs },
             completedPlays = played.count { it.completed }.toLong(),
             skippedPlays = skipped.size.toLong(),
             topTracks = byTrack.map { (track, plays) ->
@@ -40,6 +46,10 @@ object PlayStats {
                     listenedMs = entries.sumOf { (_, plays) -> plays.sumOf { it.listenedMs } },
                 )
             }.topArtists(),
+            daily = byTrack.flatMap { (_, plays) -> plays }
+                .groupBy { Instant.ofEpochSecond(it.startedAt).atZone(zone).toLocalDate().toString() }
+                .map { (day, plays) -> DailyPlaysDto(day, plays.size.toLong()) }
+                .lastDays(),
         )
     }
 
@@ -54,7 +64,12 @@ object PlayStats {
         topArtists = (server.topArtists + device.topArtists).groupBy { it.artist }.map { (artist, parts) ->
             TopArtistStatDto(artist, parts.sumOf { it.plays }, parts.sumOf { it.listenedMs })
         }.topArtists(),
+        daily = (server.daily + device.daily).groupBy { it.day }
+            .map { (day, parts) -> DailyPlaysDto(day, parts.sumOf { it.plays }) }
+            .lastDays(),
     )
+
+    private fun List<DailyPlaysDto>.lastDays() = sortedBy { it.day }.takeLast(DAYS)
 
     private fun List<TopTrackStatDto>.topTracks() =
         sortedWith(compareByDescending<TopTrackStatDto> { it.plays }.thenByDescending { it.listenedMs }).take(TOP)

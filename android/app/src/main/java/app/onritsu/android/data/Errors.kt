@@ -5,8 +5,7 @@ import kotlinx.coroutines.CancellationException
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
@@ -33,38 +32,78 @@ fun Throwable.isTransient(): Boolean = when (this) {
     else -> false
 }
 
-/** Turns an error code of the server into words. Other text stays as it is. */
-fun serverErrorText(code: String): String = when (code) {
-    "library_unavailable" -> "Library folder is not available"
-    "cannot_write_to_library" -> "No write access to this library"
-    "too_large", "payload_too_large" -> "File is too large"
-    "insufficient_scope" -> "Not allowed"
-    "internal_error" -> "Server error"
-    "no_valid_audio", "unreadable_audio" -> "Not a readable audio file"
-    "unsupported_format" -> "Unsupported format"
-    "write_failed" -> "Server could not save the file"
-    "audio_file_read_only" -> "File is read-only on the server"
-    "audio_file_missing" -> "File is missing on the server"
-    "tags_not_supported_for_format" -> "This format cannot hold tags"
-    else -> code
-}
+/** The same list as errors.json of the web app. */
+internal val ERROR_TEXTS = mapOf(
+    "account_disabled" to "Account disabled",
+    "admin_required" to "Not allowed",
+    "audio_file_missing" to "File is missing",
+    "audio_file_read_only" to "File is read-only",
+    "bad_response" to "Unexpected server response",
+    "cannot_write_to_library" to "No write access to this library",
+    "cover_not_supported_for_format" to "Cover image not supported",
+    "cover_too_large" to "Cover image too large",
+    "file_changed" to "File has changed, try again",
+    "file_delete_failed" to "Could not be deleted",
+    "forbidden" to "Not allowed",
+    "foreign_origin" to "Not allowed from this address",
+    "fragmented_mp4" to "Tags of this file cannot be edited",
+    "insufficient_scope" to "Not allowed for this API key",
+    "internal_error" to "Server error",
+    "invalid_cover_base64" to "Cover image not supported",
+    "invalid_cover_image" to "Cover image not supported",
+    "invalid_credentials" to "Wrong username or password",
+    "invalid_current_password" to "Wrong current password",
+    "invalid_invite" to "Invite not valid",
+    "invalid_year" to "Year must be from 1000 to 9999",
+    "invite_expired_or_used" to "Invite not valid",
+    "library_unavailable" to "Library folder unavailable",
+    "mdta_tags" to "Tags of this file cannot be edited",
+    "network_error" to "Server unreachable",
+    "no_valid_audio" to "No readable audio files",
+    "not_found" to "Not found",
+    "payload_too_large" to "Too large",
+    "tag_write_failed" to "Could not be saved",
+    "tags_not_supported_for_format" to "Tags of this file cannot be edited",
+    "tags_not_writable" to "Tags of this file cannot be edited",
+    "too_large" to "Too large",
+    "too_many_attempts" to "Too many attempts",
+    "unauthorized" to "Session expired",
+    "unreadable_audio" to "Not readable as audio",
+    "unsupported_cover_format" to "Cover image not supported",
+    "unsupported_format" to "Unsupported format",
+    "username_taken" to "Username taken",
+    "write_failed" to "Could not be saved",
+)
 
-fun Throwable.readableMessage(): String = when (this) {
-    is ApiHttpException -> {
-        val code = message.orEmpty()
-        val text = serverErrorText(code)
-        when {
-            text != code -> text
-            statusCode == 401 -> "Session expired"
-            statusCode == 403 -> "Not allowed"
-            statusCode == 404 -> "Not found on the server"
-            else -> code.ifBlank { "HTTP $statusCode" }
-        }
+/** The code of an answer that names none. */
+private val STATUS_CODES = mapOf(
+    401 to "unauthorized",
+    403 to "forbidden",
+    404 to "not_found",
+    413 to "payload_too_large",
+    429 to "too_many_attempts",
+)
+
+private val ERROR_CODE = Regex("[a-z0-9_]+")
+
+/** Turns an error code of the server into words. Other text stays as it is. */
+fun serverErrorText(code: String): String =
+    ERROR_TEXTS[code]
+        ?: (if (ERROR_CODE.matches(code)) code.replace('_', ' ') else code).replaceFirstChar { it.uppercase() }
+
+/** The server was not reached, or the connection to it was lost. */
+fun Throwable.isNetworkFailure(): Boolean =
+    this is UnknownHostException || this is SocketException || this is InterruptedIOException
+
+fun Throwable.readableMessage(): String = when {
+    this is ApiHttpException -> {
+        val text = message.orEmpty()
+        val code = if (text.isBlank() || text.startsWith("HTTP $statusCode")) STATUS_CODES[statusCode] else null
+        serverErrorText(code ?: text.ifBlank { "HTTP $statusCode" })
     }
-    is UnknownHostException, is ConnectException, is NoRouteToHostException -> "Server not reachable"
-    is SSLException -> "Secure connection failed"
-    is InterruptedIOException -> "Server did not answer"
-    is FileNotFoundException -> "File not found"
-    is SecurityException -> "No access to this file"
+    isNetworkFailure() -> serverErrorText("network_error")
+    this is SSLException -> "Secure connection failed"
+    this is FileNotFoundException -> "File not found"
+    this is SecurityException -> "No access to this file"
     else -> message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 }

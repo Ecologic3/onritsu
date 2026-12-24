@@ -1,7 +1,14 @@
 package app.onritsu.android.ui
 
+import android.icu.text.Collator
+import android.icu.text.RuleBasedCollator
+import app.onritsu.android.data.AlbumGroup
 import app.onritsu.android.data.api.SyncedLineDto
 import app.onritsu.android.data.db.TrackEntity
+import java.text.Normalizer
+import java.util.Locale
+import kotlin.math.floor
+import kotlin.math.roundToLong
 
 data class ArtistGroup(val name: String, val tracks: List<TrackEntity>)
 
@@ -9,14 +16,76 @@ data class FolderEntry(val name: String, val trackCount: Int)
 
 data class FolderListing(val folders: List<FolderEntry>, val tracks: List<TrackEntity>)
 
-fun filterTracks(tracks: List<TrackEntity>, query: String): List<TrackEntity> {
-    val q = query.trim()
-    if (q.isEmpty()) return tracks
-    return tracks.filter {
-        it.title.contains(q, ignoreCase = true) ||
-            it.artist.contains(q, ignoreCase = true) ||
-            it.album?.contains(q, ignoreCase = true) == true
+enum class SortOrder(val label: String) {
+    DEFAULT("Default"),
+    TITLE("Title"),
+    ARTIST("Artist"),
+    ALBUM("Album"),
+    LENGTH("Length"),
+    ADDED("Date added"),
+}
+
+/** A line of a song list. [index] is its place in the list without a filter or sort order. */
+data class SongItem(val key: String, val index: Int, val track: TrackEntity)
+
+/** What a list shows, ready to draw. */
+class ShownSongs(val items: List<SongItem>) {
+    val tracks: List<TrackEntity> = items.map { it.track }
+    val summary: String = songSummary(tracks)
+}
+
+fun shownSongs(tracks: List<TrackEntity>, filter: String, sort: SortOrder): ShownSongs {
+    val keys = occurrenceKeys(tracks.map { it.id })
+    val items = tracks.mapIndexed { i, track -> SongItem(keys[i], i, track) }
+    val matches = songMatcher(filter) ?: return ShownSongs(sortSongs(items, sort))
+    return ShownSongs(sortSongs(items.filter { matches(it.track) }, sort))
+}
+
+/** Every word has to be in the title, artist or album. Null without a filter. */
+fun songMatcher(filter: String): ((TrackEntity) -> Boolean)? =
+    textMatcher(filter)?.let { matches -> { matches("${it.title}\n${it.artist}\n${it.album.orEmpty()}") } }
+
+/** True for texts with every word of [filter]. Case and accents do not matter. */
+private fun textMatcher(filter: String): ((String) -> Boolean)? {
+    val words = foldText(filter).split(WHITESPACE).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return null
+    return { text -> foldText(text).let { folded -> words.all { it in folded } } }
+}
+
+private val WHITESPACE = Regex("\\s+")
+private val ACCENTS = Regex("\\p{M}+")
+
+private fun foldText(text: String): String {
+    val plain = if (text.all { it.code < 128 }) text else Normalizer.normalize(text, Normalizer.Form.NFD).replace(ACCENTS, "")
+    return plain.lowercase(Locale.ROOT)
+}
+
+/** Ascending, except that the newest songs come first. Equal songs keep their order. */
+private fun sortSongs(items: List<SongItem>, sort: SortOrder): List<SongItem> = when (sort) {
+    SortOrder.DEFAULT -> items
+    SortOrder.TITLE -> sortByText(items) { it.title }
+    SortOrder.ARTIST -> sortByText(items) { it.artist }
+    SortOrder.ALBUM -> sortByText(items) { it.album.orEmpty() }
+    SortOrder.LENGTH -> items.sortedBy { it.track.durationMs }
+    SortOrder.ADDED -> items.sortedByDescending { it.track.createdAt }
+}
+
+private fun sortByText(items: List<SongItem>, text: (TrackEntity) -> String): List<SongItem> {
+    val collator = Collator.getInstance().apply {
+        strength = Collator.PRIMARY
+        // "Part 2" comes before "Part 10".
+        (this as? RuleBasedCollator)?.numericCollation = true
     }
+    return items.map { it to collator.getCollationKey(text(it.track)) }.sortedBy { it.second }.map { it.first }
+}
+
+/** For example "42 / 2:40:00 / 272 MB". */
+fun songSummary(tracks: List<TrackEntity>): String =
+    "${tracks.size} / ${formatMs(tracks.sumOf { it.durationMs })} / ${sizeText(tracks.sumOf { it.fileSize })}"
+
+fun sizeText(bytes: Long): String {
+    val megabytes = (bytes / 1e6).roundToLong()
+    return if (megabytes < 1000L) "$megabytes MB" else String.format(Locale.US, "%.1f GB", bytes / 1e9)
 }
 
 fun groupArtists(tracks: List<TrackEntity>): List<ArtistGroup> =
@@ -25,12 +94,21 @@ fun groupArtists(tracks: List<TrackEntity>): List<ArtistGroup> =
         .map { (name, list) -> ArtistGroup(name, list) }
         .sortedBy { it.name.lowercase() }
 
+fun filterArtists(groups: List<ArtistGroup>, filter: String): List<ArtistGroup> =
+    textMatcher(filter)?.let { matches -> groups.filter { matches(it.name) } } ?: groups
+
+fun filterAlbums(groups: List<AlbumGroup>, filter: String): List<AlbumGroup> =
+    textMatcher(filter)?.let { matches -> groups.filter { matches("${it.key.name}\n${it.key.artist}") } } ?: groups
+
+fun filterFolders(folders: List<FolderEntry>, filter: String): List<FolderEntry> =
+    textMatcher(filter)?.let { matches -> folders.filter { matches(it.name) } } ?: folders
+
 fun listFolder(tracks: List<TrackEntity>, path: String): FolderListing {
     val prefix = if (path.isEmpty()) "" else "$path/"
     val counts = HashMap<String, Int>()
     val direct = mutableListOf<TrackEntity>()
     for (t in tracks) {
-        val norm = t.relPath.replace('\\', '/').trimStart('/')
+        val norm = folderPath(t)
         if (!norm.startsWith(prefix)) continue
         val rest = norm.removePrefix(prefix)
         val slash = rest.indexOf('/')
@@ -46,7 +124,9 @@ fun listFolder(tracks: List<TrackEntity>, path: String): FolderListing {
     )
 }
 
-/** List keys that stay unique when the same track is queued more than once. */
+fun folderPath(track: TrackEntity): String = track.relPath.replace('\\', '/').trimStart('/')
+
+/** List keys that stay unique when the same song is queued more than once. */
 fun occurrenceKeys(ids: List<String>): List<String> {
     val seen = HashMap<String, Int>()
     return ids.map { id ->
@@ -76,4 +156,19 @@ fun playedFraction(positionMs: Long, durationMs: Long): Float =
 fun seekTarget(x: Float, width: Int, durationMs: Long): Long {
     if (width <= 0 || durationMs <= 0L) return 0L
     return ((x / width.toFloat()).coerceIn(0f, 1f).toDouble() * durationMs).toLong()
+}
+
+const val WAVE_BAR = 2.5f
+const val WAVE_STEP = 4f
+private const val NO_WAVE = 0.25f
+
+/** Heights of the bars that fit into [width] dp, from 0 to 1: each one the highest peak of its share. */
+fun waveBars(peaks: List<Float>?, width: Float): FloatArray {
+    val count = floor((width + WAVE_STEP - WAVE_BAR) / WAVE_STEP).toInt().coerceAtLeast(0)
+    if (peaks.isNullOrEmpty()) return FloatArray(count) { NO_WAVE }
+    return FloatArray(count) { i ->
+        val from = i * peaks.size / count
+        val to = ((i + 1) * peaks.size / count).coerceIn(from + 1, peaks.size)
+        (from until to).maxOf { peaks[it] }.coerceIn(0f, 1f)
+    }
 }

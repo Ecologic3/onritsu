@@ -154,6 +154,13 @@ class FakeServer : Interceptor {
                 playlists[id] = Playlist(name)
                 201 to """{"playlist":${playlistJson(id)}}"""
             }
+            path == "/playlists/order" -> {
+                val order = Regex(""""ids":\[(.*?)]""").find(body)!!.groupValues[1].split(',').map { it.trim('"') }
+                val old = LinkedHashMap(playlists)
+                playlists.clear()
+                (order.filter { it in old } + old.keys).forEach { playlists[it] = old[it]!! }
+                200 to "{}"
+            }
             parts[0] == "playlists" -> playlistRequest(request.method, parts, ids, name)
             else -> 404 to """{"error":"no fake for $path"}"""
         }

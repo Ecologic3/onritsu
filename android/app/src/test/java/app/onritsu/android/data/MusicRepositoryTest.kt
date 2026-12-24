@@ -1,7 +1,6 @@
 package app.onritsu.android.data
 
 import android.net.Uri
-import app.onritsu.android.data.api.UploadFailureDto
 import app.onritsu.android.data.local.LocalTagEdit
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -40,6 +39,25 @@ class MusicRepositoryTest : AndroidDataTest() {
 
     private fun picked(name: String, content: String = name): Uri =
         Uri.fromFile(File(context.cacheDir, name).apply { writeText(content) })
+
+    @Test
+    fun aSongWithoutLoudnessAsksTheServerForIt() = runBlocking {
+        signIn()
+        val row = dao.getTrackById("remote_a")!!
+        assertNull(row.replayGainDb)
+        assertNull(repository.askForLoudness(row))
+
+        server.answer = { key ->
+            if (key != "GET /tracks/a") null else {
+                200 to """{"id":"a","library_id":"lib","rel_path":"a.opus","file_size":100,"format":"opus",
+                    "duration_ms":1000,"title":"a","artist":"Artist","replay_gain_db":-6.5}"""
+            }
+        }
+        assertEquals(-6.5, repository.askForLoudness(row)!!.replayGainDb!!, 0.0)
+        assertEquals(-6.5, dao.getTrackById("remote_a")!!.replayGainDb!!, 0.0)
+        server.reachable = false
+        assertNull(repository.askForLoudness(dao.getTrackById("remote_b")!!))
+    }
 
     @Test
     fun keptDownloadsStayPlayableAndAreTakenOverWithoutAnotherDownload() = runBlocking {
@@ -106,20 +124,27 @@ class MusicRepositoryTest : AndroidDataTest() {
         signIn()
         server.answer = { if (it == "POST /auth/change-password") 403 to """{"error":"invalid_current_password"}""" else null }
         val error = repository.changePassword("x", "y").exceptionOrNull()
-        assertEquals("Current password is wrong", error!!.message)
+        assertEquals("Wrong current password", error!!.readableMessage())
         assertFalse(repository.sessionExpired.value)
     }
 
+    private suspend fun finishedUploads(count: Int) =
+        withTimeout(20_000L) { repository.uploadRows.first { rows -> rows.size == count && rows.all { it.state.isFinal } } }
+
     @Test
-    fun uploadResultsAreMergedAndKeepTheServersReasons() = runBlocking {
+    fun everyUploadedFileHasItsStateAndTheServersReason() = runBlocking {
         signIn()
-        assertNull(repository.lastUpload.value)
         repository.enqueueUploads("lib", listOf(picked("new.mp3"), picked("known.mp3"), picked("bad.mp3")))
-        val result = withTimeout(20_000L) { repository.lastUpload.first { it != null } }!!
-        assertEquals(listOf("new.mp3"), result.uploaded)
-        assertEquals(listOf("known.mp3"), result.duplicates)
-        assertEquals(listOf("bad.mp3"), result.failed)
-        assertEquals(listOf(UploadFailureDto("bad.mp3", "unreadable_audio")), result.failedDetails)
+        val rows = finishedUploads(3)
+        assertEquals(listOf("new.mp3", "known.mp3", "bad.mp3"), rows.map { it.name })
+        assertEquals(listOf(UploadState.ADDED, UploadState.DUPLICATE, UploadState.FAILED), rows.map { it.state })
+        assertEquals(listOf(null, null, "Not readable as audio"), rows.map { it.error })
+        assertEquals("1 song added, 1 already there, 1 failed", uploadSummary(rows))
+
+        // The next batch starts a new list.
+        idle(repository.uploads)
+        repository.enqueueUploads("lib", listOf(picked("other.mp3")))
+        assertEquals(listOf("other.mp3"), finishedUploads(1).map { it.name })
     }
 
     @Test
@@ -130,22 +155,30 @@ class MusicRepositoryTest : AndroidDataTest() {
         withTimeout(20_000L) { repository.uploads.first { it.done >= 1 } }
         repository.cancelUploads()
         assertFalse(repository.uploads.value.isActive)
-        val result = withTimeout(20_000L) { repository.lastUpload.first { it != null } }!!
-        assertTrue(result.uploaded.size in 1..11)
-        assertEquals(emptyList<String>(), result.failed)
+        val states = finishedUploads(12).groupingBy { it.state }.eachCount()
+        assertTrue(states[UploadState.ADDED]!! in 1..11)
+        assertEquals(12, states[UploadState.ADDED]!! + states[UploadState.CANCELLED]!!)
+    }
+
+    @Test
+    fun aPlaylistFileIsReadWithItsName() = runBlocking {
+        val (name, content) = repository.readPlaylistFile(picked("Road trip.m3u8", "\uFEFF#EXTM3U\r\na.opus\r\n")).getOrThrow()
+        assertEquals("Road trip", name)
+        assertEquals("#EXTM3U\na.opus\n", content)
+        assertTrue(repository.readPlaylistFile(Uri.fromFile(File(context.cacheDir, "gone.m3u8"))).isFailure)
     }
 
     @Test
     fun playlistChangesReportSuccessAndFailure() = runBlocking {
         signIn()
         val a = dao.getTrackById("remote_a")!!
-        val created = repository.createPlaylist("Mix")
+        val created = repository.createPlaylist("Mix").getOrThrow()
         assertNotNull(created.remoteId)
-        assertTrue(repository.addTrackToPlaylist(created, a).isSuccess)
-        assertEquals("Already in Mix", repository.addTrackToPlaylist(created, a).exceptionOrNull()!!.message)
+        assertEquals(1, repository.addToPlaylist(created, listOf(a)).getOrThrow())
+        assertEquals(0, repository.addToPlaylist(created, listOf(a)).getOrThrow())
 
         server.reachable = false
-        assertTrue(repository.addTrackToPlaylist(created, dao.getTrackById("remote_b")!!).isSuccess)
+        assertEquals(1, repository.addToPlaylist(created, listOf(a, dao.getTrackById("remote_b")!!)).getOrThrow())
         assertTrue(repository.removeTrackFromPlaylist(created, a).isSuccess)
         server.reachable = true
         assertTrue(repository.syncFromServer().isSuccess)
@@ -177,7 +210,7 @@ class MusicRepositoryTest : AndroidDataTest() {
 
         server.answer = { if (it == "PATCH /tracks/a") 409 to """{"error":"library_unavailable"}""" else null }
         val refused = repository.editServerTags(track, edit, null, null, clearCover = false).exceptionOrNull()!!
-        assertEquals("Library folder is not available", refused.readableMessage())
+        assertEquals("Library folder unavailable", refused.readableMessage())
     }
 
     @Test

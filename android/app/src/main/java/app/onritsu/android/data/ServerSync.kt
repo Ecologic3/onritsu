@@ -13,9 +13,16 @@ import app.onritsu.android.data.db.PendingPlaylistEditEntity
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.RemoteTrackUpdate
 import app.onritsu.android.data.db.TrackEntity
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 fun RemoteTrackDto.toUpdate() = RemoteTrackUpdate(
     id = "$REMOTE_ID_PREFIX$id",
@@ -82,13 +89,50 @@ class ServerSync(
     private val dao = db.dao()
     private val lock = Mutex()
 
+    /** Counts the sessions, so nothing that was started in one is finished in the next. */
+    private val session = AtomicInteger()
+
+    @Volatile
+    private var running: Job? = null
+
     data class Outcome(
         val trackCount: Int,
         /** Saved tracks whose file or cover changed on the server. */
         val toRefresh: List<TrackEntity>,
     )
 
-    suspend fun sync(): Outcome = lock.withLock {
+    /**
+     * Runs [change], which signs in or out, while nothing else talks to the server. What is under way
+     * is stopped, or its answers would be stored for the next account.
+     */
+    suspend fun <T> changeSession(change: suspend () -> T): T {
+        session.incrementAndGet()
+        running?.cancel()
+        return lock.withLock { change() }
+    }
+
+    private suspend fun <T> inSession(block: suspend () -> T): T {
+        val mine = session.get()
+        return lock.withLock {
+            try {
+                coroutineScope {
+                    val work = async(start = CoroutineStart.LAZY) { block() }
+                    running = work
+                    // Checked after [running] is set, so that one of the two always notices the change.
+                    if (session.get() != mine) work.cancel()
+                    work.await()
+                }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                // A request that was stopped may also end with an IOException.
+                throw if (session.get() == mine) e else UserMessageException("Signed out")
+            } finally {
+                running = null
+            }
+        }
+    }
+
+    suspend fun sync(): Outcome = inSession {
         beforeSync { pushPlaysLocked() }
         beforeSync { pushFavoritesLocked() }
         beforeSync { pushPlaylistEditsLocked() }
@@ -104,16 +148,16 @@ class ServerSync(
         Outcome(tracks.size, toRefresh)
     }
 
-    suspend fun pushPlays() = lock.withLock { pushPlaysLocked() }
+    suspend fun pushPlays() = inSession { pushPlaysLocked() }
 
-    suspend fun pushFavorites() = lock.withLock { pushFavoritesLocked() }
+    suspend fun pushFavorites() = inSession { pushFavoritesLocked() }
 
-    suspend fun pushPlaylistEdits() = lock.withLock { pushPlaylistEditsLocked() }
+    suspend fun pushPlaylistEdits() = inSession { pushPlaylistEditsLocked() }
 
     /** Takes over the server's answer to a tag edit. Returns false when the track is gone. */
-    suspend fun applyEditedTrack(dto: RemoteTrackDto): Boolean = lock.withLock {
+    suspend fun applyEditedTrack(dto: RemoteTrackDto): Boolean = inSession {
         val fields = dto.toUpdate()
-        val row = dao.getTrackById(fields.id) ?: return@withLock false
+        val row = dao.getTrackById(fields.id) ?: return@inSession false
         dao.updateRemoteTracks(listOf(fields))
         // Only the tags changed, so the saved audio is still good.
         dao.setOfflineServerSize(fields.id, fields.fileSize)
@@ -259,17 +303,21 @@ class ServerSync(
         val existing = dao.getPlaylists().filter { it.source == "remote" }
         val byRemoteId = existing.filter { it.remoteId != null }.associateBy { it.remoteId }
         val detailById = details.associateBy { it.playlist.id }
+        // Shown behind the others until the order of all is known below.
+        var last = dao.getPlaylists().maxOfOrNull { it.sortOrder } ?: -1
+        val ids = mutableListOf<String>()
 
         for (p in remote) {
             if (p.id in deleted) continue
             val id = byRemoteId[p.id]?.id ?: "remote_pl_${p.id}"
+            ids += id
             if (id in pending) continue
             val row = PlaylistEntity(
                 id = id,
                 source = "remote",
                 remoteId = p.id,
                 name = p.name,
-                sortOrder = p.sortOrder,
+                sortOrder = byRemoteId[p.id]?.sortOrder ?: ++last,
                 updatedAt = p.updatedAt,
             )
             if (byRemoteId[p.id] != row) dao.upsertPlaylist(row)
@@ -289,6 +337,10 @@ class ServerSync(
             if (playlist.remoteId == null || playlist.remoteId in listed || playlist.id in pending) continue
             dao.clearPlaylistTracks(playlist.id)
             dao.deletePlaylist(playlist.id)
+        }
+        // Playlists of this device keep their place between those of the server.
+        if (edits.none { it.kind == PlaylistEditKind.ORDER }) {
+            playlistEdits.saveOrder(mergePlaylistOrder(dao.getPlaylists().map { it.id }, ids) { true })
         }
     }
 
@@ -350,6 +402,10 @@ class ServerSync(
             edit.remoteId?.let { deleteOnServer(it) }
             return
         }
+        if (edit.kind == PlaylistEditKind.ORDER) {
+            api.reorderPlaylists(dao.getPlaylists().mapNotNull { it.remoteId })
+            return
+        }
         val playlist = dao.getPlaylistById(edit.playlistId) ?: return
         if (edit.kind == PlaylistEditKind.CREATE) {
             createOnServer(edit, playlist)
@@ -398,7 +454,7 @@ class ServerSync(
     }
 
     private suspend fun dropPlaylistEdit(edit: PendingPlaylistEditEntity, error: Throwable) {
-        val name = dao.getPlaylistById(edit.playlistId)?.name ?: edit.name ?: "Playlist"
+        val name = dao.getPlaylistById(edit.playlistId)?.name ?: edit.name ?: "Playlists"
         val playlistGone = error is ApiHttpException && error.statusCode == 404
         when {
             edit.kind == PlaylistEditKind.CREATE -> {

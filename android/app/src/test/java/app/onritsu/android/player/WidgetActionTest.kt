@@ -23,7 +23,7 @@ class WidgetActionTest : PlayerHarness() {
         tap(PlayPauseAction())
         waitFor("playback") { player?.isPlaying == true }
         val first = playback.state.value.currentTrack
-        assertEquals(WidgetState(first?.title, first?.artist, isPlaying = true), WidgetState.of(playback.state.value))
+        assertEquals(WidgetState(first?.title, first?.artist, isPlaying = true), widget())
 
         tap(NextAction())
         waitFor("next track") { playback.state.value.currentIndex == 1 }

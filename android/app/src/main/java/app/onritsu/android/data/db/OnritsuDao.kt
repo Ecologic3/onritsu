@@ -31,26 +31,8 @@ interface OnritsuDao {
     @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
     fun observeNeverPlayedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT COUNT(*) FROM tracks WHERE missingSince IS NULL")
-    fun observeTrackCount(): Flow<Int>
-
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND id IN (:ids)")
-    fun observeTracksByIds(ids: List<String>): Flow<List<TrackEntity>>
-
-    @Query(
-        """
-        SELECT t.id FROM tracks t
-        INNER JOIN play_events e ON e.trackId = t.id AND e.skipped = 0
-        WHERE t.missingSince IS NULL
-        GROUP BY t.id
-        ORDER BY MAX(e.startedAt) DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getRecentlyPlayedIds(limit: Int): List<String>
-
-    @Query("SELECT id FROM tracks WHERE missingSince IS NULL ORDER BY RANDOM() LIMIT :limit")
-    suspend fun getRandomTrackIds(limit: Int): List<String>
+    @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
+    fun observeTrack(id: String): Flow<TrackEntity?>
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun getTrackById(id: String): TrackEntity?
@@ -107,6 +89,9 @@ interface OnritsuDao {
     @Query("UPDATE tracks SET pendingFavoriteSync = 0 WHERE id = :trackId AND isFavorite = :sent")
     suspend fun clearPendingFavoriteSync(trackId: String, sent: Boolean)
 
+    @Query("UPDATE tracks SET pendingFavoriteSync = 0 WHERE pendingFavoriteSync = 1")
+    suspend fun forgetPendingFavorites()
+
     @Query("UPDATE tracks SET offlinePath = :path, offlineServerSize = :serverSize WHERE id = :trackId")
     suspend fun setOfflineFile(trackId: String, path: String?, serverSize: Long?): Int
 
@@ -125,11 +110,14 @@ interface OnritsuDao {
     @Query("UPDATE tracks SET playCount = (SELECT COUNT(*) FROM play_events e WHERE e.trackId = tracks.id AND e.skipped = 0) WHERE source = 'local'")
     suspend fun recountLocalPlays()
 
-    @Query("SELECT * FROM tracks WHERE source = 'local' AND missingSince IS NULL AND replayGainDb IS NULL AND loudnessFailures < :maxFailures ORDER BY playCount DESC, createdAt DESC")
-    suspend fun getTracksWithoutLoudness(maxFailures: Int): List<TrackEntity>
+    @Query("SELECT * FROM tracks WHERE source = 'local' AND missingSince IS NULL AND loudnessFailures < :maxFailures ORDER BY playCount DESC, createdAt DESC")
+    suspend fun getAnalyzableTracks(maxFailures: Int): List<TrackEntity>
 
     @Query("UPDATE tracks SET replayGainDb = :gainDb, loudnessFailures = 0 WHERE id = :trackId AND fileSize = :fileSize AND fileModifiedAt = :modifiedAt")
     suspend fun setLoudness(trackId: String, gainDb: Double, fileSize: Long, modifiedAt: Long)
+
+    @Query("UPDATE tracks SET replayGainDb = :gainDb WHERE id = :trackId AND replayGainDb IS NULL")
+    suspend fun setServerLoudness(trackId: String, gainDb: Double)
 
     @Query("UPDATE tracks SET loudnessFailures = loudnessFailures + 1 WHERE id = :trackId")
     suspend fun addLoudnessFailure(trackId: String)
@@ -152,6 +140,9 @@ interface OnritsuDao {
 
     @Query("UPDATE playlists SET name = :name, updatedAt = :updatedAt WHERE id = :id")
     suspend fun renamePlaylist(id: String, name: String, updatedAt: Long): Int
+
+    @Query("UPDATE playlists SET sortOrder = :sortOrder WHERE id = :id")
+    suspend fun setPlaylistOrder(id: String, sortOrder: Int)
 
     @Query("UPDATE playlists SET remoteId = :remoteId WHERE id = :id")
     suspend fun setPlaylistRemoteId(id: String, remoteId: String): Int
@@ -189,6 +180,16 @@ interface OnritsuDao {
     )
     fun observePlaylistTracks(playlistId: String): Flow<List<TrackEntity>>
 
+    @Query(
+        """
+        SELECT pt.playlistId AS playlistId, COUNT(*) AS songs FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.trackId
+        WHERE t.missingSince IS NULL
+        GROUP BY pt.playlistId
+        """,
+    )
+    fun observePlaylistSizes(): Flow<List<PlaylistSize>>
+
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
     suspend fun getPlaylistEntries(playlistId: String): List<PlaylistTrackEntity>
 
@@ -223,6 +224,9 @@ interface OnritsuDao {
     @Query("DELETE FROM pending_playlist_edits WHERE playlistId = :playlistId")
     suspend fun deletePlaylistEditsOf(playlistId: String)
 
+    @Query("DELETE FROM pending_playlist_edits WHERE kind = :kind")
+    suspend fun deletePlaylistEditsOfKind(kind: String)
+
     /** A stored "delete" is what remains of its playlist, so it stays. */
     @Query("DELETE FROM pending_playlist_edits WHERE kind != 'delete' AND playlistId NOT IN (SELECT id FROM playlists)")
     suspend fun deleteOrphanPlaylistEdits()
@@ -245,6 +249,9 @@ interface OnritsuDao {
 
     @Query("UPDATE play_events SET synced = 1 WHERE id IN (:ids)")
     suspend fun markPlaysSynced(ids: List<String>)
+
+    @Query("UPDATE play_events SET synced = 1 WHERE synced = 0")
+    suspend fun forgetUnsyncedPlays()
 
     @Query("SELECT * FROM play_events WHERE startedAt >= :sinceEpochSec ORDER BY startedAt DESC")
     suspend fun getPlaysSince(sinceEpochSec: Long): List<PlayEventEntity>

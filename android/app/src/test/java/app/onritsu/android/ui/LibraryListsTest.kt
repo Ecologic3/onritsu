@@ -1,11 +1,19 @@
 package app.onritsu.android.ui
 
+import android.app.Application
+import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.api.SyncedLineDto
 import app.onritsu.android.data.db.TrackEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+/** Sorting needs the collator of Android. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, manifest = Config.NONE)
 class LibraryListsTest {
     private fun track(id: String, title: String = id, artist: String = "Artist", album: String? = null, relPath: String = "$id.flac") =
         TrackEntity(
@@ -19,11 +27,70 @@ class LibraryListsTest {
             album = album,
         )
 
+    private fun List<TrackEntity>.shown(filter: String = "", sort: SortOrder = SortOrder.DEFAULT) =
+        shownSongs(this, filter, sort).items.map { it.track.id }
+
     @Test
-    fun searchMatchesTitleArtistAndAlbum() {
+    fun everyWordOfTheFilterHasToMatchTitleArtistOrAlbum() {
         val tracks = listOf(track("1", title = "Usseewa"), track("2", artist = "ADO"), track("3", album = "Adore"), track("4"))
-        assertEquals(listOf("2", "3"), filterTracks(tracks, " ado ").map { it.id })
-        assertSame(tracks, filterTracks(tracks, "  "))
+        assertEquals(listOf("2", "3"), tracks.shown(" ado "))
+        assertEquals(listOf("1", "2", "3", "4"), tracks.shown("  "))
+        val dvorak = listOf(track("1", title = "Largo", artist = "Antonín Dvořák"), track("2", title = "Largo", artist = "Händel"))
+        assertEquals(listOf("1"), dvorak.shown("dvorak LARGO"))
+        assertEquals(listOf("2"), dvorak.shown("Händel"))
+        assertEquals(emptyList<String>(), dvorak.shown("dvorak handel"))
+    }
+
+    @Test
+    fun aFilteredListRemembersThePlaceInTheWholeOne() {
+        val items = shownSongs(listOf(track("a"), track("b"), track("a")), "", SortOrder.TITLE).items
+        assertEquals(listOf("a#1" to 0, "a#2" to 2, "b#1" to 1), items.map { it.key to it.index })
+    }
+
+    @Test
+    fun sortsByLocaleAndKeepsTheOrderOfEqualSongs() {
+        val tracks = listOf(track("1", title = "zebra"), track("2", title = "Část 10"), track("3", title = "část 2"), track("4", title = "Zebra"))
+        assertEquals(listOf("3", "2", "1", "4"), tracks.shown(sort = SortOrder.TITLE))
+        val timed = listOf(track("1").copy(durationMs = 3L, createdAt = 5L), track("2").copy(durationMs = 1L, createdAt = 9L))
+        assertEquals(listOf("2", "1"), timed.shown(sort = SortOrder.LENGTH))
+        assertEquals(listOf("2", "1"), timed.shown(sort = SortOrder.ADDED))
+        assertEquals(listOf("1", "2"), timed.shown())
+    }
+
+    @Test
+    fun summaryShowsCountLengthAndSize() {
+        assertEquals("2 / 1:00:05 / 272 MB", songSummary(listOf(track("1").copy(durationMs = 3_600_000L, fileSize = 200_000_000L), track("2").copy(durationMs = 5_000L, fileSize = 71_600_000L))))
+        assertEquals("999 MB", sizeText(999_400_000L))
+        assertEquals("1.0 GB", sizeText(999_600_000L))
+        assertEquals("1.2 GB", sizeText(1_234_000_000L))
+    }
+
+    @Test
+    fun datesAreTheSameInEveryLanguage() {
+        assertEquals("24 Dec 2026", dateText("2026-12-24"))
+        assertEquals("1 May 2026", dateText("2026-05-01"))
+    }
+
+    @Test
+    fun groupsAreFilteredByTheirNames() {
+        val artists = groupArtists(listOf(track("1", artist = "Ado", title = "Largo"), track("2", artist = "Aimer")))
+        assertEquals(listOf("Ado"), filterArtists(artists, "ado").map { it.name })
+        assertEquals(emptyList<String>(), filterArtists(artists, "largo").map { it.name })
+        val albums = TrackGrouping.groupAlbums(listOf(track("1", artist = "Ado", album = "Zanmu"), track("2", artist = "Aimer", album = "Walpurgis")))
+        assertEquals(listOf("Zanmu"), filterAlbums(albums, "ado zan").map { it.key.name })
+        val folders = listOf(FolderEntry("FLAC", 2), FolderEntry("Opus", 1))
+        assertEquals(listOf(folders[1]), filterFolders(folders, "op"))
+        assertSame(folders, filterFolders(folders, ""))
+    }
+
+    @Test
+    fun waveBarsFitTheWidthAndKeepThePeaks() {
+        assertEquals(25, waveBars(null, 100f).size)
+        assertEquals(setOf(0.25f), waveBars(emptyList(), 100f).toSet())
+        assertEquals(1, waveBars(null, 2.5f).size)
+        assertEquals(0, waveBars(null, 2f).size)
+        assertEquals(listOf(0.9f, 1f), waveBars(listOf(0.1f, 0.9f, 1.4f, 0.2f), 6.5f).toList())
+        assertEquals(listOf(0.3f, 0.3f, 0.8f), waveBars(listOf(0.3f, 0.8f), 10.5f).toList())
     }
 
     @Test

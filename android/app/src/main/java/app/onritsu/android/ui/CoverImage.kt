@@ -7,11 +7,11 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import app.onritsu.android.data.readAtMost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -71,18 +71,6 @@ object CoverImage {
         size >= head.size && head.indices.all { this[it] == head[it].toByte() }
 
     private fun encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
-
-    /** The whole stream, or null when it is longer than [limit]. */
-    private fun InputStream.readAtMost(limit: Int): ByteArray? {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val n = read(buffer)
-            if (n < 0) return out.toByteArray()
-            out.write(buffer, 0, n)
-            if (out.size() > limit) return null
-        }
-    }
 
     private fun decodeScaled(context: Context, uri: Uri): Bitmap {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

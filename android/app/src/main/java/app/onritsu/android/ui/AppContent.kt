@@ -1,8 +1,8 @@
 package app.onritsu.android.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,266 +15,265 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.AccessibilityManager
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.onritsu.android.data.Notice
 import app.onritsu.android.data.db.TrackEntity
-import app.onritsu.android.player.PlaybackPosition
-import coil.Coil
-import coil.compose.AsyncImage
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.hypot
 
-/** Lists and forms stay readable on tablets and in landscape. */
-internal val MAX_CONTENT_WIDTH = 840.dp
+/** Above this width the menu stays open. */
+private val WIDE_FROM = 860.dp
+private val MENU_WIDTH = 264.dp
+private val DRAWER_WIDTH = 300.dp
+private const val MESSAGE_MS = 4_000L
+private const val ERROR_MS = 8_000L
 
-/** From this width on the tabs move to the side, so a phone in landscape keeps its height for content. */
-private val RAIL_MIN_WIDTH = 600.dp
-
-private val MainTab.icon: ImageVector
-    get() = when (this) {
-        MainTab.HOME -> Icons.Default.Home
-        MainTab.LIBRARY -> Icons.Default.LibraryMusic
-        MainTab.PLAYLISTS -> Icons.AutoMirrored.Filled.QueueMusic
-        MainTab.STATS -> Icons.Default.BarChart
-        MainTab.SETTINGS -> Icons.Default.Settings
-    }
+/** An error stays at least this long when another message follows. */
+private const val ERROR_MIN_MS = 2_500L
 
 @Composable
 fun AppContent(model: MainViewModel) {
     val context = LocalContext.current
     val currentTrack by model.currentTrack.collectAsStateWithLifecycle()
-    var nav by rememberSaveable(stateSaver = NavStateSaver) { mutableStateOf(NavState()) }
-    var accentColor by remember { mutableStateOf(OnritsuDefaultAccent) }
+    val navState = rememberSaveable(stateSaver = NavStateSaver) { mutableStateOf(NavState()) }
+    var coverAccent by remember { mutableStateOf<Int?>(null) }
     var darkTheme by remember(model.importedSettings) { mutableStateOf(model.repository.prefs.themeMode != "light") }
-    val snackbar = remember { SnackbarHostState() }
-    val surfaces = rememberSaveableStateHolder()
-
-    // The only collector of messages. Each surface below places the same host, so they show on all of them.
-    LaunchedEffect(model) {
-        model.messages.collect { message ->
-            snackbar.showSnackbar(message, duration = snackbarDuration(message))
-        }
+    var panel by rememberSaveable { mutableStateOf(PlayerPanel.NONE) }
+    val pages = rememberSaveableStateHolder()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val queue = model.queue.collectAsStateWithLifecycle()
+    val playlists = model.playlists.collectAsStateWithLifecycle()
+    val shell = remember(model, drawer, pages) {
+        Shell(
+            model = model,
+            navState = navState,
+            queueState = queue,
+            playlistsState = playlists,
+            isDrawerOpen = { drawer.isOpen },
+            openDrawer = { scope.launch { drawer.open() } },
+            navigate = { next ->
+                val old = navState.value
+                old.entries.filter { gone -> next.entries.none { it.id == gone.id } }.forEach { pages.removeState(it.id) }
+                if (old.entry.id != next.entry.id) model.selection = null
+                navState.value = next
+                if (drawer.isOpen) scope.launch { drawer.close() }
+            },
+        )
     }
+    val nav = navState.value
 
     // Disabled where Back leaves the app, which lets the system play its own predictive animation.
-    val previous = nav.back()
-    BackHandler(enabled = previous != null) {
-        if (previous != null) nav = previous
-    }
+    BackHandler(enabled = nav.back() != null && drawer.isClosed) { shell.back() }
 
-    // A restored process has no queue yet, so there is no player to return to.
-    LaunchedEffect(Unit) {
-        if (model.playback.state.value.queue.isEmpty()) nav = nav.copy(showNowPlaying = false)
-    }
-
-    LaunchedEffect(currentTrack?.id) {
-        val track = currentTrack
-        accentColor = if (track != null) {
-            AccentExtractor.extractFromCover(
-                context = context,
-                imageLoader = Coil.imageLoader(context),
-                coverModel = model.repository.resolveCoverModel(track),
-            )
-        } else {
-            OnritsuDefaultAccent
+    // Nothing is loaded any more, or the saved queue of the last process turned out to be empty.
+    LaunchedEffect(currentTrack == null) {
+        if (currentTrack == null) {
+            model.playback.awaitRestored()
+            if (model.playback.state.value.currentTrack == null && shell.nav.showNowPlaying) {
+                shell.navigate(shell.nav.copy(showNowPlaying = false))
+            }
         }
     }
 
-    OnritsuTheme(accentColor = accentColor, darkTheme = darkTheme) {
-        when {
-            nav.showNowPlaying -> surfaces.SaveableStateProvider("player") {
-                Box(Modifier.fillMaxSize()) {
-                    NowPlayingSheet(model, onClose = { nav = nav.copy(showNowPlaying = false) })
-                    // Below the player tabs, because the bottom of the player holds its controls.
-                    SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 64.dp))
+    val cover = remember(currentTrack) { currentTrack?.let { model.repository.resolveCoverModel(it) } }
+    LaunchedEffect(currentTrack?.id, cover) {
+        coverAccent = AccentExtractor.fromCover(context, cover)
+    }
+
+    OnritsuTheme(coverAccent, darkTheme) {
+        val message = remember { mutableStateOf<Notice?>(null) }
+        ShowMessages(model.messages, message)
+        // Takes the focus the system gives to a new window, which would otherwise go to the filter field.
+        BoxWithConstraints(Modifier.fillMaxSize().focusTarget()) {
+            val wide = maxWidth > WIDE_FROM
+            LaunchedEffect(wide) { if (wide) drawer.snapTo(DrawerValue.Closed) }
+            CompositionLocalProvider(LocalWide provides wide, LocalMenus provides shell.menus) {
+                val track = currentTrack
+                if (nav.showNowPlaying && track != null) {
+                    NowPlayingScreen(shell, track, panel, onPanel = { panel = it })
+                    MessageBar(message, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 16.dp))
+                } else {
+                    MainSurface(
+                        shell = shell,
+                        track = track,
+                        drawer = drawer,
+                        drawerWidth = min(DRAWER_WIDTH, maxWidth * 0.86f),
+                        message = message,
+                        onOpenEqualizer = {
+                            panel = PlayerPanel.EQUALIZER
+                            shell.showNowPlaying()
+                        },
+                    ) {
+                        OpenPage(shell, pages, darkTheme) { isDark ->
+                            darkTheme = isDark
+                            model.repository.prefs.themeMode = if (isDark) "dark" else "light"
+                        }
+                    }
                 }
-            }
-            nav.showImport -> surfaces.SaveableStateProvider("import") {
-                Box(Modifier.fillMaxSize()) {
-                    ImportScreen(model, onClose = { nav = nav.copy(showImport = false) })
-                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
-                }
-            }
-            else -> surfaces.SaveableStateProvider("main") {
-                MainSurface(
-                    model = model,
-                    nav = nav,
-                    onNavigate = { nav = it },
-                    currentTrack = currentTrack,
-                    snackbar = snackbar,
-                    darkTheme = darkTheme,
-                    onThemeChange = { isDark ->
-                        darkTheme = isDark
-                        model.repository.prefs.themeMode = if (isDark) "dark" else "light"
-                    },
-                )
+                MenuSurface(shell.menus)
+                Dialogs(shell)
             }
         }
-
-        model.playlistPickerTrack?.let { track ->
-            PlaylistPickerDialog(model, track, onDismiss = { model.playlistPickerTrack = null })
-        }
-        model.tagEditor?.let { TagEditorDialog(model, it) }
-        if (model.showReconnect) ReconnectDialog(model)
     }
 }
 
-private fun snackbarDuration(message: String): SnackbarDuration =
-    if (message.length > 60) SnackbarDuration.Long else SnackbarDuration.Short
+@Composable
+private fun OpenPage(shell: Shell, pages: SaveableStateHolder, darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
+    val entry = shell.nav.entry
+    pages.SaveableStateProvider(entry.id) {
+        PageContent(shell, entry, darkTheme, onThemeChange)
+    }
+}
+
+/** Puts one message after the other into [shown]. A new one takes the place of the last, but not of an error just shown. */
+@Composable
+private fun ShowMessages(messages: ReceiveChannel<Notice>, shown: MutableState<Notice?>) {
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(messages) {
+        var next: Notice? = null
+        while (true) {
+            val notice = next ?: messages.receive()
+            shown.value = notice
+            var left = accessibility.timeFor(if (notice.isError) ERROR_MS else MESSAGE_MS)
+            if (notice.isError) {
+                delay(ERROR_MIN_MS)
+                left -= ERROR_MIN_MS
+            }
+            next = withTimeoutOrNull(left) { messages.receive() }
+            if (next == null) shown.value = null
+        }
+    }
+}
+
+/** Longer for people who asked the system for more time to read. */
+private fun AccessibilityManager?.timeFor(ms: Long): Long =
+    this?.calculateRecommendedTimeoutMillis(ms, containsText = true) ?: ms
+
+@Composable
+private fun MessageBar(shown: MutableState<Notice?>, modifier: Modifier) {
+    val message = shown.value ?: return
+    Box(
+        modifier
+            .padding(horizontal = 14.dp)
+            .background(colors.hover)
+            .border(1.dp, colors.line)
+            .clickable(onClickLabel = "Close") { shown.value = null }
+            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .semantics { liveRegion = if (message.isError) LiveRegionMode.Assertive else LiveRegionMode.Polite },
+    ) {
+        Line(message.text, maxLines = 4)
+    }
+}
 
 @Composable
 private fun MainSurface(
-    model: MainViewModel,
-    nav: NavState,
-    onNavigate: (NavState) -> Unit,
-    currentTrack: TrackEntity?,
-    snackbar: SnackbarHostState,
-    darkTheme: Boolean,
-    onThemeChange: (Boolean) -> Unit,
+    shell: Shell,
+    track: TrackEntity?,
+    drawer: DrawerState,
+    drawerWidth: Dp,
+    message: MutableState<Notice?>,
+    onOpenEqualizer: () -> Unit,
+    page: @Composable () -> Unit,
 ) {
-    val tabs = rememberSaveableStateHolder()
-    val openImport = { onNavigate(nav.copy(showImport = true)) }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= RAIL_MIN_WIDTH
+    val wide = LocalWide.current
+    val frame: @Composable () -> Unit = {
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
-            bottomBar = {
-                Column(
-                    if (useRail) {
-                        Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                    } else {
-                        Modifier
-                    },
-                ) {
-                    TransferBar(model)
-                    if (currentTrack != null) {
-                        MiniPlayer(model, currentTrack, onOpen = { onNavigate(nav.copy(showNowPlaying = true)) })
-                    }
-                    if (!useRail) TabBar(nav.tab, onSelect = { onNavigate(nav.selectTab(it)) })
-                }
-            },
+            containerColor = Color.Transparent,
+            contentColor = colors.text,
+            contentWindowInsets = WindowInsets(0),
+            bottomBar = { BottomBars(shell, track, onOpenEqualizer) },
         ) { innerPadding ->
             Row(Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
-                if (useRail) TabRail(nav.tab, onSelect = { onNavigate(nav.selectTab(it)) })
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().imePadding(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Column(Modifier.widthIn(max = MAX_CONTENT_WIDTH).fillMaxSize()) {
-                        SessionBanner(model)
-                        tabs.SaveableStateProvider(nav.tab.name) {
-                            when (nav.tab) {
-                                MainTab.HOME -> HomeScreen(model, onOpenImport = openImport)
-                                MainTab.LIBRARY -> LibraryBrowseScreen(model, nav, onNavigate)
-                                MainTab.PLAYLISTS -> PlaylistsScreen(model, nav, onNavigate)
-                                MainTab.STATS -> StatsScreen(model)
-                                MainTab.SETTINGS -> SettingsScreen(model, darkTheme, onThemeChange, openImport)
-                            }
-                        }
+                if (wide) SideMenu(shell, MENU_WIDTH)
+                Box(Modifier.weight(1f).fillMaxHeight().pageGlow(colors), contentAlignment = Alignment.BottomCenter) {
+                    val sides = WindowInsetsSides.Vertical + if (wide) WindowInsetsSides.End else WindowInsetsSides.Horizontal
+                    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(sides))) {
+                        SessionBanner(shell.model)
+                        Box(Modifier.weight(1f)) { page() }
                     }
-                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                    MessageBar(message, Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(sides)).padding(bottom = 16.dp))
                 }
             }
         }
     }
-}
-
-@Composable
-private fun TabBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
-    NavigationBar {
-        MainTab.entries.forEach { tab ->
-            NavigationBarItem(
-                selected = selected == tab,
-                onClick = { onSelect(tab) },
-                icon = { Icon(tab.icon, contentDescription = null) },
-                label = { TabLabel(tab) },
-            )
-        }
+    if (wide) {
+        frame()
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            scrimColor = SCRIM,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerState = drawer,
+                    drawerShape = RectangleShape,
+                    drawerContainerColor = colors.up,
+                    drawerContentColor = colors.text,
+                    drawerTonalElevation = 0.dp,
+                    windowInsets = WindowInsets(0),
+                ) { SideMenu(shell, drawerWidth) }
+            },
+            content = frame,
+        )
     }
 }
 
-@Composable
-private fun TabRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
-    Box(
-        Modifier
-            .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surface)
-            .verticalScroll(rememberScrollState()),
-    ) {
-        NavigationRail {
-            MainTab.entries.forEach { tab ->
-                NavigationRailItem(
-                    selected = selected == tab,
-                    onClick = { onSelect(tab) },
-                    icon = { Icon(tab.icon, contentDescription = null) },
-                    label = { TabLabel(tab) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabLabel(tab: MainTab) {
-    Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+/** The page color with the accent fading in from the top right corner. */
+private fun Modifier.pageGlow(colors: OnritsuColors): Modifier = drawBehind {
+    drawRect(colors.bg)
+    drawRect(
+        Brush.radialGradient(
+            0f to colors.soft,
+            0.6f to colors.soft.copy(alpha = 0f),
+            center = Offset(size.width, 0f),
+            radius = hypot(size.width, size.height).coerceAtLeast(1f),
+        ),
+    )
 }
 
 /** Stays until the session works again. */
@@ -282,130 +281,36 @@ private fun TabLabel(tab: MainTab) {
 private fun SessionBanner(model: MainViewModel) {
     val expired by model.repository.sessionExpired.collectAsStateWithLifecycle()
     if (!expired || !model.serverConnected) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
-            .padding(start = 16.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Session expired", modifier = Modifier.weight(1f))
-        TextButton(onClick = { model.openReconnect() }) { Text("Reconnect") }
-    }
+    SettingRow(
+        label = "Session expired",
+        color = colors.danger,
+        modifier = Modifier.background(colors.danger.copy(alpha = 0.14f)),
+        trailing = { TextAction("Reconnect", onClick = { model.openReconnect() }) },
+    )
 }
 
+/** Running transfers and the player, down to the edge of the screen. */
 @Composable
-private fun TransferBar(model: MainViewModel) {
-    val downloads by model.repository.downloads.collectAsStateWithLifecycle()
-    val uploads by model.repository.uploads.collectAsStateWithLifecycle()
-    if (!downloads.isActive && !uploads.isActive) return
+private fun BottomBars(shell: Shell, track: TrackEntity?, onOpenEqualizer: () -> Unit) {
+    val repository = shell.model.repository
+    val downloads by repository.downloads.collectAsStateWithLifecycle()
+    val uploads by repository.uploads.collectAsStateWithLifecycle()
+    val isTransferring = downloads.isActive || uploads.isActive
+    if (track == null && !isTransferring) return
+    val colors = colors
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = 12.dp, end = 4.dp),
+            .drawBehind { drawRect(colors.up) }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
-        TransferRow("Downloading", downloads, onCancel = { model.repository.cancelDownloads() })
-        TransferRow("Uploading", uploads, onCancel = { model.repository.cancelUploads() })
-    }
-}
-
-@Composable
-private fun MiniPlayer(model: MainViewModel, track: TrackEntity, onOpen: () -> Unit) {
-    val isPlaying by model.isPlaying.collectAsStateWithLifecycle()
-    val cover = remember(track) { model.repository.resolveCoverModel(track) }
-    MiniProgress(model.playback.position)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClickLabel = "Open player", onClick = onOpen)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (cover != null) {
-                AsyncImage(
-                    model = cover,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(42.dp),
-                )
-            } else {
-                Icon(Icons.Default.MusicNote, contentDescription = null)
+        if (isTransferring) {
+            Column(Modifier.lineAbove(colors)) {
+                TransferRow("Downloading", downloads, onCancel = { repository.cancelDownloads() })
+                TransferRow("Uploading", uploads, onCancel = { repository.cancelUploads() })
             }
         }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-            Text(
-                track.artist,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        IconButton(onClick = { model.playback.togglePlayPause() }, modifier = Modifier.size(48.dp)) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
-        IconButton(onClick = { model.playback.next() }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.SkipNext, contentDescription = "Next")
-        }
+        if (track != null) PlayerBar(shell, track, onOpenEqualizer)
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-}
-
-/** Reads the position while drawing, so a tick redraws two rectangles and recomposes nothing. */
-@Composable
-private fun MiniProgress(position: StateFlow<PlaybackPosition>) {
-    val current = position.collectAsStateWithLifecycle()
-    val track = MaterialTheme.colorScheme.outlineVariant
-    val played = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.fillMaxWidth().height(2.dp)) {
-        drawRect(track)
-        drawRect(played, size = Size(size.width * playedFraction(current.value.positionMs, current.value.durationMs), size.height))
-    }
-}
-
-@Composable
-private fun PlaylistPickerDialog(model: MainViewModel, track: TrackEntity, onDismiss: () -> Unit) {
-    val playlists by model.playlists.collectAsStateWithLifecycle()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add to Playlist") },
-        text = {
-            val list = playlists.orEmpty()
-            if (list.isEmpty()) {
-                Text("No playlists yet")
-            } else {
-                LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                    items(list, key = { it.id }) { pl ->
-                        TextButton(
-                            onClick = {
-                                onDismiss()
-                                model.addToPlaylist(pl, track)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(pl.name) }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
 }

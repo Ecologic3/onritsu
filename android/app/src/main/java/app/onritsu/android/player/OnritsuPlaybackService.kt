@@ -1,18 +1,24 @@
 package app.onritsu.android.player
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
@@ -23,16 +29,21 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CacheBitmapLoader
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaButtonReceiver
-import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import app.onritsu.android.MainActivity
 import app.onritsu.android.OnritsuApp
 import app.onritsu.android.R
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -40,32 +51,44 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /**
  * Hosts the player and its session. Media3 posts the notification and moves the service to the
  * foreground once a controller has connected, see [PlaybackManager].
  *
- * It is a library service only so the system's media controls can offer to resume after a restart.
+ * Not a library service: from one of those the system offers to resume after the player was closed.
  */
 @OptIn(UnstableApi::class)
-class OnritsuPlaybackService : MediaLibraryService() {
+class OnritsuPlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
     private val leaveForeground = Runnable {
         val player = mediaSession?.player ?: return@Runnable
         // Playback never started, or Media3 would have taken the foreground state over.
         if (player.mediaItemCount == 0 || (player.playbackState == Player.STATE_IDLE && !player.playWhenReady)) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            end()
+        } else {
+            // Refused, during a call for example. Brings back Media3's own notification with its buttons.
+            triggerNotificationUpdate()
         }
     }
-    private var mediaSession: MediaLibrarySession? = null
+    private var mediaSession: MediaSession? = null
+
+    /** Only in the notification's intent, which other apps cannot read. Kept, as the notification can outlive the process. */
+    private val closeToken by lazy {
+        val sp = getSharedPreferences("onritsu_notification", Context.MODE_PRIVATE)
+        sp.getString(EXTRA_TOKEN, null)
+            ?: UUID.randomUUID().toString().also { sp.edit().putString(EXTRA_TOKEN, it).apply() }
+    }
 
     private val playbackManager: PlaybackManager
         get() = (application as OnritsuApp).playbackManager
 
     override fun onCreate() {
         super.onCreate()
+        // Left behind by a process that was killed: its session is gone.
+        cancelNotification()
         val app = application as OnritsuApp
         val okHttpFactory = OkHttpDataSource.Factory(app.repository.api.httpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
@@ -98,7 +121,24 @@ class OnritsuPlaybackService : MediaLibraryService() {
             .setDataSourceFactory(dataSourceFactory)
             .build()
 
-        mediaSession = MediaLibrarySession.Builder(this, player, SessionCallback())
+        val closeButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(R.drawable.ic_close)
+            .setDisplayName(getString(R.string.close_player))
+            .setSessionCommand(CLOSE)
+            .build()
+        setMediaNotificationProvider(OngoingNotificationProvider(NotificationProvider(this)))
+
+        // Runs for every play command of a controller, and not for pause as the session callback does.
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun play() {
+                if (!playWhenReady) enterForeground()
+                super.play()
+            }
+        }
+
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
+            .setCallback(SessionCallback())
+            .setMediaButtonPreferences(listOf(closeButton))
             .setSessionActivity(activityIntent)
             .setBitmapLoader(CacheBitmapLoader(artworkLoader))
             .build()
@@ -111,8 +151,40 @@ class OnritsuPlaybackService : MediaLibraryService() {
         playbackManager.bindService(this, player)
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
-        mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Any app can start this service, and Media3 would run its command with the rights of the notification.
+        val result = super.onStartCommand(intent?.takeIf { it.action != MEDIA3_CUSTOM_ACTION }, flags, startId)
+        if (intent?.action == ACTION_CLOSE && intent.getStringExtra(EXTRA_TOKEN) == closeToken) closePlayer()
+        // Android was promised a foreground service, whatever the button turns out to do.
+        if (isPlayButton(intent) && mediaSession?.player?.playWhenReady == false) {
+            enterForeground()
+            if (!playbackManager.canResume) end()
+        }
+        return result
+    }
+
+    private fun isPlayButton(intent: Intent?): Boolean {
+        val key = intent?.let { IntentCompat.getParcelableExtra(it, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) }
+        return key?.action == KeyEvent.ACTION_DOWN && key.keyCode in PLAY_KEYS
+    }
+
+    /** Waits for the saved queue, which would come back after the player was closed otherwise. */
+    private fun closePlayer() {
+        scope.launch {
+            playbackManager.awaitRestored()
+            playbackManager.clearQueue()
+        }
+    }
+
+    /** Plays the saved queue. Another press while it is loading changes nothing. */
+    private fun resume() {
+        scope.launch {
+            playbackManager.awaitRestored()
+            if (!playbackManager.state.value.isPlaying) playbackManager.togglePlayPause()
+        }
+    }
 
     /**
      * Shows a plain media notification and enters the foreground before playback starts, because
@@ -150,6 +222,17 @@ class OnritsuPlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Takes the notification away and stops the service. */
+    internal fun end() {
+        handler.removeCallbacks(leaveForeground)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        cancelNotification()
+        stopSelf()
+    }
+
+    private fun cancelNotification() =
+        getSystemService(NotificationManager::class.java).cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+
     override fun onDestroy() {
         handler.removeCallbacks(leaveForeground)
         scope.cancel()
@@ -160,9 +243,64 @@ class OnritsuPlaybackService : MediaLibraryService() {
         }
         mediaSession = null
         super.onDestroy()
+        // Nobody can swipe it away, so it must not outlive the service.
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        cancelNotification()
     }
 
-    private inner class SessionCallback : MediaLibrarySession.Callback {
+    /** Only Close player takes the notification away. Media3 lets it be swiped away while paused. */
+    private inner class OngoingNotificationProvider(
+        private val provider: MediaNotification.Provider,
+    ) : MediaNotification.Provider by provider {
+        override fun createNotification(
+            mediaSession: MediaSession,
+            mediaButtonPreferences: ImmutableList<CommandButton>,
+            actionFactory: MediaNotification.ActionFactory,
+            onNotificationChangedCallback: MediaNotification.Provider.Callback,
+        ): MediaNotification {
+            // Covers arrive later, maybe after the service has ended.
+            val onChanged = MediaNotification.Provider.Callback {
+                if (this@OnritsuPlaybackService.mediaSession != null) {
+                    onNotificationChangedCallback.onNotificationChanged(ongoing(it))
+                }
+            }
+            val actions = CloseActionFactory(actionFactory)
+            return ongoing(provider.createNotification(mediaSession, mediaButtonPreferences, actions, onChanged))
+        }
+
+        private fun ongoing(notification: MediaNotification) = notification.apply {
+            this.notification.flags = this.notification.flags or Notification.FLAG_ONGOING_EVENT
+        }
+    }
+
+    /** Media3's own intent for Close does nothing in a new process, as no controller is connected yet. */
+    private inner class CloseActionFactory(
+        private val factory: MediaNotification.ActionFactory,
+    ) : MediaNotification.ActionFactory by factory {
+        override fun createCustomActionFromCustomCommandButton(
+            mediaSession: MediaSession,
+            customCommandButton: CommandButton,
+        ): NotificationCompat.Action {
+            if (customCommandButton.sessionCommand != CLOSE) {
+                return factory.createCustomActionFromCustomCommandButton(mediaSession, customCommandButton)
+            }
+            val service = this@OnritsuPlaybackService
+            val intent = PendingIntent.getService(
+                service,
+                0,
+                Intent(ACTION_CLOSE).setClass(service, OnritsuPlaybackService::class.java).putExtra(EXTRA_TOKEN, closeToken),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val icon = IconCompat.createWithResource(service, customCommandButton.iconResId)
+            return NotificationCompat.Action(icon, customCommandButton.displayName, intent)
+        }
+
+        // Has a default in Java, which "by" does not pass on.
+        override fun createNotificationDismissalIntent(mediaSession: MediaSession): PendingIntent =
+            factory.createNotificationDismissalIntent(mediaSession)
+    }
+
+    private inner class SessionCallback : MediaSession.Callback {
         /**
          * Without the timeline command here Media3 does not mirror the whole queue to the platform
          * session. It would do so on the main thread for every track change, which takes a visible
@@ -172,16 +310,45 @@ class OnritsuPlaybackService : MediaLibraryService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            if (!session.isMediaNotificationController(controller)) return super.onConnect(session, controller)
-            val commands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                .remove(Player.COMMAND_GET_TIMELINE)
-                .build()
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailablePlayerCommands(commands)
-                .build()
+            val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+            if (controller.isTrusted) {
+                result.setAvailableSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(CLOSE).build(),
+                )
+            }
+            if (session.isMediaNotificationController(controller)) {
+                result.setAvailablePlayerCommands(
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                        .remove(Player.COMMAND_GET_TIMELINE)
+                        .build(),
+                )
+            }
+            return result.build()
         }
 
-        @Deprecated("Media3 offers no other hook that runs before a controller's play command")
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand != CLOSE) return super.onCustomCommand(session, controller, customCommand, args)
+            closePlayer()
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        /** Media3 makes "next" out of two presses, which an empty player cannot do. */
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            if (!isPlayButton(intent) || session.player.mediaItemCount > 0 || !playbackManager.canResume) return false
+            resume()
+            return true
+        }
+
+        @Deprecated("Media3 offers no other hook that can refuse a controller's command")
         override fun onPlayerCommandRequest(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -189,8 +356,12 @@ class OnritsuPlaybackService : MediaLibraryService() {
         ): Int = when (playerCommand) {
             // PlaybackManager owns the queue, other apps only control playback.
             Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS -> SessionError.ERROR_PERMISSION_DENIED
-            Player.COMMAND_PLAY_PAUSE -> {
-                if (!session.player.playWhenReady) enterForeground()
+            Player.COMMAND_PLAY_PAUSE ->
+                if (playbackManager.canResume) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+            // Sent when the notification is swiped away or the system's media controls are hidden.
+            // Media3 would show them again with the next change of an idle player.
+            Player.COMMAND_STOP -> {
+                playbackManager.stop()
                 SessionResult.RESULT_SUCCESS
             }
             else -> SessionResult.RESULT_SUCCESS
@@ -201,9 +372,10 @@ class OnritsuPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (isForPlayback) enterForeground()
             val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             scope.launch {
-                val items = playbackManager.resumptionItems(isForPlayback)
+                val items = playbackManager.resumptionItems()
                 if (items != null) result.set(items) else result.setException(IllegalStateException("Nothing to resume"))
             }
             return result
@@ -212,7 +384,29 @@ class OnritsuPlaybackService : MediaLibraryService() {
 
     companion object {
         private const val FOREGROUND_GRACE_MS = 15_000L
+        private const val MEDIA3_CUSTOM_ACTION = "androidx.media3.session.CUSTOM_NOTIFICATION_ACTION"
+        private const val ACTION_CLOSE = "app.onritsu.android.CLOSE"
+        private const val EXTRA_TOKEN = "closeToken"
+        private val PLAY_KEYS =
+            setOf(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK)
+        private val CLOSE = SessionCommand(ACTION_CLOSE, Bundle.EMPTY)
     }
+}
+
+/** Keeps Next in its place on the last song. Close player would move there, under the finger. */
+@OptIn(UnstableApi::class)
+private class NotificationProvider(context: Context) : DefaultMediaNotificationProvider(context) {
+    override fun getMediaButtons(
+        session: MediaSession,
+        playerCommands: Player.Commands,
+        mediaButtonPreferences: ImmutableList<CommandButton>,
+        showPauseButton: Boolean,
+    ): ImmutableList<CommandButton> = super.getMediaButtons(
+        session,
+        playerCommands.buildUpon().add(Player.COMMAND_SEEK_TO_NEXT).build(),
+        mediaButtonPreferences,
+        showPauseButton,
+    )
 }
 
 /** Starts playback for a headset button while the service is not running. */

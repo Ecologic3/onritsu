@@ -19,7 +19,15 @@ import java.util.concurrent.Executors
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-/** Measures EBU R128 loudness of on-device files so Even Volume works without a server. */
+/** What one pass over the samples of a file gives. */
+class AudioAnalysis(
+    /** Null for silence and very short files. */
+    val gainDb: Double?,
+    /** See [WaveformMeter.result]. */
+    val waveform: ByteArray?,
+)
+
+/** Measures EBU R128 loudness and the waveform of on-device files, so both work without a server. */
 class LocalLoudnessAnalyzer(private val context: Context) {
     /** One low-priority thread: a scan must neither stutter playback nor use several decoders. */
     private val dispatcher = Executors.newSingleThreadExecutor { task ->
@@ -32,19 +40,18 @@ class LocalLoudnessAnalyzer(private val context: Context) {
         )
     }.asCoroutineDispatcher()
 
-    /** Returns the Even Volume gain in dB, or null when the file cannot be decoded. */
-    suspend fun replayGainDb(uri: Uri): Double? = withContext(dispatcher) {
-        val result = try {
+    /** Null when the file cannot be decoded. */
+    suspend fun analyze(uri: Uri): AudioAnalysis? = withContext(dispatcher) {
+        try {
             measure(uri, coroutineContext)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         }
-        result?.let { AudioMath.computeEvenVolumeGainDb(it.integratedLufs, it.truePeakDb) }
     }
 
-    private fun measure(uri: Uri, job: CoroutineContext): LoudnessMeter.Result? {
+    private fun measure(uri: Uri, job: CoroutineContext): AudioAnalysis? {
         val extractor = MediaExtractor()
         try {
             val path = uri.path
@@ -142,9 +149,10 @@ class LocalLoudnessAnalyzer(private val context: Context) {
         }
     }
 
-    /** Feeds decoded PCM of any common sample format to a [LoudnessMeter]. */
+    /** Feeds decoded PCM of any common sample format to the meters. */
     private class PcmSink {
         private var meter: LoudnessMeter? = null
+        private var waveform: WaveformMeter? = null
         private var sampleRate = 0
         private var channels = 0
         private var encoding = AudioFormat.ENCODING_PCM_16BIT
@@ -161,14 +169,19 @@ class LocalLoudnessAnalyzer(private val context: Context) {
             sampleRate = rate
             channels = count
             meter = LoudnessMeter(rate, LoudnessMeter.weightsFor(count))
+            waveform = WaveformMeter(count)
         }
 
         fun add(buffer: ByteBuffer) {
             val count = PcmSamples.read(buffer, encoding, samples) { samples = FloatArray(it); samples }
             meter!!.add(samples, count / channels)
+            waveform!!.add(samples, count / channels)
         }
 
-        fun result(): LoudnessMeter.Result? = meter?.result()
+        fun result() = AudioAnalysis(
+            gainDb = meter?.result()?.let { AudioMath.computeEvenVolumeGainDb(it.integratedLufs, it.truePeakDb) },
+            waveform = waveform?.result(),
+        )
     }
 
     private companion object {

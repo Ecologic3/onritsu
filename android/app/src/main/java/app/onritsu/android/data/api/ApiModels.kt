@@ -168,6 +168,14 @@ data class StatsResponseDto(
     @SerialName("skipped_plays") val skippedPlays: Long = 0,
     @SerialName("top_tracks") val topTracks: List<TopTrackStatDto> = emptyList(),
     @SerialName("top_artists") val topArtists: List<TopArtistStatDto> = emptyList(),
+    val daily: List<DailyPlaysDto> = emptyList(),
+)
+
+/** Plays of one local day, for example "2026-12-23". Days without a play are left out. */
+@Serializable
+data class DailyPlaysDto(
+    val day: String,
+    val plays: Long,
 )
 
 @Serializable
@@ -295,6 +303,11 @@ data class ImporterJobsResponseDto(
 data class ImporterTriggerResponseDto(
     @SerialName("job_id") val jobId: String? = null,
     val status: String? = null,
+)
+
+@Serializable
+data class PasswordChangeDto(
+    @SerialName("revoked_api_keys") val revokedApiKeys: Int = 0,
 )
 
 @Serializable

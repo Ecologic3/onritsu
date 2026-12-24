@@ -1,5 +1,6 @@
 package app.onritsu.android.data
 
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -122,5 +123,32 @@ class TransferQueue<T : Any>(
                 attempt++
             }
         }
+    }
+}
+
+/** Ids of the songs still to be saved on this phone, so the next app start goes on with them. */
+class WantedDownloads(context: Context) {
+    private val sp = context.getSharedPreferences("onritsu_downloads", Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun all(): Set<String> = sp.getStringSet(KEY, null)?.toSet().orEmpty()
+
+    @Synchronized
+    fun add(ids: Collection<String>) = save(all() + ids)
+
+    @Synchronized
+    fun remove(ids: Collection<String>) {
+        val saved = all()
+        val left = saved - ids.toSet()
+        if (left.size != saved.size) save(left)
+    }
+
+    @Synchronized
+    fun clear() = save(emptySet())
+
+    private fun save(ids: Set<String>) = sp.edit().putStringSet(KEY, ids).apply()
+
+    private companion object {
+        const val KEY = "wanted"
     }
 }

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <TextView
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/app_name"
+        android:textColor="@color/widget_text"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <ImageView
+        style="@style/WidgetButton"
+        android:contentDescription="@string/widget_previous"
+        android:src="@drawable/ic_widget_previous"
+        android:tint="@color/widget_text"
+        tools:ignore="UseAppTint" />
+
+    <ImageView
+        style="@style/WidgetButton"
+        android:contentDescription="@string/widget_play"
+        android:src="@drawable/ic_widget_play"
+        android:tint="@color/widget_accent"
+        tools:ignore="UseAppTint" />
+
+    <ImageView
+        style="@style/WidgetButton"
+        android:contentDescription="@string/widget_next"
+        android:src="@drawable/ic_widget_next"
+        android:tint="@color/widget_text"
+        tools:ignore="UseAppTint" />
+</merge>

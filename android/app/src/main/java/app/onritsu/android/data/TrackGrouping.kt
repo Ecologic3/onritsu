@@ -1,7 +1,9 @@
 package app.onritsu.android.data
 
 import app.onritsu.android.data.db.TrackEntity
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class AlbumKey(
     val name: String,
     val artist: String,
@@ -37,11 +39,7 @@ object TrackGrouping {
                 ),
             )
 
-    /**
-     * Maps a pre-filter queue start index onto the post-filter playable list,
-     * preserving the exact selected track (or next nearest playable track) instead
-     * of blindly indexing by the raw pre-filter offset.
-     */
+    /** The position of the chosen track in the filtered list, or of the next one that can be played. */
     fun mapStartIndexAfterFilter(
         original: List<TrackEntity>,
         filtered: List<TrackEntity>,

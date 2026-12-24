@@ -129,4 +129,19 @@ class M3u8MatcherTest {
         assertEquals(listOf("x/1.wav"), result.trackIds)
         assertEquals(listOf("live.mp3", "take.mp3", "other.mp3"), result.unmatched)
     }
+
+    @Test
+    fun aMadeUpDisplayTextIsNotReadForever() {
+        assertEquals(listOf("ArtistA/Debut/02 - Rain.flac"), matched("#EXTINF:201,ArtistA - Rain" + "!".repeat(486), "x/9f3a.mp3"))
+        assertEquals(emptyList<String>(), matched("#EXTINF:201,ArtistA - Rain" + "!".repeat(487), "x/9f3a.mp3"))
+        assertEquals(emptyList<String>(), matched("#EXTINF:201," + "a - ".repeat(200_000), "x/9f3a.mp3"))
+
+        fun findsArtistWithDashes(dashes: Int): Boolean {
+            val artist = List(dashes + 1) { "a" }.joinToString(" - ")
+            val matcher = M3u8Matcher(listOf(song("lib/one.mp3", artist, "Rain")))
+            return matcher.match("#EXTINF:0,$artist - Rain\nx/9f3a.mp3").trackIds.isNotEmpty()
+        }
+        assertEquals(true, findsArtistWithDashes(7))
+        assertEquals(false, findsArtistWithDashes(8))
+    }
 }

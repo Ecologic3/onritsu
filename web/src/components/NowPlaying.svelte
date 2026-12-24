@@ -408,19 +408,26 @@
       margin-inline: auto;
     }
   }
-  @media (max-width: 860px) and (orientation: landscape) {
+  /* A phone on its side. */
+  @media (orientation: landscape) and (max-width: 860px), (orientation: landscape) and (max-height: 480px) {
     .body {
-      grid-template-columns: min(38vw, 100dvh - 90px) minmax(0, 1fr);
+      grid-template-columns: min(38vw, 100dvh - 90px) minmax(0, 520px);
       gap: 24px;
+      padding: 4px 20px calc(14px + env(safe-area-inset-bottom));
     }
     .cover {
       max-width: none;
     }
     .wave {
+      height: 40px;
       margin-top: 4px;
     }
     .keys {
       margin-block: 0 4px;
+    }
+    .keys .play {
+      width: 56px;
+      height: 56px;
     }
   }
 </style>

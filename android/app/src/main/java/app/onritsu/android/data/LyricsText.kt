@@ -44,7 +44,6 @@ object LyricsText {
         val names = when (language) {
             "ko" -> listOf("x-windows-949", "EUC-KR")
             "zh" -> listOf("GB18030", "Big5")
-            "cs", "sk", "pl", "hu", "sl", "hr", "bs", "ro", "sq" -> listOf("windows-1250")
             "ru", "uk", "be", "bg", "sr", "mk" -> listOf("windows-1251")
             "el" -> listOf("windows-1253")
             "tr" -> listOf("windows-1254")

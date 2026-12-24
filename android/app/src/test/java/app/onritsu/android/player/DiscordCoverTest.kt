@@ -54,6 +54,8 @@ class DiscordCoverTest : PlayerHarness() {
     @Test
     fun discordGetsTheServersLinkOrTheFoundCoverOrTheAsset() {
         installDiscord()
+        // The simulated speaker is fast, and a song that ended clears the status.
+        while (playback.state.value.repeatMode != RepeatMode.ONE) playback.cycleRepeat()
         app.repository.prefs.discordRpcEnabled = true
         val (own, found) = songs("own", "found")
         val foundLink = "https://covers.example.com/found.jpg"
@@ -76,6 +78,11 @@ class DiscordCoverTest : PlayerHarness() {
         waitFor("the asset again") { covers().last() == "music" }
 
         playback.togglePlayPause()
+        waitFor("a cleared status") { shown.last() == null }
+
+        playback.togglePlayPause()
+        waitFor("the status again") { shown.last() != null }
+        playback.clearQueue()
         waitFor("a cleared status") { shown.last() == null }
     }
 

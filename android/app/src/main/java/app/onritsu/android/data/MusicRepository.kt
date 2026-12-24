@@ -18,12 +18,11 @@ import app.onritsu.android.data.api.ScanReportDto
 import app.onritsu.android.data.api.ServerStatusDto
 import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.api.TrackPatchDto
-import app.onritsu.android.data.api.UploadFailureDto
-import app.onritsu.android.data.api.UploadResponseDto
 import app.onritsu.android.data.db.MAX_SQL_IDS
 import app.onritsu.android.data.db.OnritsuDatabase
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.PlaylistEntity
+import app.onritsu.android.data.db.PlaylistSize
 import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.ImportedFiles
@@ -32,7 +31,7 @@ import app.onritsu.android.data.local.LocalLoudnessAnalyzer
 import app.onritsu.android.data.local.LocalScanner
 import app.onritsu.android.data.local.LocalTagEdit
 import app.onritsu.android.data.local.LocalTagWriter
-import app.onritsu.android.data.local.LocalWaveformGenerator
+import app.onritsu.android.data.local.LocalWaveforms
 import app.onritsu.android.data.local.LoudnessBackfill
 import app.onritsu.android.data.local.TagWriteResult
 import androidx.room.withTransaction
@@ -60,6 +59,9 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** One short line for the user. */
+data class Notice(val text: String, val isError: Boolean = false)
+
 class MusicRepository(
     private val context: Context,
     val db: OnritsuDatabase = OnritsuDatabase.get(context),
@@ -68,10 +70,10 @@ class MusicRepository(
     val prefs = Prefs(context)
     val dao = db.dao()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val _messages = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
 
     /** Results and errors of background work, shown by whichever screen is open. */
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    val messages: SharedFlow<Notice> = _messages.asSharedFlow()
 
     /** Outlives every screen. */
     private val appScope = CoroutineScope(
@@ -97,12 +99,19 @@ class MusicRepository(
 
     private val scanner = LocalScanner(context)
     private val importedFiles = ImportedFiles(context, scanner.importedDir)
-    private val localWaveforms = LocalWaveformGenerator(context)
+    private val localWaveforms = LocalWaveforms(context)
     private val localLibrary = LocalLibrary(db, scanner) { trackId, oldCover ->
         localWaveforms.forget(trackId)
         oldCover?.let { scanner.deleteCover(it) }
     }
-    private val loudness = LoudnessBackfill(context, dao, appScope, LocalLoudnessAnalyzer(context)) { prefs.evenVolume }
+    private val loudness = LoudnessBackfill(
+        context = context,
+        dao = dao,
+        scope = appScope,
+        waveforms = localWaveforms,
+        analyze = LocalLoudnessAnalyzer(context)::analyze,
+        isEnabled = { prefs.evenVolume },
+    )
     val tagWriter = LocalTagWriter(context)
 
     private val evenVolumeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -112,6 +121,7 @@ class MusicRepository(
     private class DownloadItem(val track: TrackEntity)
 
     private val downloadsRequested = AtomicBoolean(false)
+    private val wantedDownloads = WantedDownloads(context)
 
     @Volatile
     private var downloadError: Throwable? = null
@@ -120,38 +130,42 @@ class MusicRepository(
         parallelism = 3,
         keyOf = { it.track.id },
         onBatchStart = { downloadError = null },
-        onItemFailed = { _, error -> downloadError = downloadError ?: error },
+        onItemFailed = { item, error ->
+            downloadError = downloadError ?: error
+            // After a lost connection the next sync tries it again.
+            if (!error.isTransient()) wantedDownloads.remove(listOf(item.track.id))
+        },
         onBatchDone = { result ->
             // Refreshing outdated copies after a sync is nobody's request, so it stays quiet.
             if (downloadsRequested.getAndSet(false)) {
-                reportBatch("Saved ${result.done} offline", result.failed, downloadError?.readableMessage())
+                reportBatch("Kept on phone: ${result.done}", result.failed, downloadError?.readableMessage())
             }
         },
-        transfer = { offline.download(it.track) },
+        transfer = {
+            offline.download(it.track)
+            wantedDownloads.remove(listOf(it.track.id))
+        },
     )
     val downloads: StateFlow<TransferState> = downloadQueue.state
 
-    private val uploadResult = MutableStateFlow(UploadResponseDto())
-    private val _lastUpload = MutableStateFlow<UploadResponseDto?>(null)
+    private val _uploadRows = MutableStateFlow<List<UploadRow>>(emptyList())
 
-    /** Merged result of the last upload batch, null while the first one or a new one is running. */
-    val lastUpload: StateFlow<UploadResponseDto?> = _lastUpload.asStateFlow()
+    /** The files of the running or last upload batch. */
+    val uploadRows: StateFlow<List<UploadRow>> = _uploadRows.asStateFlow()
 
     private val uploadQueue = TransferQueue<UploadItem>(
         scope = appScope,
         parallelism = 2,
-        keyOf = { "${it.libraryId}|${it.subfolder}|${it.uri}" },
-        onBatchStart = {
-            uploadResult.value = UploadResponseDto()
-            _lastUpload.value = null
-        },
+        keyOf = { it.key },
+        onBatchStart = { _uploadRows.update { rows -> rows.filter { it.state == UploadState.WAITING } } },
         onItemFailed = { item, error ->
-            addUploadResult(uploadFailure(item.uri, error))
+            setUploadState(item, UploadState.FAILED, uploadError(error))
             context.releaseReadAccess(item.uri)
         },
         onBatchDone = { finishUploads() },
         transfer = { item ->
-            addUploadResult(upload(item))
+            setUploadState(item, UploadState.UPLOADING)
+            setUploadState(item, upload(item))
             context.releaseReadAccess(item.uri)
         },
     )
@@ -164,9 +178,12 @@ class MusicRepository(
     val recentlyAddedTracks: Flow<List<TrackEntity>> = dao.observeRecentlyAddedTracks()
     val neverPlayedTracks: Flow<List<TrackEntity>> = dao.observeNeverPlayedTracks()
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+    val playlistSizes: Flow<List<PlaylistSize>> = dao.observePlaylistSizes()
 
-    /** Recently played and random songs, in an order that does not change while a screen shows it. */
-    val quickPlayTracks: Flow<List<TrackEntity>> = QuickPlayMix(dao).tracks
+    private val _foldersWithoutAccess = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The addresses in [Prefs.localFolderUris] that Android no longer lets the app read. Follows every scan. */
+    val foldersWithoutAccess: StateFlow<Set<String>> = _foldersWithoutAccess.asStateFlow()
 
     private val startupDone = AtomicBoolean(false)
 
@@ -179,13 +196,16 @@ class MusicRepository(
     fun observePlaylistTracks(playlistId: String): Flow<List<TrackEntity>> =
         dao.observePlaylistTracks(playlistId)
 
-    private fun report(message: String) {
-        _messages.tryEmit(message)
+    /** Follows changes of one song. Null once it is gone. */
+    fun observeTrack(trackId: String): Flow<TrackEntity?> = dao.observeTrack(trackId)
+
+    private fun report(message: String, isError: Boolean = true) {
+        _messages.tryEmit(Notice(message, isError))
     }
 
     private fun reportBatch(done: String, failed: Int, reason: String?) {
         val failure = if (failed > 0) " ($failed failed${reason?.let { ": $it" }.orEmpty()})" else ""
-        report(done + failure)
+        report(done + failure, isError = failed > 0)
     }
 
     /** Lets [block] finish even when the screen that asked for it goes away. */
@@ -213,12 +233,20 @@ class MusicRepository(
     private suspend fun startSession(serverUrl: String, res: LoginResponseDto): String {
         val token = res.token ?: throw UserMessageException("Server did not return a token")
         val account = "${serverUrl.trim().trimEnd('/').lowercase()}|${res.user.username.lowercase()}"
-        if (prefs.lastAccount != null && prefs.lastAccount != account) forgetServerPlaylists()
-        prefs.serverUrl = serverUrl
-        prefs.bearerToken = token
-        prefs.username = res.user.username
-        prefs.userRole = res.user.role
-        prefs.lastAccount = account
+        sync.changeSession {
+            if (prefs.lastAccount != null && prefs.lastAccount != account) {
+                forgetServerPlaylists()
+                // What the other account has not sent yet must not count for this one.
+                dao.forgetPendingFavorites()
+                dao.forgetUnsyncedPlays()
+                wantedDownloads.clear()
+            }
+            prefs.serverUrl = serverUrl
+            prefs.bearerToken = token
+            prefs.username = res.user.username
+            prefs.userRole = res.user.role
+            prefs.lastAccount = account
+        }
         _sessionExpired.value = false
         syncFromServer().onFailure { report("Sync failed: ${it.readableMessage()}") }
         return res.user.username
@@ -228,8 +256,8 @@ class MusicRepository(
      * With [keepDownloads] the saved tracks and the playlists they are in stay playable, and signing
      * in to the same server again takes them over without another download.
      */
-    suspend fun disconnectServer(keepDownloads: Boolean = false) {
-        downloadQueue.cancel()
+    suspend fun disconnectServer(keepDownloads: Boolean = false) = sync.changeSession {
+        cancelDownloads()
         cancelUploads()
         if (api.isConfigured()) {
             withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { resultOf { api.logout() } }
@@ -258,14 +286,8 @@ class MusicRepository(
         dao.deleteOrphanPlaylistTracks()
     }
 
-    suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit> = resultOf {
-        try {
-            api.changePassword(currentPassword, newPassword)
-        } catch (e: ApiHttpException) {
-            if (e.message == "invalid_current_password") throw UserMessageException("Current password is wrong")
-            throw e
-        }
-    }
+    suspend fun changePassword(currentPassword: String, newPassword: String): Result<Int> =
+        resultOf { api.changePassword(currentPassword, newPassword) }
 
     // Startup, scan and sync
 
@@ -273,6 +295,7 @@ class MusicRepository(
     fun startupRefresh() {
         if (!startupDone.compareAndSet(false, true)) return
         appScope.launch {
+            withContext(Dispatchers.IO) { context.releaseReadAccessExcept(prefs.localFolderUris) }
             resultOf { withContext(Dispatchers.IO) { offline.deleteLeftovers() } }
             withContext(Dispatchers.IO) { importedFiles.deleteLeftovers() }
             scanLocalLibrary()
@@ -284,6 +307,7 @@ class MusicRepository(
     }
 
     suspend fun scanLocalLibrary(): Int = toTheEnd {
+        _foldersWithoutAccess.value = withContext(Dispatchers.IO) { scanner.withoutAccess(prefs.localFolderUris) }
         resultOf { localLibrary.scan(prefs.localFolderUris) }
             .onSuccess { loudness.start() }
             .getOrElse {
@@ -295,8 +319,17 @@ class MusicRepository(
     suspend fun syncFromServer(): Result<Int> = resultOf {
         if (!api.isConfigured()) return@resultOf 0
         val outcome = toTheEnd { sync.sync() }
-        downloadQueue.enqueue(outcome.toRefresh.map { DownloadItem(it) })
+        downloadQueue.enqueue((outcome.toRefresh + unfinishedDownloads()).map { DownloadItem(it) })
         outcome.trackCount
+    }
+
+    /** Songs that were still to be saved when the app was closed or the connection was lost. */
+    private suspend fun unfinishedDownloads(): List<TrackEntity> {
+        val wanted = wantedDownloads.all()
+        val open = wanted.chunked(MAX_SQL_IDS).flatMap { dao.getTracksByIds(it) }
+            .filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+        wantedDownloads.remove(wanted - open.mapTo(HashSet()) { it.id })
+        return open
     }
 
     /** Sends stored changes now. What cannot be sent stays stored for the next sync. */
@@ -427,59 +460,50 @@ class MusicRepository(
     /** Uploads in app scope, so leaving the screen does not cancel the batch. */
     fun enqueueUploads(libraryId: String, uris: List<Uri>, subfolder: String = "") {
         context.holdReadAccess(uris)
-        uploadQueue.enqueue(uris.map { UploadItem(libraryId, it, subfolder) })
+        appScope.launch(Dispatchers.IO) {
+            val items = uris.map { UploadItem(libraryId, it, importedFiles.nameOf(it), subfolder) }
+            _uploadRows.update { rows ->
+                val open = rows.filter { !it.state.isFinal }.map { it.key }.toSet()
+                val fresh = items.distinctBy { it.key }.filter { it.key !in open }.map { UploadRow(it.key, it.name) }
+                val again = fresh.map { it.key }.toSet()
+                rows.filter { it.key !in again } + fresh
+            }
+            uploadQueue.enqueue(items)
+        }
     }
 
-    /** Stops the running batch. What was uploaded so far is in [lastUpload]. */
+    /** Stops the running batch. What was uploaded so far stays. */
     fun cancelUploads() {
         if (!uploads.value.isActive) return
         uploadQueue.cancel()
+        context.releaseReadAccessExcept(prefs.localFolderUris)
+        _uploadRows.update { rows -> rows.map { if (it.state.isFinal) it else it.copy(state = UploadState.CANCELLED) } }
         appScope.launch { finishUploads(cancelled = true) }
     }
 
-    private suspend fun upload(item: UploadItem): UploadResponseDto {
+    private suspend fun upload(item: UploadItem): UploadState {
         val body = UriRequestBody(context.contentResolver, item.uri)
-        val name = importedFiles.nameOf(item.uri)
-        val res = api.uploadFile(item.libraryId, name, body, item.subfolder)
+        val res = api.uploadFile(item.libraryId, item.name, body, item.subfolder)
         // Servers before the duplicate check answer 200 with only a failed name.
         if (res.uploaded.isEmpty() && res.duplicates.isEmpty() && res.failed.isNotEmpty()) {
-            val reason = res.failedDetails.firstOrNull()?.let { serverErrorText(it.error) }
-            throw UserMessageException(reason ?: "Upload failed")
+            throw UserMessageException(res.failedDetails.firstOrNull()?.let { serverErrorText(it.error) } ?: "Upload failed")
         }
-        return res
+        return if (res.uploaded.isEmpty() && res.duplicates.isNotEmpty()) UploadState.DUPLICATE else UploadState.ADDED
     }
 
-    private fun uploadFailure(uri: Uri, error: Throwable): UploadResponseDto {
+    private fun uploadError(error: Throwable): String {
         val refused = (error as? ApiHttpException)?.let { OnritsuApiClient.parseUploadError(it.body) }
-        if (refused != null && refused.failedDetails.isNotEmpty()) return refused
-        val name = importedFiles.nameOf(uri)
-        return UploadResponseDto(
-            failed = listOf(name),
-            failedDetails = listOf(UploadFailureDto(name, error.readableMessage())),
-        )
+        return refused?.failedDetails?.firstOrNull()?.let { serverErrorText(it.error) } ?: error.readableMessage()
     }
 
-    private fun addUploadResult(res: UploadResponseDto) = uploadResult.update {
-        UploadResponseDto(
-            uploaded = it.uploaded + res.uploaded,
-            duplicates = it.duplicates + res.duplicates,
-            failed = it.failed + res.failed,
-            failedDetails = it.failedDetails + res.failedDetails,
-        )
+    private fun setUploadState(item: UploadItem, state: UploadState, error: String? = null) = _uploadRows.update { rows ->
+        rows.map { if (it.key == item.key && !it.state.isFinal) it.copy(state = state, error = error) else it }
     }
 
     private suspend fun finishUploads(cancelled: Boolean = false) {
-        val result = uploadResult.value
-        _lastUpload.value = result
-        if (!cancelled) {
-            val known = if (result.duplicates.isEmpty()) "" else ", ${result.duplicates.size} already there"
-            reportBatch(
-                "Uploaded ${result.uploaded.size}$known",
-                result.failed.size,
-                result.failedDetails.firstOrNull()?.let { serverErrorText(it.error) },
-            )
-        }
-        if (result.uploaded.isNotEmpty()) syncFromServer()
+        val rows = _uploadRows.value
+        if (!cancelled) report(uploadSummary(rows), isError = rows.any { it.state == UploadState.FAILED })
+        if (rows.any { it.state == UploadState.ADDED }) syncFromServer()
     }
 
     // Offline copies
@@ -489,18 +513,23 @@ class MusicRepository(
         val wanted = tracks.filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
         if (wanted.isEmpty()) return
         downloadsRequested.set(true)
+        wantedDownloads.add(wanted.map { it.id })
         downloadQueue.enqueue(wanted.map { DownloadItem(it) })
     }
 
     fun cancelDownloads() {
         downloadsRequested.set(false)
+        wantedDownloads.clear()
         downloadQueue.cancel()
     }
 
     suspend fun downloadTrackOffline(track: TrackEntity): Result<File> =
         resultOf { offline.download(track) }
 
-    suspend fun removeOfflineCopy(track: TrackEntity) = offline.remove(track)
+    suspend fun removeOfflineCopy(track: TrackEntity) {
+        wantedDownloads.remove(listOf(track.id))
+        offline.remove(track)
+    }
 
     // Favorites
 
@@ -512,16 +541,14 @@ class MusicRepository(
             favoritedAt = if (next) System.currentTimeMillis() else 0L,
             pendingSync = track.remoteId != null,
         )
-        if (changed == 0) throw UserMessageException("Track is no longer in the library")
+        if (changed == 0) throw UserMessageException("Song is no longer in the library")
         if (track.remoteId != null) pushInBackground { sync.pushFavorites() }
     }
 
     // Playlists. Changes apply here at once and are stored for the server until it has them.
 
     /** The result has a [PlaylistEntity.remoteId] when the server took the playlist right away. */
-    suspend fun createPlaylist(name: String): PlaylistEntity = createPlaylistOf(name, emptyList())
-
-    suspend fun createPlaylistWithTracks(name: String, tracks: List<TrackEntity>): Result<PlaylistEntity> =
+    suspend fun createPlaylist(name: String, tracks: List<TrackEntity> = emptyList()): Result<PlaylistEntity> =
         resultOf { createPlaylistOf(name, tracks.map { it.id }) }
 
     private suspend fun createPlaylistOf(name: String, trackIds: List<String>): PlaylistEntity {
@@ -537,13 +564,9 @@ class MusicRepository(
     suspend fun renamePlaylist(playlist: PlaylistEntity, newName: String): Result<Unit> =
         changePlaylist { playlistEdits.rename(playlist.id, newName) }
 
-    /** On-device songs stay in a server playlist as entries of this device. */
-    suspend fun addTrackToPlaylist(playlist: PlaylistEntity, track: TrackEntity): Result<Unit> =
-        changePlaylist {
-            if (playlistEdits.add(playlist.id, listOf(track.id)) == 0) {
-                throw UserMessageException("Already in ${playlist.name}")
-            }
-        }
+    /** Counts the songs that were not there yet. On-device songs stay in a server playlist as entries of this device. */
+    suspend fun addToPlaylist(playlist: PlaylistEntity, tracks: List<TrackEntity>): Result<Int> =
+        changePlaylist { playlistEdits.add(playlist.id, tracks.map { it.id }) }
 
     suspend fun removeTrackFromPlaylist(playlist: PlaylistEntity, track: TrackEntity): Result<Unit> =
         changePlaylist { playlistEdits.remove(playlist.id, track.id) }
@@ -554,9 +577,21 @@ class MusicRepository(
     suspend fun deletePlaylist(playlist: PlaylistEntity): Result<Unit> =
         changePlaylist { playlistEdits.delete(playlist.id) }
 
-    private suspend fun changePlaylist(change: suspend () -> Unit): Result<Unit> = resultOf {
-        change()
-        pushInBackground { sync.pushPlaylistEdits() }
+    suspend fun orderPlaylists(ordered: List<PlaylistEntity>): Result<Unit> =
+        changePlaylist { playlistEdits.orderPlaylists(ordered.map { it.id }) }
+
+    private suspend fun <T> changePlaylist(change: suspend () -> T): Result<T> = resultOf {
+        change().also { pushInBackground { sync.pushPlaylistEdits() } }
+    }
+
+    /** Name without its extension, and text of a playlist file. */
+    suspend fun readPlaylistFile(uri: Uri): Result<Pair<String, String>> = resultOf {
+        withContext(Dispatchers.IO) {
+            val input = context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
+            val bytes = input.use { it.readAtMost(MAX_PLAYLIST_BYTES) } ?: throw UserMessageException("Too large")
+            val text = LyricsText.decode(bytes) ?: throw UserMessageException("Unsupported format")
+            importedFiles.nameOf(uri).substringBeforeLast('.') to text
+        }
     }
 
     suspend fun importM3u8(name: String, content: String): Result<ImportM3u8ResponseDto> = resultOf {
@@ -619,7 +654,7 @@ class MusicRepository(
         coverMime: String?,
         clearCover: Boolean,
     ): Result<TrackEntity> = resultOf {
-        val remoteId = track.remoteId ?: throw UserMessageException("Not a server track")
+        val remoteId = track.remoteId ?: throw UserMessageException("Not a server song")
         if (!api.isConfigured()) throw UserMessageException("Not connected to a server")
         val updated = api.patchTrack(
             remoteId,
@@ -630,7 +665,7 @@ class MusicRepository(
             ),
         )
         sync.applyEditedTrack(updated)
-        val row = dao.getTrackById(track.id) ?: throw UserMessageException("Track is no longer on the server")
+        val row = dao.getTrackById(track.id) ?: throw UserMessageException("Song is no longer on the server")
         if (OfflineStore.needsRefresh(row)) downloadQueue.enqueue(listOf(DownloadItem(row)))
         row
     }
@@ -716,7 +751,16 @@ class MusicRepository(
         val localUri = track.offlinePath?.takeIf { File(it).isFile }?.let { Uri.fromFile(File(it)) }
             ?: track.localUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
             ?: return null
-        return localWaveforms.getOrCompute(track.id, localUri, track.durationMs)
+        return loudness.waveformOf(track, localUri)
+    }
+
+    /** The new row of a song the server has measured since the last sync, or null. */
+    suspend fun askForLoudness(track: TrackEntity): TrackEntity? {
+        val remoteId = track.remoteId ?: return null
+        if (!api.isConfigured()) return null
+        val gain = resultOf { api.track(remoteId) }.getOrNull()?.replayGainDb ?: return null
+        dao.setServerLoudness(track.id, gain)
+        return dao.getTrackById(track.id)
     }
 
     suspend fun fetchLyrics(track: TrackEntity): LyricsResponseDto = lyrics.fetch(track)
@@ -755,6 +799,7 @@ class MusicRepository(
         private const val LOGOUT_TIMEOUT_MS = 5_000L
         private const val CREATE_TIMEOUT_MS = 5_000L
         private const val MAX_UNMATCHED_LISTED = 200
+        private const val MAX_PLAYLIST_BYTES = 1024 * 1024
 
         fun LocalTagEdit.normalized() = copy(
             title = title.trim(),

@@ -7,16 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
@@ -41,89 +31,56 @@ fun TagEditorDialog(model: MainViewModel, editor: TagEditorState) {
 
     val form = editor.form
     val editable = !editor.busy
-    AlertDialog(
-        onDismissRequest = { model.closeTagEditor() },
-        title = { Text("Edit Tags") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (editor.error != null) {
-                    Text(
-                        text = editor.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+    AppDialog(
+        title = "Edit tags",
+        onDismiss = { model.closeTagEditor() },
+        actions = {
+            TextAction("Cancel", onClick = { model.closeTagEditor() }, color = colors.muted)
+            TextAction(if (editor.busy) "Saving" else "Save", onClick = { model.saveTags() }, enabled = editable)
+        },
+    ) {
+        editor.error?.let { ErrorText(it) }
+        LineField(form.title, { model.updateTagForm(form.copy(title = it)) }, "Title", enabled = editable, isError = editor.error != null && form.title.isBlank())
+        LineField(form.artist, { model.updateTagForm(form.copy(artist = it)) }, "Artist", enabled = editable, isError = editor.error != null && form.artist.isBlank())
+        LineField(form.album, { model.updateTagForm(form.copy(album = it)) }, "Album", enabled = editable)
+        LineField(form.albumArtist, { model.updateTagForm(form.copy(albumArtist = it)) }, "Album artist", enabled = editable)
+        LineField(form.genre, { model.updateTagForm(form.copy(genre = it)) }, "Genre", enabled = editable)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            NumberField(form.year, "Year", editable, Modifier.weight(1f)) { model.updateTagForm(form.copy(year = it)) }
+            NumberField(form.trackNumber, "Track", editable, Modifier.weight(1f)) { model.updateTagForm(form.copy(trackNumber = it)) }
+            NumberField(form.discNumber, "Disc", editable, Modifier.weight(1f), onDone = { model.saveTags() }) { model.updateTagForm(form.copy(discNumber = it)) }
+        }
+        if (editor.target == TagEditTarget.SERVER) {
+            Column {
+                SettingRow(
+                    label = "Cover",
+                    value = if (editor.cover != null) "Selected" else "Choose file",
+                    onClick = { coverPicker.launch("image/*") },
+                    enabled = editable,
+                    sides = 0.dp,
+                )
+                if (editor.track.hasCover) {
+                    SwitchRow(
+                        label = "Remove cover",
+                        checked = editor.clearCover,
+                        enabled = editable,
+                        onCheckedChange = { model.setClearCover(it) },
+                        sides = 0.dp,
                     )
                 }
-                TagField("Title", form.title, editable, isError = editor.error != null && form.title.isBlank()) {
-                    model.updateTagForm(form.copy(title = it))
-                }
-                TagField("Artist", form.artist, editable, isError = editor.error != null && form.artist.isBlank()) {
-                    model.updateTagForm(form.copy(artist = it))
-                }
-                TagField("Album Artist", form.albumArtist, editable) { model.updateTagForm(form.copy(albumArtist = it)) }
-                TagField("Album", form.album, editable) { model.updateTagForm(form.copy(album = it)) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TagField("Track", form.trackNumber, editable, Modifier.weight(1f), number = true) {
-                        model.updateTagForm(form.copy(trackNumber = TagForm.digits(it)))
-                    }
-                    TagField("Disc", form.discNumber, editable, Modifier.weight(1f), number = true) {
-                        model.updateTagForm(form.copy(discNumber = TagForm.digits(it)))
-                    }
-                }
-                TagField("Year", form.year, editable, number = true) {
-                    model.updateTagForm(form.copy(year = TagForm.digits(it)))
-                }
-                TagField("Genre", form.genre, editable) { model.updateTagForm(form.copy(genre = it)) }
-                if (editor.target == TagEditTarget.SERVER) {
-                    OutlinedButton(
-                        onClick = { coverPicker.launch("image/*") },
-                        enabled = editable,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (editor.cover != null) "Cover Selected" else "Replace Cover")
-                    }
-                    if (editor.track.hasCover) {
-                        SwitchRow(
-                            label = "Remove Cover",
-                            checked = editor.clearCover,
-                            enabled = editable,
-                            onCheckedChange = { model.setClearCover(it) },
-                        )
-                    }
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { model.saveTags() }, enabled = editable) {
-                Text(if (editor.busy) "Saving..." else "Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { model.closeTagEditor() }) { Text("Cancel") }
-        },
-    )
+        }
+    }
 }
 
 @Composable
-private fun TagField(
-    label: String,
+private fun NumberField(
     value: String,
+    label: String,
     enabled: Boolean,
-    modifier: Modifier = Modifier,
-    number: Boolean = false,
-    isError: Boolean = false,
+    modifier: Modifier,
+    onDone: (() -> Unit)? = null,
     onValueChange: (String) -> Unit,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        isError = isError,
-        enabled = enabled,
-        singleLine = true,
-        keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
-        modifier = modifier.fillMaxWidth(),
-    )
+    LineField(value, { onValueChange(TagForm.digits(it)) }, label, modifier, enabled = enabled, keyboardType = KeyboardType.Number, onDone = onDone)
 }

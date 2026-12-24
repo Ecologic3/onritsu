@@ -8,6 +8,11 @@ class ListenClock(private val nowMs: () -> Long) {
     val heardMs: Long
         get() = bankedMs + (runningSinceMs?.let { nowMs() - it } ?: 0L)
 
+    /** Goes on from what was heard before the app was closed. */
+    fun resumeFrom(heardMs: Long) {
+        bankedMs = heardMs
+    }
+
     fun start() {
         if (runningSinceMs == null) runningSinceMs = nowMs()
     }
