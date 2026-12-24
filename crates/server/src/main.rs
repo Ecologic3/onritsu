@@ -1,6 +1,6 @@
 use anyhow::Context;
 use onritsu_server::analysis::{spawn_analysis_worker, stop_ffmpeg};
-use onritsu_server::auth::{LoginGuard, spawn_session_cleanup};
+use onritsu_server::auth::{LoginGuard, reset_password, spawn_session_cleanup};
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
 use onritsu_server::library::ensure_default_library;
@@ -8,7 +8,7 @@ use onritsu_server::migrate::migrate_legacy_db;
 use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -27,26 +27,15 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env()?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return run_command(&config, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
     for dir in [config.data_dir.clone(), config.cache_dir()] {
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
 
     let db = Database::open(&config.db_path())?;
-
-    // CLI subcommand: onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("migrate-legacy") {
-        let Some(legacy_path) = args.get(2) else {
-            anyhow::bail!("usage: onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]");
-        };
-        let Some(username) = args.get(3) else {
-            anyhow::bail!("usage: onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]");
-        };
-        let lib_id = args.get(4).map(String::as_str);
-        let report = migrate_legacy_db(&db, &PathBuf::from(legacy_path), username, lib_id)?;
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
 
     if let Some(ref music_dir) = config.default_music_dir
         && let Err(err) = ensure_default_library(&db, music_dir)
@@ -94,6 +83,36 @@ async fn main() -> anyhow::Result<()> {
     }
     // Scans and transcodes on blocking threads would keep the runtime alive past the grace period.
     std::process::exit(0);
+}
+
+const USAGE: &str = "usage:
+  onritsu-server                     start the server
+  onritsu-server reset-password <username>
+  onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]
+  onritsu-server version";
+
+/// Commands work on the database of `ONRITSU_DATA_DIR`, also while the server runs.
+fn run_command(config: &Config, args: &[&str]) -> anyhow::Result<()> {
+    let open = || {
+        let path = config.db_path();
+        // Opening would create an empty one, and the command would seem to have worked.
+        anyhow::ensure!(path.is_file(), "no database at {}, set ONRITSU_DATA_DIR", path.display());
+        Database::open(&path)
+    };
+    match args {
+        ["reset-password", username] => {
+            let password = reset_password(&open()?, username)?;
+            println!("New password: {password}");
+        }
+        ["migrate-legacy", legacy_path, username, rest @ ..] if rest.len() <= 1 => {
+            let report = migrate_legacy_db(&open()?, Path::new(legacy_path), username, rest.first().copied())?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        ["version" | "--version" | "-V"] => println!("onritsu-server {}", env!("CARGO_PKG_VERSION")),
+        ["help" | "--help" | "-h"] => println!("{USAGE}"),
+        _ => anyhow::bail!("{USAGE}"),
+    }
+    Ok(())
 }
 
 async fn shutdown_signal() {

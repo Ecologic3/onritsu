@@ -23,11 +23,19 @@ use serde::de::DeserializeOwned;
 #[folder = "../../web/dist"]
 struct WebAssets;
 
+/// Goes up when an app needs something this server did not have before. Apps know the oldest one
+/// they work with.
+pub const API_VERSION: u32 = 1;
+/// The oldest [`API_VERSION`] an app may be made for. Goes up when a change breaks older apps.
+pub const MIN_APP_API_VERSION: u32 = 1;
+
 #[derive(Serialize)]
 struct HealthResponse {
     status: &'static str,
     name: &'static str,
     version: &'static str,
+    api_version: u32,
+    min_app_api_version: u32,
     setup_required: bool,
 }
 
@@ -109,6 +117,8 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, R
         status: "ok",
         name: "onritsu",
         version: env!("CARGO_PKG_VERSION"),
+        api_version: API_VERSION,
+        min_app_api_version: MIN_APP_API_VERSION,
         setup_required: users == 0,
     }))
 }

@@ -206,6 +206,8 @@ pub(crate) mod tests {
         assert_eq!(json["status"], "ok");
         assert_eq!(json["name"], "onritsu");
         assert_eq!(json["setup_required"], true);
+        assert_eq!(json["api_version"], 1);
+        assert_eq!(json["min_app_api_version"], 1);
         assert!(json.get("track_count").is_none());
     }
 

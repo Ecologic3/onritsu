@@ -181,7 +181,15 @@ Android without a server keeps its data on the phone and is not part of Google's
 
 ## Forgotten Password
 
-A password cannot be reset yet. After 5 wrong attempts the login is locked for 5 minutes, and for up to 15 minutes when it happens again.
+Set a new password on the machine the server runs on. The command prints it, and signs the account out everywhere. The server can keep running.
+
+```bash
+docker compose exec onritsu onritsu-server reset-password <username>
+# Without Docker, as the user the server runs as
+ONRITSU_DATA_DIR=/var/lib/onritsu ./onritsu-server reset-password <username>
+```
+
+After 5 wrong attempts the login is locked for 5 minutes, and for up to 15 minutes when it happens again. A new password does not end that, a restart of the server does.
 
 ## Moving From an Older Database
 

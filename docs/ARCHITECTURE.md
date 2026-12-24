@@ -63,12 +63,12 @@ Changes sent with the session cookie from a page of another origin are 403 `fore
 
 ### System and accounts
 
-- `GET /health`: `status`, `name`, `version`, `setup_required`. No library data.
+- `GET /health`: `status`, `name`, `version`, `api_version`, `min_app_api_version`, `setup_required`. No library data. The app compares the two numbers with its own before signing in and before every sync, and says which side is too old. `api_version` goes up when the app needs something new from the server, `min_app_api_version` when older apps stop working.
 - `GET /status`: version, schema version, track and analysis counts, cache size
 - `GET /setup/status`, `POST /setup`: first owner account and library, only while no user exists
 - `POST /auth/login`: `{username, password, mode: "cookie"|"bearer"}`. Failed attempts lock the pair of username and client address, not the username alone.
 - `POST /auth/logout`, `GET /auth/me`, `POST /auth/register` (invite code)
-- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`. Otherwise 200 with `revoked_api_keys`: all API keys with the scope `full` are deleted, `now_playing` keys and upload tokens of importers stay.
+- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`. Otherwise 200 with `revoked_api_keys`: all API keys with the scope `full` are deleted, `now_playing` keys and upload tokens of importers stay. `onritsu-server reset-password <username>` does the same on the command line and signs the account out.
 - `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}`: `scope` is `full` (default) or `now_playing`, which can only call `GET /now-playing`
 - `GET/POST /admin/invites`, `DELETE /admin/invites/{id}`
 - `GET /admin/users`, `PATCH/DELETE /admin/users/{id}`

@@ -475,6 +475,58 @@ pub fn generate_token(prefix: &str) -> String {
     format!("{prefix}_{}", hex::encode(bytes))
 }
 
+/// Without the characters that look alike: 0 and o, 1 and l.
+const TYPED_SECRET_ALPHABET: &[u8; 32] = b"23456789abcdefghijkmnpqrstuvwxyz";
+
+/// A random secret that people type, like `x7kq2-m9fpa-3hdwe-zt4nc` (100 bits).
+pub fn generate_typed_secret() -> String {
+    let mut bytes = [0u8; 20];
+    OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(23);
+    for (i, byte) in bytes.iter().enumerate() {
+        if i > 0 && i % 5 == 0 {
+            out.push('-');
+        }
+        out.push(char::from(TYPED_SECRET_ALPHABET[usize::from(byte % 32)]));
+    }
+    out
+}
+
+/// Gives an account a new random password and signs it out everywhere. API keys with all rights go
+/// too, like after a password change.
+pub fn reset_password(db: &Database, username: &str) -> anyhow::Result<String> {
+    let user_id: Option<String> = db.with_conn(|c| {
+        c.query_row(
+            "SELECT id FROM users WHERE username = ?1",
+            params![username.trim()],
+            |r| r.get(0),
+        )
+        .optional()
+    })?;
+    let Some(user_id) = user_id else {
+        let known = db.with_conn(|c| {
+            c.prepare("SELECT username FROM users ORDER BY created_at")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        anyhow::ensure!(!known.is_empty(), "this server has no accounts yet");
+        anyhow::bail!("no account '{username}', there are: {}", known.join(", "));
+    };
+    let password = generate_typed_secret();
+    let password_hash = hash_password(&password)?;
+    db.with_tx(|c| {
+        c.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![password_hash, user_id],
+        )?;
+        c.execute(
+            "DELETE FROM sessions WHERE user_id = ?1 AND scope = 'full'",
+            params![user_id],
+        )
+    })?;
+    Ok(password)
+}
+
 pub fn hash_token(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
@@ -897,6 +949,50 @@ mod tests {
 
     const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
     const ATTACKER: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+
+    #[tokio::test]
+    async fn a_reset_password_replaces_the_old_one_and_signs_out() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let user: String = state
+            .db
+            .with_conn(|c| c.query_row("SELECT id FROM users", [], |r| r.get(0)))
+            .unwrap();
+        let (full, _) = create_api_key_session(&state.db, &user, "all", SCOPE_FULL).unwrap();
+        let (now_playing, _) =
+            create_api_key_session(&state.db, &user, "discord", SCOPE_NOW_PLAYING).unwrap();
+
+        let err = reset_password(&state.db, "eve").unwrap_err().to_string();
+        assert_eq!(err, "no account 'eve', there are: adam");
+        let status = async |uri: &str, token: &str| send(&app, "GET", uri, Some(token), None, None).await.status();
+        assert_eq!(status("/api/v1/tracks", &token).await, StatusCode::OK);
+
+        let password = reset_password(&state.db, "Adam").unwrap();
+        assert_eq!(password.len(), 23);
+        assert_eq!(status("/api/v1/tracks", &token).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status("/api/v1/tracks", &full).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status("/api/v1/now-playing", &now_playing).await, StatusCode::OK);
+        for (password, expected) in [
+            ("supersecret123", StatusCode::UNAUTHORIZED),
+            (&password, StatusCode::OK),
+        ] {
+            let body = serde_json::json!({ "username": "adam", "password": password });
+            let res = send(&app, "POST", "/api/v1/auth/login", None, None, Some(body)).await;
+            assert_eq!(res.status(), expected);
+        }
+    }
+
+    #[test]
+    fn typed_secrets_are_random_and_readable() {
+        let secrets: Vec<String> = (0..50).map(|_| generate_typed_secret()).collect();
+        for secret in &secrets {
+            assert!(secret.split('-').map(str::len).eq([5, 5, 5, 5]), "{secret}");
+            assert!(!secret.contains(['0', 'o', '1', 'l']), "{secret}");
+        }
+        let distinct: std::collections::HashSet<_> = secrets.iter().collect();
+        assert_eq!(distinct.len(), secrets.len());
+    }
 
     #[test]
     fn parallel_attempts_share_the_failure_budget() {
