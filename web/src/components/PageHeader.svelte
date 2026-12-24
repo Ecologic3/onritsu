@@ -20,7 +20,8 @@
     return artist !== undefined || album || settings ? { tab } : null;
   });
 
-  const none = $derived(page.selected?.size === 0);
+  const chosen = $derived(page.selectedTracks);
+  const none = $derived(chosen.length === 0);
   const filtering = $derived(filterOpen || Boolean(page.route.query));
 
   $effect(() => {
@@ -44,12 +45,16 @@
     nav.filter('');
   }
 
-  function withSelected(run: (tracks: typeof page.selectedTracks) => void) {
-    const tracks = page.selectedTracks;
-    page.selected = null;
-    if (tracks.length > 0) run(tracks);
+  function clearFilter() {
+    nav.filter('');
+    filterOpen = true;
+    filterEl?.focus();
   }
 
+  function withSelected(run: (tracks: typeof chosen) => void) {
+    run(chosen);
+    page.selected = null;
+  }
 </script>
 
 <header class={{ filtering }}>
@@ -64,18 +69,23 @@
   {/if}
   <div class="title">
     <h1 class="cut">{page.title}</h1>
-    {#if page.summary}<p class="num cut">{page.summary}</p>{/if}
+    {#if listed}<p class="num cut">{page.summary || '\u00a0'}</p>{/if}
   </div>
   {#if listed}
-    <input
-      bind:this={filterEl}
-      type="search"
-      placeholder="Filter"
-      aria-label="Filter"
-      autocomplete="off"
-      value={page.route.query ?? ''}
-      oninput={(e) => nav.filter(e.currentTarget.value)}
-    />
+    <div class="filter">
+      <input
+        bind:this={filterEl}
+        type="search"
+        placeholder="Filter"
+        aria-label="Filter"
+        autocomplete="off"
+        value={page.route.query ?? ''}
+        oninput={(e) => nav.filter(e.currentTarget.value)}
+      />
+      {#if page.route.query}
+        <button class="icon-btn" aria-label="Clear" title="Clear" onclick={clearFilter}><Icon name="close" /></button>
+      {/if}
+    </div>
     <button
       class={['icon-btn narrow', { on: filtering }]}
       aria-label="Filter"
@@ -111,7 +121,7 @@
 
 {#if page.selected}
   <div class="selection">
-    <span class="num">{page.selected.size} selected</span>
+    <span class="num">{chosen.length} selected</span>
     <button
       class="icon-btn"
       aria-label="All"
@@ -129,7 +139,7 @@
       aria-label="Add to playlist"
       title="Add to playlist"
       disabled={none}
-      onclick={() => withSelected((tracks) => { ui.picking = tracks; })}
+      onclick={() => { ui.picking = chosen; }}
     ><Icon name="plus" /></button>
     <button class="icon-btn" aria-label="Close" title="Close" onclick={() => { page.selected = null; }}>
       <Icon name="close" />
@@ -142,6 +152,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    min-height: 66px;
     padding: 12px 4px 10px 20px;
   }
   header > .icon-btn:first-child {
@@ -161,21 +172,35 @@
     color: var(--muted);
     font-size: 13px;
   }
-  input {
+  .filter {
+    --icon: 18px;
+    display: flex;
+    align-items: center;
     width: 230px;
     height: 36px;
     margin-inline-end: 8px;
-    padding-inline: 4px;
     border-bottom: 1px solid var(--line);
-    font-size: 16px;
   }
   /* Without buttons to its right the field ends where the rows end. */
-  input:not(:has(~ .icon-btn:not(.narrow))) {
+  .filter:not(:has(~ .icon-btn:not(.narrow))) {
     margin-inline-end: 16px;
+  }
+  .filter:has(input:focus) {
+    border-color: var(--accent);
+  }
+  .filter .icon-btn {
+    width: 32px;
+    height: 100%;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding-inline: 4px;
+    font-size: 16px;
   }
   input:focus,
   input:focus-visible {
-    border-color: var(--accent);
     outline: none;
   }
   .narrow {
@@ -208,13 +233,16 @@
     .narrow {
       display: grid;
     }
-    header input {
+    .filter .icon-btn {
+      width: 44px;
+    }
+    header .filter {
       order: 1;
       width: calc(100% - 20px);
       height: 42px;
       margin: 4px 10px 6px !important;
     }
-    header:not(.filtering) input {
+    header:not(.filtering) .filter {
       display: none;
     }
   }

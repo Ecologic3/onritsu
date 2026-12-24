@@ -1,13 +1,10 @@
 <script lang="ts">
   import { api, type ServerStatus } from '../lib/api';
+  import { formatSize } from '../lib/songs';
   import LoadError from './LoadError.svelte';
 
   let status = $state.raw<ServerStatus | null>(null);
   let error = $state<unknown>(null);
-
-  function formatMb(bytes: number): string {
-    return `${(bytes / 1_000_000).toFixed(1)} MB`;
-  }
 
   async function load() {
     error = null;
@@ -35,7 +32,7 @@
   {@render row('Waveforms', `${status.analyzed_waveform} / ${status.total_tracks}`)}
   {@render row(
     'Transcode cache',
-    `${formatMb(status.transcode_cache_bytes)} / ${formatMb(status.transcode_cache_max_bytes)}`,
+    `${formatSize(status.transcode_cache_bytes)} / ${formatSize(status.transcode_cache_max_bytes)}`,
   )}
   <button class="entry" onclick={() => void load()}><span class="text-btn plain">Refresh</span></button>
 {/if}

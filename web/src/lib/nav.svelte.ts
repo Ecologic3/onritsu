@@ -1,5 +1,6 @@
 import { tick } from 'svelte';
 import { closeTopModal, openModals, setModalHandler } from './dialog';
+import { library } from './library.svelte';
 import { page } from './page.svelte';
 import { player } from './player.svelte';
 import { formatRoute, parseRoute, type Route } from './route';
@@ -11,7 +12,7 @@ type Overlay = 'menu' | 'now';
 interface EntryState {
   id?: number;
   overlay?: Overlay;
-  /** Extra entry on phones, so that Back closes a menu or dialog instead of leaving the page. */
+  /** Extra entry, so that Back closes a menu or dialog instead of leaving the page. */
   guard?: boolean;
 }
 
@@ -19,12 +20,16 @@ const NARROW = '(max-width: 860px)';
 
 class Nav {
   overlay = $state<Overlay | null>(null);
+  /** Counts the visits, so that opening the same page again starts it anew. */
+  visits = $state(0);
   /** The scrolling part of the page. */
   scroller: HTMLElement | null = null;
 
   // Scroll positions by history entry. Content loads late, so the browser cannot restore them.
   private entry = 0;
   private guarded = false;
+  /** Going back from a guard that is not needed any more, to filter the page below it. */
+  private dropping = false;
   private scrollPositions = new Map<number, number>();
 
   /** A menu or dialog lies on top and takes the keys. */
@@ -39,11 +44,13 @@ class Nav {
     this.replace(route);
     page.route = route;
     window.addEventListener('popstate', this.handlePopState);
-    setModalHandler(() => this.guard());
+    window.matchMedia(NARROW).addEventListener('change', this.handleResize);
+    setModalHandler({ opened: () => this.guard(), closed: () => this.focusPage() });
   }
 
   stop() {
     window.removeEventListener('popstate', this.handlePopState);
+    window.matchMedia(NARROW).removeEventListener('change', this.handleResize);
     setModalHandler(null);
   }
 
@@ -71,12 +78,24 @@ class Nav {
   }
 
   private guard() {
-    if (this.guarded || !this.covered || !this.narrow) return;
+    if (this.guarded || !this.covered) return;
     this.push({ guard: true, overlay: this.overlay ?? undefined }, window.location.hash);
   }
 
   get narrow(): boolean {
     return window.matchMedia(NARROW).matches;
+  }
+
+  /** Wide screens have no drawer. */
+  private handleResize = () => {
+    if (!this.narrow && this.overlay === 'menu') this.close();
+  };
+
+  /** Without another focus the keys scroll the page. */
+  focusPage() {
+    void tick().then(() => {
+      if (document.activeElement === document.body) this.scroller?.focus({ preventScroll: true });
+    });
   }
 
   go(route: Route, replace = false) {
@@ -86,8 +105,11 @@ class Nav {
     else if (url !== formatRoute(page.route)) this.push({}, url);
     this.overlay = null;
     ui.closeAll();
-    void page.open(route);
+    this.visits += 1;
+    void page.open(route, true);
+    library.refresh();
     if (this.scroller) this.scroller.scrollTop = 0;
+    this.focusPage();
   }
 
   /** Back to where the user came from. A page opened by its address has only its parent. */
@@ -98,14 +120,20 @@ class Nav {
 
   filter(query: string) {
     const route = { ...page.route, query: query || undefined };
-    this.replace(route);
     page.route = route;
+    if (this.guarded && !this.dropping) {
+      this.dropping = true;
+      window.history.back();
+    } else if (!this.dropping) {
+      this.replace(route);
+    }
     if (this.scroller) this.scroller.scrollTop = 0;
   }
 
   open(overlay: Overlay) {
     if (this.overlay === overlay) return;
     if (this.overlay || this.guarded) {
+      if (!this.overlay) this.saveScroll(this.entry - 1);
       this.guarded = false;
       window.history.replaceState({ id: this.entry, overlay }, '');
     } else {
@@ -120,9 +148,31 @@ class Nav {
     window.history.back();
   }
 
+  /** The address was changed by hand, which adds an entry without a state. */
+  private openTyped() {
+    this.saveScroll(this.entry);
+    this.entry += 1;
+    this.overlay = null;
+    ui.closeAll();
+    const route = parseRoute(window.location.hash);
+    this.replace(route);
+    void page.open(route);
+    if (this.scroller) this.scroller.scrollTop = 0;
+  }
+
   private handlePopState = async (e: PopStateEvent) => {
-    const state = (e.state as EntryState | null) ?? {};
+    if (!e.state) {
+      this.openTyped();
+      return;
+    }
+    const state = e.state as EntryState;
     const target = state.id ?? 0;
+    if (this.dropping) {
+      this.dropping = false;
+      this.entry = target;
+      this.replace(page.route);
+      return;
+    }
     const back = target < this.entry;
     const wasGuarded = this.guarded;
     if (!wasGuarded) this.saveScroll(this.entry);
@@ -136,8 +186,11 @@ class Nav {
       if (others) window.history.forward();
       return;
     }
+    // The guard is back below the dialog that is still open.
+    if (!back && state.guard && this.covered) return;
     // Skips a guard that is not needed any more and an overlay that was left for another page.
-    if (back && (wasGuarded || (state.overlay && !this.overlay))) {
+    if (back && (wasGuarded || state.guard || (state.overlay && !this.overlay))) {
+      this.guarded = false;
       window.history.back();
       return;
     }
@@ -147,6 +200,7 @@ class Nav {
     await tick();
     if (target === this.entry && this.scroller) {
       this.scroller.scrollTop = this.scrollPositions.get(target) ?? 0;
+      this.focusPage();
     }
   };
 }

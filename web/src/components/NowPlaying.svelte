@@ -10,6 +10,7 @@
   import { ui, type IconName } from '../lib/ui.svelte';
   import Icon from './Icon.svelte';
   import Lyrics from './Lyrics.svelte';
+  import RangeBar from './RangeBar.svelte';
   import SwitchRow from './SwitchRow.svelte';
   import WaveformScrubber from './WaveformScrubber.svelte';
 
@@ -82,14 +83,19 @@
   }
 </script>
 
-{#snippet toolButton(icon: IconName, label: string, text: string, on: boolean, run: (at: Element) => void)}
-  <button class={{ on }} aria-label={text === label ? undefined : `${label}: ${text}`} onclick={(e) => run(e.currentTarget)}>
+{#snippet toolButton(icon: IconName, label: string, text: string, on: boolean, run: (at: Element) => void, open?: boolean)}
+  <button
+    class={{ on }}
+    aria-label={text === label ? undefined : `${label}: ${text}`}
+    aria-pressed={open}
+    onclick={(e) => run(e.currentTarget)}
+  >
     <Icon name={icon} /><span class="num">{text}</span>
   </button>
 {/snippet}
 
 <div
-  class="now scroll"
+  class="now"
   role="dialog"
   aria-label="Now playing"
   {@attach dialog(() => nav.close())}
@@ -105,7 +111,7 @@
     ><Icon name="more" /></button>
   </div>
 
-  <div class="body">
+  <div class="body scroll">
     <div class="cover">
       {#if track.has_cover}
         <img src={api.coverUrl(track.id, 1024, track.cover_hash)} alt="" />
@@ -166,27 +172,19 @@
       </div>
 
       <div class="tools">
-        {@render toolButton('speed', 'Speed', speedText, tool === 'speed' || player.speed !== 1, () => toggleTool('speed'))}
+        {@render toolButton('speed', 'Speed', speedText, tool === 'speed' || player.speed !== 1, () => toggleTool('speed'), tool === 'speed')}
         {@render toolButton('sleep', 'Sleep', sleepText, sleepText !== 'Sleep', openSleepMenu)}
-        {@render toolButton('lyrics', 'Lyrics', 'Lyrics', lyrics, () => { lyrics = !lyrics; })}
-        {@render toolButton('eq', 'Equalizer', 'Equalizer', tool === 'eq' || player.eqEnabled, () => toggleTool('eq'))}
+        {@render toolButton('lyrics', 'Lyrics', 'Lyrics', lyrics, () => { lyrics = !lyrics; }, lyrics)}
+        {@render toolButton('eq', 'Equalizer', 'Equalizer', tool === 'eq' || player.eqEnabled, () => toggleTool('eq'), tool === 'eq')}
         {@render toolButton('queue', 'Queue', `${player.index + 1} of ${player.entries.length}`, false, () => nav.go({ tab: 'queue' }))}
       </div>
 
       {#if tool === 'speed'}
-        <label class="speed" bind:this={panelEl}>
+        <div class="speed" bind:this={panelEl}>
           0.5x
-          <input
-            type="range"
-            min="0.5"
-            max="2"
-            step="0.05"
-            aria-label="Speed"
-            value={player.speed}
-            oninput={(e) => player.setSpeed(Number(e.currentTarget.value))}
-          />
+          <RangeBar label="Speed" min={0.5} max={2} step={0.05} value={player.speed} onInput={(v) => player.setSpeed(v)} />
           2x
-        </label>
+        </div>
       {:else if tool === 'eq'}
         <div class="eq" bind:this={panelEl}>
           <SwitchRow label="Equalizer" checked={player.eqEnabled} onChange={(on) => player.setEqEnabled(on)} />
@@ -195,19 +193,19 @@
           </button>
           <div class="bands num">
             {#each EQ_FREQS as hz, i (hz)}
-              <label>
+              <div>
                 {player.eqBands[i] > 0 ? '+' : ''}{player.eqBands[i]}
-                <input
-                  type="range"
-                  min="-12"
-                  max="12"
-                  step="0.5"
-                  aria-label={`${formatFreq(hz)} Hz`}
+                <RangeBar
+                  vertical
+                  label={`${formatFreq(hz)} Hz`}
+                  min={-12}
+                  max={12}
+                  step={0.5}
                   value={player.eqBands[i]}
-                  oninput={(e) => player.setEqBand(i, Number(e.currentTarget.value))}
+                  onInput={(db) => player.setEqBand(i, db)}
                 />
                 {formatFreq(hz)}
-              </label>
+              </div>
             {/each}
           </div>
         </div>
@@ -250,8 +248,10 @@
     flex: 1;
     display: grid;
     grid-template-columns: min(46vw, 64vh) minmax(0, 520px);
+    grid-auto-rows: max-content;
     gap: 56px;
-    place-content: center;
+    min-height: 0;
+    place-content: safe center;
     align-items: center;
     padding: 0 32px 40px;
   }
@@ -370,9 +370,6 @@
     color: var(--muted);
     font-size: 14px;
   }
-  .speed input {
-    flex: 1;
-  }
   .eq {
     --inset: 0px;
   }
@@ -383,16 +380,11 @@
     color: var(--muted);
     font-size: 11.5px;
   }
-  .bands label {
+  .bands div {
     display: grid;
     justify-items: center;
+    text-align: center;
     gap: 2px;
-  }
-  .bands input {
-    width: 26px;
-    height: 110px;
-    direction: rtl;
-    writing-mode: vertical-lr;
   }
 
   @media (max-width: 860px) {

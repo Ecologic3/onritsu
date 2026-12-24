@@ -113,7 +113,7 @@
   }
 
   function handlePointerDown(e: PointerEvent) {
-    if (duration <= 0) return;
+    if (e.button !== 0 || duration <= 0) return;
     const ratio = ratioFromEvent(e);
     dragging = true;
     dragRatio = ratio;

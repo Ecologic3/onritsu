@@ -41,7 +41,7 @@
   --heart: #e11d48;
   --danger: #dc2626;
   --on-accent: #ffffff;
-  --accent: #056ea7;
+  --accent: #075e8f;
 }
 
 * {
@@ -96,14 +96,8 @@ input {
   outline-offset: -2px;
 }
 
-input[type='range'] {
-  height: 28px;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
 input[type='search']::-webkit-search-cancel-button {
-  filter: grayscale(1);
+  display: none;
 }
 
 input::placeholder {
@@ -115,6 +109,7 @@ input::placeholder {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  unicode-bidi: plaintext;
 }
 
 .num {

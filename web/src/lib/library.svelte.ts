@@ -49,6 +49,12 @@ class Library {
     this.favorites = smart.smart_playlists.find((s) => s.kind === 'favorites')?.track_count ?? 0;
   }
 
+  /** Loads what may have changed elsewhere, after the changes made here. */
+  refresh() {
+    if (!this.user) return;
+    void this.inOrder(() => Promise.all([this.loadPlaylists(), this.loadLibraries()])).catch(() => {});
+  }
+
   /** Runs playlist changes one after another, so the server ends with the last one. */
   inOrder<T>(run: () => Promise<T>): Promise<T> {
     const result = this.writes.then(run);

@@ -92,6 +92,8 @@ class Page {
   });
 
   summary = $derived.by(() => {
+    const empty = this.rows.length === 0 && this.groups.length === 0;
+    if (this.error || (this.loading && empty)) return '';
     if (this.hasSongs) return summary(this.rows);
     const { tab } = this.route;
     if (tab === 'artists' || tab === 'albums' || tab === 'folders') {
@@ -103,14 +105,17 @@ class Page {
   private sorts = $state.raw<Record<string, SortKey | null>>({});
   sort = $derived(this.sorts[this.id] ?? null);
 
-  /** The songs in the order they are shown. */
-  rows = $derived.by<SongRow[]>(() => {
+  // Apart from the filter, so that typing does not sort again.
+  private sorted = $derived.by<SongRow[]>(() => {
     const all: SongRow[] =
       this.route.tab === 'queue'
         ? player.entries
         : this.tracks.map((track) => ({ key: track.id, track }));
-    return sortSongs(filterSongs(all, this.route.query ?? ''), this.sort);
+    return sortSongs(all, this.sort);
   });
+
+  /** The songs in the order they are shown. */
+  rows = $derived(filterSongs(this.sorted, this.route.query ?? ''));
 
   selectedTracks = $derived(
     this.rows.filter((row) => this.selected?.has(row.key)).map((row) => row.track),
@@ -120,6 +125,8 @@ class Page {
   private latest = new AbortController();
   private songsLoading: Promise<unknown> = Promise.resolve();
   private morePages = false;
+  /** Changes made during a load. Its answer can be older than they are. */
+  private changes: Array<(track: Track) => Track | null> = [];
 
   private titleOf(route: Route): string {
     if (route.artist !== undefined) return route.artist;
@@ -151,11 +158,11 @@ class Page {
     this.sorts = { ...this.sorts, [this.id]: key };
   }
 
-  /** Shows a route. A new filter on the same page loads nothing. */
-  open(route: Route): Promise<void> {
+  /** Shows a route. A new filter on the same page loads nothing, unless it is opened again. */
+  open(route: Route, again = false): Promise<void> {
     const samePage = pageOf(route) === this.id;
     this.route = route;
-    if (samePage) return Promise.resolve();
+    if (samePage) return again ? this.load() : Promise.resolve();
     this.selected = null;
     this.tracks = [];
     this.folder = EMPTY_FOLDER;
@@ -181,6 +188,7 @@ class Page {
     this.loading = true;
     this.error = null;
     this.morePages = false;
+    this.changes = [];
     try {
       await this.fetchPage(this.route, load.signal);
     } catch (err) {
@@ -207,7 +215,7 @@ class Page {
       const res = SMART_PLAYLISTS[playlist]
         ? await api.getSmartPlaylist(playlist)
         : await library.inOrder(() => api.getPlaylist(playlist));
-      if (!signal.aborted) this.tracks = res.tracks;
+      if (!signal.aborted) this.tracks = this.changed(res.tracks);
     } else if (tab === 'artists') {
       const res = await api.artists();
       if (!signal.aborted) this.artists = res.artists;
@@ -218,7 +226,7 @@ class Page {
       const res = await api.folders(folder);
       if (signal.aborted) return;
       this.folder = res;
-      this.tracks = res.tracks;
+      this.tracks = this.changed(res.tracks);
     }
   }
 
@@ -228,13 +236,13 @@ class Page {
       (loaded) => {
         if (signal.aborted) return;
         this.morePages = true;
-        if (loaded.length > this.tracks.length) this.tracks = loaded;
+        if (loaded.length > this.tracks.length) this.tracks = this.changed(loaded);
       },
       signal,
     );
     this.songsLoading = all;
     const loaded = await all;
-    if (!signal.aborted) this.tracks = loaded;
+    if (!signal.aborted) this.tracks = this.changed(loaded);
   }
 
   /** All shown songs. Waits for the later parts of a big list; null when the page has changed. */
@@ -257,7 +265,18 @@ class Page {
   }
 
   changeTracks(change: (track: Track) => Track | null) {
+    if (this.loading) this.changes.push(change);
     this.tracks = this.tracks.flatMap((t) => change(t) ?? []);
+  }
+
+  private changed(tracks: Track[]): Track[] {
+    return this.changes.reduce((all, change) => all.flatMap((t) => change(t) ?? []), tracks);
+  }
+
+  /** Shows edited tags. The song may belong to another artist or album now. */
+  updateTrack(updated: Track) {
+    this.changeTracks((t) => (t.id === updated.id ? updated : t));
+    if (this.route.artist !== undefined || this.route.album) void this.load();
   }
 
   private setFavorite(track: Track, value: boolean) {
@@ -278,8 +297,9 @@ class Page {
     const next = !track.is_favorite;
     this.setFavorite(track, next);
     try {
-      if (next) await api.addFavorite(track.id);
-      else await api.removeFavorite(track.id);
+      await library.inOrder(() => (next ? api.addFavorite(track.id) : api.removeFavorite(track.id)));
+      // The song is not in the list yet.
+      if (next && this.route.playlist === 'favorites') void this.load();
     } catch (err) {
       this.setFavorite(track, !next);
       if (this.route.playlist === 'favorites') void this.load();

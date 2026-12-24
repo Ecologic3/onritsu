@@ -52,6 +52,7 @@
 
   $effect(() => {
     nav.scroller = scroller;
+    nav.focusPage();
   });
 
   $effect(() => {
@@ -187,7 +188,9 @@
   function handleClick(e: MouseEvent) {
     if (e.detail === 0 || !(e.target instanceof Element)) return;
     const control = e.target.closest<HTMLElement>('button, input[type="range"], [role="slider"]');
-    if (control && control === document.activeElement) control.blur();
+    if (!control || control !== document.activeElement) return;
+    control.blur();
+    nav.focusPage();
   }
 
   /** Swiping right opens the menu on narrow screens, swiping left closes it. */
@@ -214,17 +217,23 @@
     };
   }
 
+  function handleVisibility() {
+    if (document.visibilityState === 'visible') library.refresh();
+  }
+
   onMount(() => {
     setUnauthorizedHandler(resetClientState);
     nav.start();
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('click', handleClick);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       setUnauthorizedHandler(null);
       nav.stop();
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('click', handleClick);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   });
 </script>
@@ -240,7 +249,7 @@
     <main>
       <PageHeader bind:this={header} />
       <div class="page scroll" bind:this={scroller} tabindex="-1">
-        {#key page.id}
+        {#key `${nav.visits} ${page.id}`}
           {#if page.error}
             <LoadError error={page.error} onRetry={() => void page.load()} />
           {:else if tab === 'stats'}
@@ -269,10 +278,14 @@
             {#if page.groups.length === 0 && page.rows.length === 0 && !page.loading}
               <div class="empty">
                 {page.route.query ? 'No matches' : 'No songs'}
-                {#if tab === 'songs' && library.isAdmin && library.songs === 0}
-                  <button class="text-btn" onclick={() => nav.go({ tab: 'settings', settings: 'libraries' })}>
-                    Libraries
-                  </button>
+                {#if tab === 'songs' && !page.route.query}
+                  {#if library.writable.length > 0}
+                    <button class="text-btn" onclick={() => nav.go({ tab: 'add' })}>Add music</button>
+                  {:else if library.isAdmin}
+                    <button class="text-btn" onclick={() => nav.go({ tab: 'settings', settings: 'libraries' })}>
+                      Add library
+                    </button>
+                  {/if}
                 {/if}
               </div>
             {/if}
@@ -292,18 +305,17 @@
     <TagEditorModal
       track={ui.editing}
       onSaved={(updated) => {
-        page.changeTracks((t) => (t.id === updated.id ? updated : t));
+        page.updateTrack(updated);
         player.updateTrack(updated);
-        ui.editing = null;
+        if (ui.editing?.id === updated.id) ui.editing = null;
         ui.say('Saved');
       }}
       onDeleted={(trackId) => {
         page.changeTracks((t) => (t.id === trackId ? null : t));
         player.removeTrackById(trackId);
-        ui.editing = null;
+        if (ui.editing?.id === trackId) ui.editing = null;
         ui.say('Deleted');
-        library.loadLibraries().catch(() => {});
-        library.loadPlaylists().catch(() => {});
+        library.refresh();
       }}
       onClose={() => { ui.editing = null; }}
     />

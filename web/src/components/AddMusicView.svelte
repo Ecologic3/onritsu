@@ -15,6 +15,12 @@
   import { ui } from '../lib/ui.svelte';
   import Dialog from './Dialog.svelte';
 
+  interface UploadRow {
+    name: string;
+    state: string;
+    failed?: boolean;
+  }
+
   const POLL_MS = 2500;
   const POLL_MAX_MS = 30_000;
 
@@ -25,7 +31,7 @@
   let unmatched = $state.raw<string[]>([]);
   let uploading = $state(false);
   let uploadPercent = $state(0);
-  let uploadIssues = $state<Array<{ name: string; reason: string; failed: boolean }>>([]);
+  let uploads = $state.raw<UploadRow[]>([]);
 
   // External HTTP Sidecar Importers
   let importers = $state<ImporterSummary[]>([]);
@@ -121,25 +127,45 @@
     if (activeImporterId) void refreshJobs(silent);
   }
 
-  function failedIssue(f: UploadFailure) {
-    return { name: f.name, reason: errorLabel(f.error), failed: true };
+  /** The files of the running upload. They are sent one after another in one request. */
+  function sending(files: File[], done: number): UploadRow[] {
+    const sent = done * files.reduce((sum, file) => sum + file.size, 0);
+    let end = 0;
+    return files.map(({ name, size }) => {
+      const start = end;
+      end += size;
+      if (sent >= end) return { name, state: 'Processing' };
+      return { name, state: sent > start ? 'Uploading' : 'Waiting' };
+    });
+  }
+
+  function finished(files: File[], failures: UploadFailure[], duplicates: string[]): UploadRow[] {
+    const failed = new Map(failures.map((f) => [f.name, errorLabel(f.error)]));
+    const known = new Set(duplicates.map((path) => path.split('/').at(-1)));
+    const rows = files.map<UploadRow>(({ name }) => {
+      const reason = failed.get(name);
+      if (reason) return { name, state: reason, failed: true };
+      return { name, state: known.has(name) ? 'Already there' : 'Added' };
+    });
+    // An answer about something that is not one of the files, such as a broken request.
+    const names = new Set(files.map((file) => file.name));
+    const others = [...failed].filter(([name]) => !names.has(name));
+    return [...rows, ...others.map(([name, state]) => ({ name, state, failed: true }))];
   }
 
   async function handleUpload(files: File[]) {
     if (uploading || !targetLibraryId || files.length === 0) return;
     uploading = true;
     uploadPercent = 0;
-    uploadIssues = [];
+    uploads = sending(files, 0);
     try {
       const res = await api.uploadToLibrary(targetLibraryId, files, subfolder, (done) => {
         uploadPercent = Math.floor(done * 100);
+        uploads = sending(files, done);
       });
       const duplicates = res.duplicates ?? [];
       const failures = uploadFailures(res);
-      uploadIssues = [
-        ...failures.map(failedIssue),
-        ...duplicates.map((name) => ({ name, reason: 'Already there', failed: false })),
-      ];
+      uploads = finished(files, failures, duplicates);
       const parts = [`${countOf(res.uploaded.length, 'song')} added`];
       if (duplicates.length > 0) parts.push(`${duplicates.length} already there`);
       if (failures.length > 0) parts.push(`${failures.length} failed`);
@@ -147,7 +173,11 @@
       if (res.uploaded.length > 0) refreshLibraries();
     } catch (err) {
       ui.fail(err, 'Upload failed');
-      if (err instanceof ApiError) uploadIssues = err.failedDetails.map(failedIssue);
+      const failures = err instanceof ApiError ? err.failedDetails : [];
+      uploads = files.map(({ name }) => {
+        const reason = failures.find((f) => f.name === name)?.error;
+        return { name, state: reason ? errorLabel(reason) : 'Failed', failed: true };
+      });
     } finally {
       uploading = false;
     }
@@ -301,10 +331,10 @@
     accept=".opus,.flac,.mp3,.m4a,.ogg,.wav,.webm,audio/*"
     onchange={(e) => void handleUpload(takeFiles(e.currentTarget))}
   />
-  {#each uploadIssues as issue, i (i)}
+  {#each uploads as row, i (i)}
     <div class="entry">
-      <span class="grow cut">{issue.name}</span>
-      <span class={['value', { fail: issue.failed }]}>{issue.reason}</span>
+      <span class="grow cut">{row.name}</span>
+      <span class={['value', { fail: row.failed }]}>{row.state}</span>
     </div>
   {/each}
 {/if}

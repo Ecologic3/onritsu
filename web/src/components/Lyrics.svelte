@@ -14,7 +14,11 @@
     const line = el?.children[current];
     if (!(line instanceof HTMLElement) || !el) return;
     // Not scrollIntoView, which would also move the page around the lyrics.
-    el.scrollTo({ top: line.offsetTop - (el.clientHeight - line.offsetHeight) / 2, behavior: 'smooth' });
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({
+      top: line.offsetTop - (el.clientHeight - line.offsetHeight) / 2,
+      behavior: calm ? 'auto' : 'smooth',
+    });
   });
 </script>
 

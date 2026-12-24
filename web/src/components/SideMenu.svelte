@@ -132,6 +132,9 @@
   }
 
   @media (max-width: 860px) {
+    .heading .icon-btn {
+      height: 44px;
+    }
     .link {
       --icon: 21px;
       height: 46px;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { addToPlaylist } from '../lib/addToPlaylist';
   import type { PlaylistSummary, Track } from '../lib/api';
   import { library } from '../lib/library.svelte';
@@ -17,20 +18,25 @@
 
   let busy = $state(false);
 
-  function done(name: string, added: number) {
-    const songs = countOf(tracks.length, 'song');
+  onMount(() => library.refresh());
+
+  // The answer can come after the dialog was closed and opened again for other songs.
+  function done(picked: Track[], name: string, added: number) {
+    const songs = countOf(picked.length, 'song');
     if (added === 0) ui.say(`Already in "${name}"`);
-    else if (added < tracks.length) ui.say(`Added ${added} of ${songs} to "${name}"`);
+    else if (added < picked.length) ui.say(`Added ${added} of ${songs} to "${name}"`);
     else ui.say(`Added ${songs} to "${name}"`);
-    onClose();
+    if (picked === page.selectedTracks) page.selected = null;
+    if (picked === ui.picking) onClose();
   }
 
   async function pick(playlist: PlaylistSummary) {
     if (busy) return;
     busy = true;
+    const picked = tracks;
     try {
-      const added = await library.inOrder(() => addToPlaylist(playlist.id, tracks));
-      done(playlist.name, added);
+      const added = await library.inOrder(() => addToPlaylist(playlist.id, picked));
+      done(picked, playlist.name, added);
       if (page.route.playlist === playlist.id) void page.load();
       await library.loadPlaylists();
     } catch (err) {
@@ -41,12 +47,13 @@
   }
 
   async function create() {
+    const picked = tracks;
     const name = await ui.prompt('New playlist', 'Create');
     if (!name || busy) return;
     busy = true;
     try {
-      const playlist = await library.createPlaylist(name, tracks);
-      done(playlist.name, tracks.length);
+      const playlist = await library.createPlaylist(name, picked);
+      done(picked, playlist.name, picked.length);
     } catch (err) {
       ui.fail(err, 'Failed creating the playlist');
     } finally {
@@ -77,6 +84,7 @@
 <style>
   .list {
     --icon: 19px;
+    --inset: 20px;
     margin-inline: -20px;
   }
   .list :global(svg) {

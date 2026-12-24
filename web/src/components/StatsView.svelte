@@ -94,7 +94,7 @@
         <div title={`${day}: ${plays}`} style:height={`${Math.max(3, (plays / most(stats!.daily)) * 100)}%`}></div>
       {/each}
     </div>
-    <div class="span num">
+    <div class="span num" style:max-width={`${Math.max(180, stats.daily.length * 42 - 2)}px`}>
       <span>{stats.daily[0].day}</span>
       {#if stats.daily.length > 1}<span>{stats.daily.at(-1)!.day}</span>{/if}
     </div>

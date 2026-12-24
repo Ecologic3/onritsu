@@ -23,7 +23,9 @@
   const PERMISSIONS = { read: 'Read only', write: 'Read and write' };
 
   async function refresh() {
-    await library.loadLibraries().catch((err: unknown) => ui.fail(err, 'Failed loading libraries'));
+    await Promise.all([library.loadLibraries(), library.loadPlaylists()]).catch((err: unknown) =>
+      ui.fail(err, 'Failed loading libraries'),
+    );
   }
 
   function details(lib: LibraryRecord): string {

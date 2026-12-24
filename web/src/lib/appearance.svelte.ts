@@ -1,4 +1,4 @@
-import { BASE, mix, pickAccent, readable, toHex, type Rgb, type Theme } from './accent';
+import { BASE, mix, pickAccent, readable, shrink, toHex, type Rgb, type Theme } from './accent';
 
 const THEME_KEY = 'onritsu.theme';
 
@@ -52,12 +52,13 @@ class Appearance {
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = 16;
-        canvas.height = 16;
+        const { naturalWidth: width, naturalHeight: height } = img;
+        canvas.width = width;
+        canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        ctx.drawImage(img, 0, 0, 16, 16);
-        use(pickAccent(ctx.getImageData(0, 0, 16, 16).data));
+        ctx.drawImage(img, 0, 0);
+        use(pickAccent(shrink(ctx.getImageData(0, 0, width, height).data, width, height)));
       } catch {
         use(null);
       }

@@ -4,10 +4,16 @@ const FOCUSABLE =
 /** Open modals, the one on top last. Only that one gets the keys. */
 const stack: Array<{ node: HTMLElement; onClose: () => void }> = [];
 
-let onOpen: (() => void) | null = null;
+interface ModalHandler {
+  opened: () => void;
+  /** Closed without an element that gets the focus back. */
+  closed: () => void;
+}
 
-export function setModalHandler(handler: (() => void) | null) {
-  onOpen = handler;
+let modalHandler: ModalHandler | null = null;
+
+export function setModalHandler(handler: ModalHandler | null) {
+  modalHandler = handler;
 }
 
 export function openModals(): number {
@@ -34,7 +40,7 @@ function attach(node: HTMLElement, onClose: () => void) {
 
   const modal = { node, onClose };
   stack.push(modal);
-  onOpen?.();
+  modalHandler?.opened();
 
   function handleKeydown(e: KeyboardEvent) {
     if (stack.at(-1) !== modal) return;
@@ -64,5 +70,6 @@ function attach(node: HTMLElement, onClose: () => void) {
     document.removeEventListener('keydown', handleKeydown, true);
     stack.splice(stack.indexOf(modal), 1);
     if (opener?.isConnected) opener.focus({ preventScroll: true });
+    else modalHandler?.closed();
   };
 }

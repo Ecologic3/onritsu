@@ -299,7 +299,7 @@ class PlayerStore {
       this.masterGainNode = masterGain;
       this.eqFilters = filters;
     } catch {
-      // Fallback gracefully to plain HTMLAudioElement volume if Web Audio unavailable.
+      // Without Web Audio the volume of the audio element is used.
       a.volume = this.volume;
       b.volume = this.volume;
     }
@@ -337,6 +337,7 @@ class PlayerStore {
     navigator.mediaSession.setActionHandler('pause', () => {
       if (this.currentTrack) this.pause();
     });
+    navigator.mediaSession.setActionHandler('stop', () => this.clearQueue());
     navigator.mediaSession.setActionHandler('previoustrack', () => this.prev());
     navigator.mediaSession.setActionHandler('nexttrack', () => this.next());
     navigator.mediaSession.setActionHandler('seekto', (details) => {
@@ -554,7 +555,7 @@ class PlayerStore {
   }
 
   private maybePreloadOrCrossfade() {
-    if (this.repeat === 'one' || this.sleepEndOfTrack || this.fade) return;
+    if (!this.playing || this.repeat === 'one' || this.sleepEndOfTrack || this.fade) return;
     const remaining = (this.duration - this.currentTime) / Math.max(0.5, this.speed);
     if (!Number.isFinite(remaining) || remaining <= 0 || remaining > PRELOAD_SECS) return;
 
@@ -720,6 +721,7 @@ class PlayerStore {
 
   clearQueue() {
     this.flushPlayEvent(false, true);
+    this.setSleepTimer(null);
     this.resetPlayback();
     void this.reportNowPlaying(false);
   }

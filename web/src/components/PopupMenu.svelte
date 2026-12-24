@@ -49,7 +49,8 @@
       {#each entries as entry, i (i)}
         {#if entry}
           <button
-            role="menuitem"
+            role={entry.active === undefined ? 'menuitem' : 'menuitemradio'}
+            aria-checked={entry.active}
             class={{ on: entry.active, danger: entry.danger }}
             disabled={entry.disabled}
             onclick={() => run(entry)}

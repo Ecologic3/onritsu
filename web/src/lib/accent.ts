@@ -3,8 +3,8 @@ export type Theme = 'dark' | 'light';
 
 /** Without a cover. */
 const FALLBACK: Record<Theme, Rgb> = { dark: [76, 201, 240], light: [2, 132, 199] };
-/** The brightest surface an accent text can lie on. */
-const SURFACE: Record<Theme, Rgb> = { dark: [28, 34, 48], light: [237, 241, 247] };
+/** The menu and the player bar before they are tinted. */
+const UP: Record<Theme, Rgb> = { dark: [20, 24, 33], light: [255, 255, 255] };
 const TOWARDS: Record<Theme, Rgb> = { dark: [255, 255, 255], light: [16, 24, 40] };
 export const BASE: Record<Theme, Rgb> = { dark: [12, 14, 19], light: [246, 248, 251] };
 const MIN_CONTRAST = 4.5;
@@ -30,6 +30,31 @@ export function contrast(a: Rgb, b: Rgb): number {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
+export const GRID = 16;
+
+/** The average color of every cell when RGBA data is divided into 16x16 cells. */
+export function shrink(pixels: ArrayLike<number>, width: number, height: number): number[] {
+  const edge = (i: number, size: number) => Math.floor((i * size) / GRID);
+  const cells: number[] = [];
+  for (let row = 0; row < GRID; row++) {
+    const top = edge(row, height);
+    const bottom = Math.max(top + 1, edge(row + 1, height));
+    for (let col = 0; col < GRID; col++) {
+      const left = edge(col, width);
+      const right = Math.max(left + 1, edge(col + 1, width));
+      const sum = [0, 0, 0];
+      for (let y = top; y < bottom; y++) {
+        for (let x = left; x < right; x++) {
+          for (let c = 0; c < 3; c++) sum[c] += pixels[(y * width + x) * 4 + c];
+        }
+      }
+      const count = (bottom - top) * (right - left);
+      cells.push(...sum.map((s) => Math.floor(s / count + 0.5)), 255);
+    }
+  }
+  return cells;
+}
+
 /** The most colorful pixel of RGBA data that is neither very dark nor very bright. */
 export function pickAccent(pixels: ArrayLike<number>): Rgb | null {
   let best: Rgb | null = null;
@@ -50,12 +75,17 @@ export function pickAccent(pixels: ArrayLike<number>): Rgb | null {
   return best.map((c) => Math.min(255, Math.round(c * boost))) as Rgb;
 }
 
+/** The background of the open menu entry, which has the accent in it twice. */
+function surface(accent: Rgb, theme: Theme): Rgb {
+  return mix(mix(UP[theme], accent, 0.08), accent, 0.2);
+}
+
 /** Mixes the color with white, or with dark on the light theme, until text in it is readable. */
 export function readable(color: Rgb | null, theme: Theme): Rgb {
   const from = color ?? FALLBACK[theme];
   for (let step = 0; step < 20; step++) {
     const mixed = mix(from, TOWARDS[theme], (step * 5) / 100);
-    if (contrast(mixed, SURFACE[theme]) >= MIN_CONTRAST) return mixed;
+    if (contrast(mixed, surface(mixed, theme)) >= MIN_CONTRAST) return mixed;
   }
   return TOWARDS[theme];
 }
