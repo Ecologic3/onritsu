@@ -28,7 +28,7 @@ interface OnritsuDao {
     @Query("SELECT * FROM tracks WHERE missingSince IS NULL ORDER BY createdAt DESC, title COLLATE NOCASE ASC LIMIT 50")
     fun observeRecentlyAddedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount = 0 ORDER BY title COLLATE NOCASE ASC, artist COLLATE NOCASE ASC LIMIT 200")
     fun observeNeverPlayedTracks(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")

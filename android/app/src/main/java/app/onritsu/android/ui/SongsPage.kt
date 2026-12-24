@@ -56,7 +56,7 @@ internal fun SongsPage(
     val page = entry.page
     val isQueue = page == Page.Fixed.QUEUE
     val queue = shell.queue
-    val sort = model.sortOrders[page.key] ?: SortOrder.DEFAULT
+    val sort = model.sortOrders[page.key] ?: page.defaultSort
     val shown = if (tracks == null) null else rememberComputed(tracks, entry.filter, sort) { shownSongs(tracks, entry.filter, sort) }
     val shownFolders = remember(folders, entry.filter) { filterFolders(folders, entry.filter) }
     val selection = model.selection
@@ -88,10 +88,10 @@ internal fun SongsPage(
                 active = selection != null,
             )
             if (!isQueue) {
-                MenuButton(Glyph.SORT, "Sort", active = sort != SortOrder.DEFAULT) {
+                MenuButton(Glyph.SORT, "Sort", active = sort != page.defaultSort) {
                     ActionMenu(
                         "Sort by",
-                        SortOrder.entries.map { order ->
+                        SortOrder.entries.filter { it != SortOrder.DEFAULT || it == page.defaultSort }.map { order ->
                             MenuEntry(null, order.label, order == sort) { model.sortOrders[page.key] = order }
                         },
                     )

@@ -186,7 +186,7 @@ export function openListMenu(at: Element) {
 
 export function openSortMenu(at: Element) {
   ui.openMenu(at, 'Sort by', () =>
-    SORTS.map(([key, label]) => ({
+    SORTS.filter(([key]) => key || !page.defaultSort).map(([key, label]) => ({
       label,
       active: page.sort === key,
       run: () => page.setSort(key),

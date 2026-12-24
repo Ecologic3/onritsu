@@ -58,6 +58,12 @@ class LibraryListsTest {
     }
 
     @Test
+    fun onlyListsWithoutAnOrderOfTheirOwnStartByTitle() {
+        val byTitle = (Page.Fixed.entries + listOf(Page.Playlist("1"), Page.Artist("a"), Page.Folder("f"))).filter { it.defaultSort == SortOrder.TITLE }
+        assertEquals(listOf<Page>(Page.Fixed.ALL, Page.Fixed.NEVER, Page.Fixed.PHONE), byTitle)
+    }
+
+    @Test
     fun summaryShowsCountLengthAndSize() {
         assertEquals("2 / 1:00:05 / 272 MB", songSummary(listOf(track("1").copy(durationMs = 3_600_000L, fileSize = 200_000_000L), track("2").copy(durationMs = 5_000L, fileSize = 71_600_000L))))
         assertEquals("999 MB", sizeText(999_400_000L))

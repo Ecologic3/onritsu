@@ -104,7 +104,11 @@ class Page {
   });
 
   private sorts = $state.raw<Record<string, SortKey | null>>({});
-  sort = $derived(this.sorts[this.id] ?? null);
+  /** Lists without an order of their own go by title. */
+  defaultSort = $derived<SortKey | null>(
+    this.route.tab === 'songs' || this.route.playlist === 'never-played' ? 'title' : null,
+  );
+  sort = $derived(this.sorts[this.id] ?? this.defaultSort);
 
   // Apart from the filter, so that typing does not sort again.
   private sorted = $derived.by<SongRow[]>(() => {

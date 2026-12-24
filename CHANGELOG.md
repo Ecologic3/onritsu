@@ -41,6 +41,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - New layout in the web app and the Android app, the same in both: playlists in the side menu, flat song rows with covers, a player bar with the full waveform, one Now playing screen. Both follow `docs/UI.md`.
 - Colors from the cover also tint the backgrounds.
 - Select several songs, sort and filter every list, save the queue as a playlist.
+- All songs, Never played and On this phone are sorted by title.
 - Back closes an open menu, dialog or Now playing first.
 - Close player stops the music and empties the queue. On Android the notification has the same button.
 

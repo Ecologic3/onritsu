@@ -102,7 +102,7 @@
     ><Icon name="select" /></button>
     {#if tab !== 'queue'}
       <button
-        class={['icon-btn', { on: page.sort }]}
+        class={['icon-btn', { on: page.sort !== page.defaultSort }]}
         aria-label="Sort"
         aria-haspopup="menu"
         onclick={(e) => openSortMenu(e.currentTarget)}

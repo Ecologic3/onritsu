@@ -25,6 +25,13 @@ enum class SortOrder(val label: String) {
     ADDED("Date added"),
 }
 
+/** Lists without an order of their own go by title. */
+val Page.defaultSort: SortOrder
+    get() = when (this) {
+        Page.Fixed.ALL, Page.Fixed.NEVER, Page.Fixed.PHONE -> SortOrder.TITLE
+        else -> SortOrder.DEFAULT
+    }
+
 /** A line of a song list. [index] is its place in the list without a filter or sort order. */
 data class SongItem(val key: String, val index: Int, val track: TrackEntity)
 

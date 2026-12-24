@@ -54,7 +54,9 @@ import app.onritsu.android.player.PlaySource
 import app.onritsu.android.player.PlaybackManager
 import app.onritsu.android.player.PlaybackUiState
 import app.onritsu.android.ui.Page
+import app.onritsu.android.ui.defaultSort
 import app.onritsu.android.ui.loadSmallCover
+import app.onritsu.android.ui.shownSongs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -238,7 +240,8 @@ class PlayPauseAction : ActionCallback {
             if (songs.isEmpty()) {
                 app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } else {
-                playList(songs, source = PlaySource(Page.Fixed.ALL.key, Page.Fixed.ALL.label))
+                val sorted = withContext(Dispatchers.Default) { shownSongs(songs, "", Page.Fixed.ALL.defaultSort).tracks }
+                playList(sorted, source = PlaySource(Page.Fixed.ALL.key, Page.Fixed.ALL.label))
             }
         }
 }

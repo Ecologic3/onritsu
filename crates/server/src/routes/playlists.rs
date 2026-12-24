@@ -1003,7 +1003,7 @@ fn smart_playlist_source(kind: &str) -> String {
         _ => format!(
             "{tracks}
              WHERE {VISIBLE} AND NOT EXISTS(SELECT 1 {PLAYS})
-             ORDER BY t.artist COLLATE NOCASE ASC, t.title COLLATE NOCASE ASC
+             ORDER BY t.title COLLATE NOCASE ASC, t.artist COLLATE NOCASE ASC
              LIMIT 200"
         ),
     }
@@ -1356,6 +1356,10 @@ mod tests {
         let (_, body) = f.call("GET", "/smart-playlists/never-played", Value::Null).await;
         let skipped = body["tracks"].as_array().unwrap().iter().find(|t| t["rel_path"] == "001.wav");
         assert_eq!(skipped.expect("a skipped track was never played")["play_count"], 0);
+
+        f.sql("UPDATE tracks SET artist = 'Zoe', title = '000 Aria' WHERE rel_path = '202.wav'", []);
+        let (_, body) = f.call("GET", "/smart-playlists/never-played", Value::Null).await;
+        assert_eq!(body["tracks"][0]["title"], "000 Aria");
     }
 
     #[tokio::test]

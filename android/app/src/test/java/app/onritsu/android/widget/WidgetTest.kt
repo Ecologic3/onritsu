@@ -97,7 +97,7 @@ class WidgetTest : PlayerHarness() {
     }
 
     @Test
-    fun playStartsAllSongsInTheirOrder() {
+    fun playStartsAllSongsByTitle() {
         songs("c", "a", "b")
         runBlocking {
             for ((id, artist) in listOf("c" to "Aimer", "a" to "Zutomayo", "b" to "ado")) {
@@ -106,7 +106,7 @@ class WidgetTest : PlayerHarness() {
         }
         tapPlay()
         waitFor("playback") { player?.isPlaying == true }
-        assertEquals(listOf("b", "c", "a"), playback.state.value.queue.map { it.id })
+        assertEquals(listOf("a", "b", "c"), playback.state.value.queue.map { it.id })
         assertEquals("All songs", playback.state.value.source?.name)
     }
 
