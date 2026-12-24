@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
 
-/** Compares icons and colors with the files of the web app, see docs/UI.md. */
+/** Compares icons and colors with the files of the web app. */
 class BlueprintTest {
     private fun web(name: String) = Json.parseToJsonElement(File("../../web/src/lib/$name").readText())
 

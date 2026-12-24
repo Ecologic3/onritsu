@@ -7,7 +7,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Accent rules of docs/UI.md. Colors are opaque ARGB ints, mixing is linear in sRGB. */
+/** The same accent rules as in the web app. Colors are opaque ARGB ints, mixing is linear in sRGB. */
 object AccentColor {
     private const val GRID = 16
     private const val DEFAULT_DARK = 0xFF4CC9F0.toInt()

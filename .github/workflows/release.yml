@@ -45,7 +45,7 @@ jobs:
             [ -n "${!name}" ] || missing+=("$name")
           done
           if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::Release stopped, nothing was published. Missing repository secrets: ${missing[*]}. See docs/PLAY_STORE_CHECKLIST.md, section 4."
+            echo "::error::Release stopped, nothing was published. Missing repository secrets: ${missing[*]}."
             exit 1
           fi
 

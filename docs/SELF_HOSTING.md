@@ -121,6 +121,18 @@ List only addresses that belong to your proxy. Anyone who connects from a truste
 
 Onritsu for Android accepts certificates from authorities you installed on the phone: Settings, search for "CA certificate", and install the root certificate of your authority. The certificate must name the host you enter in the app. Desktop browsers use the certificate store of the system or the browser. The Discord script takes the file in `ONRITSU_CA_FILE`.
 
+## Discord status on the desktop
+
+Create an API key with the scope `now_playing` in Settings:
+
+```bash
+ONRITSU_URL=https://music.example.com \
+ONRITSU_API_KEY=onr_key_... \
+python3 scripts/onritsu-presence.py
+```
+
+Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority, and `ONRITSU_MUSICBRAINZ=1` to look up covers on MusicBrainz. Without a cover, Discord shows the Onritsu logo.
+
 ## Environment Variables
 
 | Variable | Default | Purpose |

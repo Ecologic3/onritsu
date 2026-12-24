@@ -35,7 +35,7 @@ private const val ACCENT_CHANGE_MS = 600
 private val ACCENT_EASING = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
 
 /**
- * The colors of docs/UI.md. Everything follows [accent], which takes a moment to reach the color of
+ * The same colors as in the web app. Everything follows [accent], which takes a moment to reach the color of
  * the next cover, so read colors while drawing where a whole list would change with them.
  */
 @Stable

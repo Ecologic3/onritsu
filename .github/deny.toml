@@ -1,5 +1,5 @@
 # cargo deny --config .github/deny.toml check
-# The allow list is rule 2 in AGENTS.md. Everything else is an exception for one named crate.
+# The allow list is the one in CONTRIBUTING.md. Everything else is an exception for one named crate.
 
 [graph]
 all-features = true

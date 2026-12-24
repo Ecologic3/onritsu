@@ -40,3 +40,7 @@ Thumbs.db
 
 # Agent workspaces and private notes
 /.claude/
+/AGENTS.md
+/docs/PROGRESS.md
+/docs/UI.md
+/docs/PLAY_STORE_CHECKLIST.md
