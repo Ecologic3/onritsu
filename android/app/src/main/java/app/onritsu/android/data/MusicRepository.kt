@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import app.onritsu.android.TransferJobService
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
 import app.onritsu.android.data.api.ImporterJobDto
@@ -48,6 +49,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -354,8 +357,32 @@ class MusicRepository(
         prefs.readOnlyLibraries = outcome.readOnlyLibraries
         pushAll()
         val outdated = dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) }
-        downloadQueue.enqueue((outdated + unfinishedDownloads()).map { DownloadItem(it) })
+        downloadQueue.enqueue(outdated.map { DownloadItem(it) })
+        if (resumeDownloads()) TransferJobService.schedule(context)
         outcome.trackCount
+    }
+
+    /** True when there was something left to do. */
+    private suspend fun resumeDownloads(): Boolean {
+        if (!api.isConfigured()) return false
+        val open = unfinishedDownloads()
+        downloadQueue.enqueue(open.map { DownloadItem(it) })
+        return open.isNotEmpty()
+    }
+
+    fun hasUnfinishedDownloads(): Boolean =
+        api.isConfigured() && !sessionExpired.value && wantedDownloads.all().isNotEmpty()
+
+    /**
+     * Goes on with unfinished downloads and returns once nothing is transferred any more. True when
+     * something is left that needs another try later.
+     */
+    suspend fun runTransfers(onProgress: (downloads: TransferState, uploads: TransferState) -> Unit): Boolean {
+        resumeDownloads()
+        combine(downloads, uploads) { down, up -> down to up }
+            .takeWhile { (down, up) -> down.isActive || up.isActive }
+            .collect { (down, up) -> onProgress(down, up) }
+        return hasUnfinishedDownloads()
     }
 
     /** Songs that were still to be saved when the app was closed or the connection was lost. */
@@ -505,6 +532,7 @@ class MusicRepository(
                 rows.filter { it.key !in again } + fresh
             }
             uploadQueue.enqueue(items)
+            TransferJobService.schedule(context)
         }
     }
 
@@ -551,6 +579,7 @@ class MusicRepository(
         downloadsRequested.set(true)
         wantedDownloads.add(wanted.map { it.id })
         downloadQueue.enqueue(wanted.map { DownloadItem(it) })
+        TransferJobService.schedule(context)
     }
 
     fun cancelDownloads() {

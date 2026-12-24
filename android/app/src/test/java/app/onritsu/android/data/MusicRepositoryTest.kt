@@ -1,5 +1,7 @@
 package app.onritsu.android.data
 
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
 import android.net.Uri
 import app.onritsu.android.data.local.LocalTagEdit
 import kotlinx.coroutines.flow.StateFlow
@@ -235,5 +237,28 @@ class MusicRepositoryTest : AndroidDataTest() {
         val stored = File(context.filesDir, "imported_audio").listFiles()!!.associate { it.name to it.readText() }
         assertEquals(mapOf("song.mp3" to "one", "song (2).mp3" to "another"), stored)
         assertEquals(2, repository.allTracks.first().size)
+    }
+
+    @Test
+    fun transfersKeepAJobGoingUntilNothingIsLeft() = runBlocking {
+        signIn()
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        assertEquals(emptyList<JobInfo>(), scheduler.allPendingJobs)
+        repository.enqueueDownloads(listOf(dao.getTrackById("remote_a")!!))
+        assertTrue(scheduler.allPendingJobs.single().isUserInitiated)
+        assertFalse(repository.runTransfers { _, _ -> })
+        assertTrue(dao.getTrackById("remote_a")!!.isKeptFromServer)
+
+        // Out of reach: what is left is for the next run, which can be in a new process.
+        server.answer = { if (it.endsWith("/file")) 503 to "{}" else null }
+        repository.enqueueDownloads(listOf(dao.getTrackById("remote_b")!!))
+        val progress = mutableListOf<TransferState>()
+        assertTrue(repository.runTransfers { downloads, _ -> progress += downloads })
+        assertTrue(progress.all { it.isActive && it.total == 1 })
+        server.answer = { null }
+        val restarted = MusicRepository(context, repository.db, server.clientBuilder)
+        assertFalse(restarted.runTransfers { _, _ -> })
+        assertTrue(dao.getTrackById("remote_b")!!.isKeptFromServer)
+        assertFalse(restarted.hasUnfinishedDownloads())
     }
 }

@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Onritsu</string>
     <string name="close_player">Close player</string>
+    <string name="transfers">Downloads and uploads</string>
     <string name="widget_3x1">Onritsu 3x1</string>
     <string name="widget_4x1">Onritsu 4x1</string>
     <string name="widget_previous">Previous</string>
