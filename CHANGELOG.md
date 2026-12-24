@@ -38,7 +38,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 
 ### Interface
 
-- New layout in the web app and the Android app, the same in both: playlists in the side menu, flat song rows with covers, a player bar with the full waveform, one Now playing screen. Both follow `docs/UI.md`.
+- New layout in the web app and the Android app, the same in both: playlists in the side menu with Settings always at the bottom, flat song rows with covers, a player bar with the full waveform, one Now playing screen. Both follow `docs/UI.md`.
 - Colors from the cover also tint the backgrounds.
 - Select several songs, sort and filter every list, save the queue as a playlist.
 - All songs, Never played and On this phone are sorted by title.

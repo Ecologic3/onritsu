@@ -28,40 +28,41 @@
 {/snippet}
 
 <div class="brand"><Icon name="logo" />Onritsu</div>
-<nav class="scroll" aria-label="Menu">
-  <button class="link" disabled={!player.currentTrack} onclick={() => nav.open('now')}>
-    <Icon name="now" /><span>Now playing</span>
-  </button>
-  {@render link(
-    { tab: 'queue' },
-    'queue',
-    'Queue',
-    player.currentTrack ? `${player.index + 1} of ${player.entries.length}` : '',
-  )}
-  {@render link({ tab: 'add' }, 'add', 'Add music')}
-  {@render link({ tab: 'stats' }, 'stats', 'Stats')}
-
-  <h2 class="heading">
-    <span>Playlists</span>
-    <button class="icon-btn" aria-label="New playlist" onclick={() => void newPlaylist()}>
-      <Icon name="plus" />
+<nav aria-label="Menu">
+  <div class="scroll">
+    <button class="link" disabled={!player.currentTrack} onclick={() => nav.open('now')}>
+      <Icon name="now" /><span>Now playing</span>
     </button>
-  </h2>
-  {@render link({ tab: 'songs' }, 'all', 'All songs', library.songs ?? '')}
-  {@render link(playlist('favorites'), 'heart', SMART_PLAYLISTS.favorites, library.favorites ?? '')}
-  {#each library.playlists as own (own.id)}
-    {@render link(playlist(own.id), 'list', own.name, own.track_count)}
-  {/each}
-  {@render link(playlist('recently-added'), 'recent', SMART_PLAYLISTS['recently-added'])}
-  {@render link(playlist('most-played'), 'top', SMART_PLAYLISTS['most-played'])}
-  {@render link(playlist('never-played'), 'never', SMART_PLAYLISTS['never-played'])}
+    {@render link(
+      { tab: 'queue' },
+      'queue',
+      'Queue',
+      player.currentTrack ? `${player.index + 1} of ${player.entries.length}` : '',
+    )}
+    {@render link({ tab: 'add' }, 'add', 'Add music')}
+    {@render link({ tab: 'stats' }, 'stats', 'Stats')}
 
-  <h2 class="heading"><span>Browse</span></h2>
-  {@render link({ tab: 'artists' }, 'artist', 'Artists')}
-  {@render link({ tab: 'albums' }, 'album', 'Albums')}
-  {@render link({ tab: 'folders' }, 'folder', 'Folders')}
-  <div class="gap"></div>
-  {@render link({ tab: 'settings' }, 'gear', 'Settings')}
+    <h2 class="heading">
+      <span>Playlists</span>
+      <button class="icon-btn" aria-label="New playlist" onclick={() => void newPlaylist()}>
+        <Icon name="plus" />
+      </button>
+    </h2>
+    {@render link({ tab: 'songs' }, 'all', 'All songs', library.songs ?? '')}
+    {@render link(playlist('favorites'), 'heart', SMART_PLAYLISTS.favorites, library.favorites ?? '')}
+    {#each library.playlists as own (own.id)}
+      {@render link(playlist(own.id), 'list', own.name, own.track_count)}
+    {/each}
+    {@render link(playlist('recently-added'), 'recent', SMART_PLAYLISTS['recently-added'])}
+    {@render link(playlist('most-played'), 'top', SMART_PLAYLISTS['most-played'])}
+    {@render link(playlist('never-played'), 'never', SMART_PLAYLISTS['never-played'])}
+
+    <h2 class="heading"><span>Browse</span></h2>
+    {@render link({ tab: 'artists' }, 'artist', 'Artists')}
+    {@render link({ tab: 'albums' }, 'album', 'Albums')}
+    {@render link({ tab: 'folders' }, 'folder', 'Folders')}
+  </div>
+  <div class="settings">{@render link({ tab: 'settings' }, 'gear', 'Settings')}</div>
 </nav>
 
 <style>
@@ -78,7 +79,17 @@
   }
   nav {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .scroll {
+    flex: 1;
     padding-bottom: 12px;
+  }
+  .settings {
+    padding-block: 6px;
+    border-top: 1px solid var(--line);
   }
   .link {
     --icon: 19px;
@@ -127,9 +138,6 @@
   .heading .icon-btn {
     height: 38px;
   }
-  .gap {
-    height: 12px;
-  }
 
   @media (max-width: 860px) {
     .heading .icon-btn {
@@ -138,6 +146,9 @@
     .link {
       --icon: 21px;
       height: 46px;
+    }
+    .settings {
+      padding-bottom: calc(6px + env(safe-area-inset-bottom));
     }
   }
 </style>

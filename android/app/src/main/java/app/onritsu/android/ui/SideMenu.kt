@@ -2,10 +2,10 @@ package app.onritsu.android.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -124,8 +124,10 @@ internal fun SideMenu(shell: Shell, width: Dp) {
             page(Page.Fixed.ARTISTS)
             page(Page.Fixed.ALBUMS)
             page(Page.Fixed.FOLDERS)
-            item(key = "gap") { Spacer(Modifier.height(12.dp)) }
-            page(Page.Fixed.SETTINGS)
+        }
+        val settings = Page.Fixed.SETTINGS
+        Box(Modifier.lineAbove(colors).padding(vertical = 6.dp)) {
+            MenuRow(settings.icon, settings.label, onClick = { shell.open(settings) }, isOpen = open == settings.key)
         }
     }
 }

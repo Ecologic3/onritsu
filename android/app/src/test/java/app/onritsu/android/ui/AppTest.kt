@@ -53,6 +53,14 @@ class AppTest : UiHarness() {
     }
 
     @Test
+    fun settingsStayInViewBelowManyPlaylists() {
+        runBlocking { repeat(30) { app.repository.createPlaylist("List $it").getOrThrow() } }
+        launch()
+        openPage("Settings")
+        await("Appearance")
+    }
+
+    @Test
     fun theSelectionCountsOnlyWhatTheFilterShows() {
         serverSongs("one", "two", "three")
         launch()
