@@ -101,6 +101,8 @@ class FakeAudioContext {
 }
 
 const store = new Map<string, string>();
+/** Added once to the window, when the player makes its audio elements. */
+const listeners = new Map<string, () => void>();
 const requests: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
 let respond: (url: string) => Response;
 
@@ -135,7 +137,7 @@ beforeEach(() => {
   vi.stubGlobal('Audio', FakeAudio);
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('window', globalThis);
-  vi.stubGlobal('addEventListener', () => {});
+  vi.stubGlobal('addEventListener', (type: string, run: () => void) => listeners.set(type, run));
   vi.stubGlobal('removeEventListener', () => {});
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('document', {
@@ -162,6 +164,7 @@ afterEach(async () => {
   if (player.shuffle) player.toggleShuffle();
   player.repeat = 'off';
   player.setCrossfade(0);
+  player.applyEqPreset('Flat');
   await flush();
   requests.length = 0;
   vi.useRealTimers();
@@ -402,5 +405,172 @@ describe('a transcode that is still being written', () => {
     active().fire('loadedmetadata');
     expect(player.currentTrack!.id).toBe('t1');
     expect(active().currentTime).toBe(0);
+  });
+});
+
+const plays = () =>
+  sent('/plays').flatMap((r) => (r.body as { plays: Array<Record<string, unknown>> }).plays);
+
+describe('plays', () => {
+  it('closing the player is neither a skip nor a completed play', async () => {
+    player.playList(list(2, 60), 0);
+    await flush();
+    active().duration = 60;
+    active().playTo(20);
+    player.clearQueue();
+    await flush();
+    expect(plays()).toMatchObject([{ track_id: 't0', completed: false, skipped: false }]);
+  });
+
+  it('counts a short song that is crossfaded', async () => {
+    player.setCrossfade(12);
+    player.playList(list(2, 15), 0);
+    await flush();
+    active().duration = 15;
+    active().fire('loadedmetadata');
+    active().playTo(6);
+    await flush();
+    expect(player.currentTrack?.id).toBe('t1');
+    expect(plays()).toMatchObject([{ track_id: 't0', completed: true, skipped: false }]);
+  });
+
+  it('starting the current song again is not a skip', async () => {
+    player.playList(list(2, 60), 0);
+    await flush();
+    active().duration = 60;
+    active().playTo(20);
+    player.playIndex(0);
+    await flush();
+    expect(plays()).toEqual([]);
+    expect(active().currentTime).toBe(0);
+    expect(player.playing).toBe(true);
+  });
+});
+
+describe('the end', () => {
+  it('of the queue waits at its first song', async () => {
+    player.playList(list(2), 0);
+    await flush();
+    await finishTrack();
+    await finishTrack();
+    expect(player.playing).toBe(false);
+    expect(player.currentTrack?.id).toBe('t0');
+  });
+
+  it('of the song, as the sleep timer, waits at the next one', async () => {
+    player.playList(list(3), 0);
+    await flush();
+    player.setSleepTimer('end');
+    await finishTrack();
+    expect(player.playing).toBe(false);
+    expect(player.currentTrack?.id).toBe('t1');
+    expect(player.sleepEndOfTrack).toBe(false);
+  });
+
+  it('removing the last song while it plays goes to the first, paused', async () => {
+    player.playList(list(3), 2);
+    await flush();
+    player.removeFromQueue(2);
+    await flush();
+    expect(player.currentTrack?.id).toBe('t0');
+    expect(player.playing).toBe(false);
+  });
+});
+
+describe('a broken song', () => {
+  const breakSong = async () => {
+    const deck = active();
+    deck.error = { code: 4 };
+    deck.fire('error');
+    await flush();
+  };
+
+  it('is skipped, but not for ever', async () => {
+    player.playList(list(20), 0);
+    await flush();
+    for (let i = 0; i < 9; i++) await breakSong();
+    expect(player.currentTrack?.id).toBe('t5');
+    expect(player.playing).toBe(false);
+    expect(player.error).toBe('This song cannot be played');
+    for (const deck of decks()) deck.error = null;
+  });
+
+  it('is not skipped while the server is away', async () => {
+    player.playList(list(3), 0);
+    await flush();
+    respond = () => new Response('{}', { status: 502 });
+    await breakSong();
+    expect(player.currentTrack?.id).toBe('t0');
+    active().error = null;
+  });
+});
+
+describe('even volume', () => {
+  const gains = () =>
+    (player as unknown as { evenGainNodes: Array<{ gain: FakeParam }>; activeDeck: number });
+
+  it('takes the highest raised band off a boost', async () => {
+    player.playList([track('a', 60, 6)], 0);
+    await flush();
+    const db = () => 20 * Math.log10(gains().evenGainNodes[gains().activeDeck].gain.value);
+    expect(db()).toBeCloseTo(6);
+    player.applyEqPreset('Bass Boost');
+    expect(db()).toBeCloseTo(1);
+    player.setEqEnabled(false);
+    expect(db()).toBeCloseTo(6);
+  });
+});
+
+describe('closing the page', () => {
+  it('stops now playing and brings the queue back, paused, as the same play', async () => {
+    const songs = list(4, 60);
+    player.toggleShuffle();
+    player.playList(songs, 1);
+    player.source = { page: '/', name: 'All songs' };
+    await flush();
+    active().duration = 60;
+    active().playTo(20);
+    const order = player.queue.map((t) => t.id);
+    requests.length = 0;
+    listeners.get('pagehide')!();
+    const [play] = plays();
+    expect(sent('/now-playing')[0].body).toMatchObject({ track_id: 't1', playing: false });
+
+    // A new page has the stored queue and nothing else.
+    const key = [...store.keys()].find((k) => k.startsWith('onritsu.queue.'))!;
+    const saved = store.get(key)!;
+    player.clearSession();
+    expect(store.has(key)).toBe(false);
+    store.set(key, saved);
+    await flush();
+    requests.length = 0;
+    respond = (url) => new Response(JSON.stringify(url.includes('/tracks?') ? { tracks: songs, total: 4 } : {}));
+    player.startSession('u1');
+    await flush();
+    expect(player.queue.map((t) => t.id)).toEqual(order);
+    expect(player.currentTrack?.id).toBe('t1');
+    expect(player.source?.name).toBe('All songs');
+    expect(player.playing).toBe(false);
+    active().duration = 60;
+    active().fire('loadedmetadata');
+    expect(player.currentTime).toBe(20);
+    expect(sent('/now-playing').filter((r) => r.method === 'POST')).toHaveLength(0);
+
+    player.togglePlay();
+    await flush();
+    active().playTo(40);
+    player.next();
+    await flush();
+    // The same event may be sent twice, a second one would be a second play.
+    expect(plays().every((p) => p.id === play.id)).toBe(true);
+  });
+
+  it('does not bring back the queue of someone who signed out', async () => {
+    player.playList(list(2), 0);
+    await flush();
+    player.clearSession();
+    player.startSession('u1');
+    await flush();
+    expect(player.queue).toEqual([]);
   });
 });

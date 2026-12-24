@@ -12,6 +12,7 @@
   import { library } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
   import { countOf } from '../lib/songs';
+  import { decodeText } from '../lib/text';
   import { ui } from '../lib/ui.svelte';
   import Dialog from './Dialog.svelte';
 
@@ -194,7 +195,7 @@
     if (!file) return;
     unmatched = [];
     try {
-      const content = await file.text();
+      const content = decodeText(new Uint8Array(await file.arrayBuffer()));
       const name = await ui.prompt('Import playlist', 'Import', file.name.replace(/\.m3u8?$/i, ''));
       if (!name) return;
       const res = await api.importM3u8(name, content);

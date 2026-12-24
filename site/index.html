@@ -73,12 +73,12 @@
           <div class="hero-head">
             <h1>Your music, without the monthly bill.</h1>
             <p class="hero-lead">
-              Onritsu plays the music files you own. On the phone alone, or from a small server at home that your phone and every browser share. Free, open source, no ads, no tracking.
+              Onritsu plays the music files you own, on an Android phone alone or from your own server to the phone and the browser. It is free and open source, without ads or tracking.
             </p>
             <div class="hero-cta">
               <a class="btn btn-lg btn-astra" href="#quickstart">
                 <canvas class="astra-canvas" aria-hidden="true"></canvas>
-                <span class="astra-label">Get Started</span>
+                <span class="astra-label">Install</span>
               </a>
               <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Android App</a>
               <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
@@ -222,7 +222,7 @@
             </div>
             <div>
               <dt>Files that go missing</dt>
-              <dd>If a disk is not mounted, nothing is deleted. Playlists, favorites and plays come back with the files, also after you rename or move them.</dd>
+              <dd>If a disk is not mounted, nothing is deleted. Playlists, favorites and plays come back with the files. You can also rename and move files inside the music folder.</dd>
             </div>
             <div>
               <dt>Getting music in</dt>
@@ -238,7 +238,7 @@
           <table class="plain">
             <tbody>
               <tr><th scope="row">Phone</th><td>Android 8.0 or newer. No Google account and no server needed.</td></tr>
-              <tr><th scope="row">Browser</th><td>A current one, on any system. The web app can be installed like an app.</td></tr>
+              <tr><th scope="row">Browser</th><td>A current one, on any system. With HTTPS the web app can be installed like an app.</td></tr>
               <tr><th scope="row">Server (optional)</th><td>Linux on x86-64 or ARM64, with Docker or as a single program next to <code>ffmpeg</code>. The database is one SQLite file, there is nothing else to run.</td></tr>
               <tr><th scope="row">Memory</th><td>About 90 MB for the server with 20,000 songs in use. <code>ffmpeg</code> needs some more while it measures or converts a song.</td></tr>
               <tr><th scope="row">Music</th><td>FLAC, MP3, Opus, Ogg Vorbis, M4A, AAC, WAV, WebM</td></tr>
@@ -376,13 +376,16 @@ MUSIC_DIR=/srv/media/music docker compose up -d
             </div>
             <div class="term-panel" data-panel="binary">
               <h3 class="term-title">From source</h3>
-              <pre class="term-pre"><code><span class="when-public">git clone https://github.com/Ecologic3/onritsu.git</span><span class="when-soon"># Source code: coming soon</span>
+              <pre class="term-pre"><code># Needs Rust, Node.js 22 and ffmpeg
+<span class="when-public">git clone https://github.com/Ecologic3/onritsu.git</span><span class="when-soon"># Source code: coming soon</span>
 cd onritsu
 
 npm --prefix web ci &amp;&amp; npm --prefix web run build
 cargo build --release --locked -p onritsu-server
 
-ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server</code></pre>
+ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server
+
+# Open http://127.0.0.1:8080</code></pre>
             </div>
           </div>
         </div>
@@ -398,7 +401,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server</code></pre>
             </div>
             <div>
               <dt>Is there an iPhone app?</dt>
-              <dd>No. The web app of your own server should run in its browser, but nobody has tested that yet.</dd>
+              <dd>No. The web app should work in the iPhone's browser, but it is untested.</dd>
             </div>
             <div>
               <dt>Does it change my files?</dt>
@@ -410,7 +413,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server</code></pre>
             </div>
             <div>
               <dt>What does it send, and where?</dt>
-              <dd>By default nothing except to your own server. Three things go further, and only after you turn them on: lyrics from LRCLIB, covers from MusicBrainz, and the Discord status. The <a href="/privacy">privacy policy</a> lists what each of them sends.</dd>
+              <dd>By default nothing except to your own server. Three things go further, and only after you turn them on: lyrics from LRCLIB, covers from MusicBrainz, and the Discord status. If an admin adds an import service, your searches and links there go to that service. The <a href="/privacy">privacy policy</a> lists what each of them sends.</dd>
             </div>
             <div>
               <dt>What does it not do?</dt>

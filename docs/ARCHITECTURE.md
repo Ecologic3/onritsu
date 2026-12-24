@@ -47,11 +47,11 @@ Everything except `/health`, `/setup/status`, `/setup`, `/auth/login` and `/auth
 
 ### Errors
 
-Errors are JSON, `{"error": "<code>"}`, with extra fields where listed below.
+Errors are JSON, `{"error": "<code>"}`, with extra fields where listed below. A request body that cannot be parsed gets 400 or 422 with plain text, and some 404 and 405 answers have no body.
 
 | Status | Meaning |
 | --- | --- |
-| 401 | No valid session. Nothing else returns 401. |
+| 401 | No valid session, or `invalid_credentials` from `POST /auth/login` |
 | 403 | Signed in, but not allowed. `insufficient_scope`: the token does not cover this request. |
 | 409 | Conflict, for example `library_unavailable` |
 | 413 | `payload_too_large` |
@@ -93,7 +93,7 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET /tracks/{id}/file`: original file for offline copies
 - `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated
 - `GET /tracks/{id}/waveform`: 120 values from 0 to 1. 404 `waveform_unavailable` if the file has none, 503 `waveform_busy` with `Retry-After` while other files are analyzed.
-- `GET /tracks/{id}/lyrics?allow_lrclib=true|false`: local `.lrc` or `.txt`, then LRCLIB if the client allows it
+- `GET /tracks/{id}/lyrics?allow_lrclib=true|false`: local `.lrc` or `.txt`, then LRCLIB if the client allows it. A positive `[offset:ms]` shows the lines earlier, time stamps of single words are left out.
 
 ### Playlists, stats and presence
 
@@ -102,10 +102,13 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `POST /playlists/import-m3u8`: `matched`, `unmatched` and up to 200 `unmatched_entries`
 - `GET /smart-playlists`, `GET /smart-playlists/{kind}`: `most-played`, `recently-added`, `never-played`, `favorites`
 - `POST/DELETE /favorites/{track_id}`
-- `POST /plays`: batches, safe to send twice
+- `POST /plays`: batches, safe to send twice. Both apps send a play when it lasted at least 8 seconds of real time. `completed` means the song ran to its end, also when it fades into the next one. `skipped` means another song was started before that. Closing the player, the page or the app is neither.
 - `GET /stats?range=week|month|year|all&tz_offset_minutes=60`: daily buckets use the given offset, in minutes east of UTC. Skipped plays do not count as plays and are returned as `skipped_plays`.
 - `GET /stats/tracks/{id}`
 - `GET/POST /now-playing`: includes `public_cover_url`. `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
+
+- `GET/POST /importers`, `DELETE /importers/{id}` (adding and removing: admins): `name`, `base_url`, `shared_secret`, `enabled`
+- `GET /importers/{id}/capabilities`, `/importers/{id}/search?q=`, `/importers/{id}/jobs`, `POST /importers/{id}/import` with `library_id` and `id` or `url`. 502 if the importer does not answer, 403 `cannot_write_to_library`.
 
 ### HTTP Sidecar Importer protocol
 

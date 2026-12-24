@@ -9,10 +9,13 @@ import {
   mapTracks,
   moveEntry,
   nextOrder,
+  packOrder,
   previousOrder,
   removeAt,
   shuffleOrder,
+  unpackOrder,
   unshuffleOrder,
+  type PackedOrder,
   type PlayOrder,
 } from './playOrder';
 import { PlayOutbox, newEventId, type PlayEvent } from './playOutbox';
@@ -37,6 +40,8 @@ export const EQ_PRESETS: Record<string, number[]> = {
 
 const PRELOAD_SECS = 12;
 const MIN_LISTENED_MS = 8000;
+/** Songs in a row that cannot be played before the player gives up. */
+const MAX_BROKEN = 5;
 
 function readStoredBool(key: string, fallback: boolean): boolean {
   try {
@@ -69,6 +74,15 @@ function readStoredQuality(): StreamQuality {
   return 'original';
 }
 
+function readStoredRepeat(): RepeatMode {
+  try {
+    const v = localStorage.getItem('onritsu.repeat');
+    return v === 'all' || v === 'one' ? v : 'off';
+  } catch {
+    return 'off';
+  }
+}
+
 function readStoredEq(): number[] {
   try {
     const raw = localStorage.getItem('onritsu.eq.bands');
@@ -83,6 +97,14 @@ function readStoredEq(): number[] {
   return [...EQ_PRESETS.Flat];
 }
 
+/** What a reload of the page must not lose. */
+interface SavedQueue {
+  order: PackedOrder;
+  source: PlaySource | null;
+  time: number;
+  counted: boolean;
+}
+
 interface Crossfade {
   from: number;
   to: number;
@@ -93,7 +115,7 @@ interface Crossfade {
 }
 
 class PlayerStore {
-  private order = $state.raw<PlayOrder<Track>>(emptyOrder());
+  private order = $state.raw<PlayOrder<Track>>(emptyOrder(readStoredBool('onritsu.shuffle', false)));
   entries = $derived(this.order.entries);
   queue = $derived(this.entries.map((e) => e.track));
   index = $derived(this.order.index);
@@ -105,7 +127,7 @@ class PlayerStore {
   duration = $state<number>(0);
   volume = $state<number>(readStoredNumber('onritsu.volume', 0.85, 0, 1));
   muted = $state<boolean>(false);
-  repeat = $state<RepeatMode>('off');
+  repeat = $state<RepeatMode>(readStoredRepeat());
   speed = $state<number>(readStoredNumber('onritsu.speed', 1.0, 0.5, 2.0));
   evenVolume = $state<boolean>(readStoredBool('onritsu.even', true));
   eqEnabled = $state<boolean>(readStoredBool('onritsu.eq.enabled', false));
@@ -133,6 +155,7 @@ class PlayerStore {
   private fade: Crossfade | null = null;
   private preloadedId: string | null = null;
   private reloadSeq = 0;
+  private broken = 0;
   // A seek that waits for the source to become seekable.
   private wantedTime: number | null = null;
   // What plays after the current track. Only valid for the order and repeat mode it was made from.
@@ -144,12 +167,15 @@ class PlayerStore {
 
   // Set while signed in. Nothing is sent to the server without it.
   private outbox: PlayOutbox | null = null;
+  private queueKey: string | null = null;
   private reportTimer: number | null = null;
 
   // Play tracking
   private playSessionStartedAt = 0;
   private listenedMs = 0;
   private lastTickMs = 0;
+  /** The play was sent when the page closed. Going on after a reload is the same play. */
+  private counted = false;
   private sleepInterval: number | null = null;
 
   private get activeAudio(): HTMLAudioElement {
@@ -173,6 +199,7 @@ class PlayerStore {
         const now = performance.now();
         if (!el.paused && this.lastTickMs > 0) {
           this.listenedMs += Math.min(2000, now - this.lastTickMs);
+          this.broken = 0;
         }
         this.lastTickMs = now;
         this.currentTime = el.currentTime || 0;
@@ -219,6 +246,7 @@ class PlayerStore {
         this.error = 'This song cannot be played';
         void this.reportNowPlaying(false);
         this.updateMediaSessionState();
+        if (!el.paused) void this.skipBroken();
       });
 
       return el;
@@ -230,24 +258,104 @@ class PlayerStore {
     this.initAudioGraph(a, b);
     this.setupMediaSession();
     window.addEventListener('pagehide', this.handlePageHide);
+    window.addEventListener('visibilitychange', this.saveQueue);
     return this.decks;
   }
 
   private handlePageHide = () => {
     const event = this.storePlayEvent(false, false);
-    if (!event) return;
+    if (event) {
+      this.counted = true;
+      this.sendLast('/api/v1/plays', { plays: [event] });
+    }
+    if (this.playing && this.outbox) {
+      this.sendLast('/api/v1/now-playing', this.nowPlaying(false));
+    }
+    this.saveQueue();
+  };
+
+  /** Sends something while the page closes. */
+  private sendLast(url: string, body: unknown) {
     try {
-      void fetch('/api/v1/plays', {
+      void fetch(url, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plays: [event] }),
+        body: JSON.stringify(body),
         keepalive: true,
       }).catch(() => {});
     } catch {
       // ignore unload errors
     }
+  }
+
+  private saveQueue = () => {
+    if (!this.queueKey || !this.currentTrack) return;
+    const saved: SavedQueue = {
+      order: packOrder(this.order),
+      source: this.source,
+      time: this.currentTime,
+      counted: this.counted,
+    };
+    try {
+      localStorage.setItem(this.queueKey, JSON.stringify(saved));
+    } catch {
+      // ignore
+    }
   };
+
+  private forgetQueue() {
+    try {
+      if (this.queueKey) localStorage.removeItem(this.queueKey);
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Brings the queue back as it was when the page closed, paused. */
+  private async restoreQueue() {
+    const key = this.queueKey;
+    let saved: SavedQueue | null = null;
+    try {
+      saved = JSON.parse((key && localStorage.getItem(key)) || 'null');
+    } catch {
+      // ignore
+    }
+    if (!saved?.order?.ids.length) return;
+    const tracks = await api.allTracks().catch(() => null);
+    if (!tracks || key !== this.queueKey || this.currentTrack) return;
+    const order = unpackOrder(saved.order, tracks);
+    if (!order) return;
+    this.source = saved.source;
+    // Nothing plays yet, so load little and leave alone what another device reports.
+    this.ensureAudio()[this.activeDeck].preload = 'metadata';
+    this.startTrack(order, false, false);
+    this.counted = saved.counted;
+    const { time } = saved;
+    const request = this.reloadSeq;
+    this.currentTime = time;
+    this.activeAudio.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (request === this.reloadSeq && this.activeAudio.currentTime === 0) this.seek(time);
+      },
+      { once: true },
+    );
+  }
+
+  /** Goes on with the next song, unless the server or the connection is the reason. */
+  private async skipBroken() {
+    const request = this.reloadSeq;
+    const reachable = await api.me().then(
+      () => true,
+      () => false,
+    );
+    if (!reachable || request !== this.reloadSeq || this.playing || this.broken >= MAX_BROKEN) return;
+    const next = this.planNext();
+    if (!next) return;
+    this.broken += 1;
+    this.startTrack(next, true);
+  }
 
   private handleOnline = () => {
     void this.outbox?.send();
@@ -305,12 +413,20 @@ class PlayerStore {
     }
   }
 
-  private applyEvenVolumeForTrack(track: Track | null, deckIdx = this.activeDeck) {
+  private applyEvenVolumeForTrack(track: Track | null, deckIdx = this.activeDeck, atOnce = false) {
     const node = this.evenGainNodes?.[deckIdx];
     if (!node) return;
-    const db = this.evenVolume && track?.replay_gain_db != null ? track.replay_gain_db : 0;
+    let db = this.evenVolume && track?.replay_gain_db != null ? track.replay_gain_db : 0;
+    // The gain already leaves the peak below full scale, a raised band on top of it would clip.
+    if (db > 0 && this.eqEnabled) db = Math.max(0, db - Math.max(0, ...this.eqBands));
     const linear = Math.pow(10, db / 20);
-    node.gain.setTargetAtTime(linear, this.audioCtx?.currentTime ?? 0, 0.04);
+    const now = this.audioCtx?.currentTime ?? 0;
+    if (atOnce) {
+      node.gain.cancelScheduledValues(now);
+      node.gain.setValueAtTime(linear, now);
+    } else {
+      node.gain.setTargetAtTime(linear, now, 0.04);
+    }
   }
 
   private updateMediaSessionState() {
@@ -390,7 +506,7 @@ class PlayerStore {
 
   private storePlayEvent(completed: boolean, skipped: boolean): PlayEvent | null {
     const track = this.currentTrack;
-    if (!track || !this.outbox || this.listenedMs < MIN_LISTENED_MS) return null;
+    if (!track || !this.outbox || this.counted || this.listenedMs < MIN_LISTENED_MS) return null;
     const event: PlayEvent = {
       id: newEventId(),
       track_id: track.id,
@@ -421,15 +537,17 @@ class PlayerStore {
   private reportNowPlaying(playing: boolean): Promise<void> {
     this.cancelReport();
     if (!this.outbox) return Promise.resolve();
-    return api
-      .postNowPlaying({
-        track_id: this.currentTrack?.id ?? null,
-        position_ms: Math.round(this.currentTime * 1000),
-        speed: this.speed,
-        playing,
-        source: 'web',
-      })
-      .catch(() => {});
+    return api.postNowPlaying(this.nowPlaying(playing)).catch(() => {});
+  }
+
+  private nowPlaying(playing: boolean) {
+    return {
+      track_id: this.currentTrack?.id ?? null,
+      position_ms: Math.round(this.currentTime * 1000),
+      speed: this.speed,
+      playing,
+      source: 'web',
+    };
   }
 
   // Seeking and the speed slider change many times a second.
@@ -490,17 +608,21 @@ class PlayerStore {
    * Loads the current track again, at the wanted position or where it plays by then. The old source
    * plays on until the server has the whole file, because a transcode cannot seek while it grows.
    */
-  private async reloadSource() {
+  private async reloadSource(autoplay = false) {
     const track = this.currentTrack;
     if (!track || !this.decks) return;
     const request = ++this.reloadSeq;
     const url = api.streamUrl(track.id, this.streamQuality);
     const res = await fetch(url, { headers: { Range: 'bytes=0-0' } }).catch(() => null);
-    if (!res?.ok || request !== this.reloadSeq) return;
+    if (request !== this.reloadSeq) return;
+    if (!res?.ok) {
+      if (autoplay) this.error = res ? 'This song cannot be played' : 'Unable to reach the server';
+      return;
+    }
 
     const el = this.activeAudio;
     const resumeAt = this.wantedTime ?? (el.currentTime || this.currentTime);
-    const wasPlaying = this.playing || !el.paused;
+    const wasPlaying = autoplay || this.playing || !el.paused;
     this.wantedTime = null;
     el.src = url;
     el.defaultPlaybackRate = this.speed;
@@ -569,12 +691,15 @@ class PlayerStore {
       sb.src = api.streamUrl(nextTrack.id, this.streamQuality);
       sb.load();
       this.preloadedId = nextTrack.id;
+      this.applyEvenVolumeForTrack(nextTrack, 1 - this.activeDeck, true);
       this.refreshReplayGainIfMissing(nextTrack);
     }
 
-    // Trigger smooth crossfade if configured and within fade window.
+    // Starts the crossfade.
     if (this.crossfadeSecs > 0 && remaining <= this.crossfadeSecs && this.deckGains && !sb.error) {
       const seconds = Math.min(this.crossfadeSecs, Math.max(0.3, remaining));
+      // The rest of the song is still heard while it fades out.
+      this.listenedMs += seconds * 1000;
       this.flushPlayEvent(true, false);
       sb.currentTime = 0;
       this.switchDeck(next);
@@ -650,6 +775,7 @@ class PlayerStore {
     this.error = null;
     this.playSessionStartedAt = Math.floor(Date.now() / 1000);
     this.listenedMs = 0;
+    this.counted = false;
     this.preloadedId = null;
     this.reloadSeq += 1;
     this.wantedTime = null;
@@ -661,7 +787,7 @@ class PlayerStore {
     this.loadLyrics(track.id);
   }
 
-  private startTrack(order: PlayOrder<Track>, autoplay: boolean) {
+  private startTrack(order: PlayOrder<Track>, autoplay: boolean, report = true) {
     this.ensureAudio();
     this.endFade();
     this.standbyAudio.pause();
@@ -676,7 +802,7 @@ class PlayerStore {
     this.playing = false;
     this.beginTrack(order);
     if (autoplay) this.play();
-    else void this.reportNowPlaying(false);
+    else if (report) void this.reportNowPlaying(false);
   }
 
   private play() {
@@ -688,6 +814,7 @@ class PlayerStore {
       void this.standbyAudio.play().catch(() => {});
     }
     const el = this.activeAudio;
+    el.preload = 'auto';
     void el.play().catch((err: unknown) => {
       // A newer source or pause() interrupts play(); a broken source fires its own error event.
       const name = err instanceof Error ? err.name : '';
@@ -720,7 +847,7 @@ class PlayerStore {
   }
 
   clearQueue() {
-    this.flushPlayEvent(false, true);
+    this.flushPlayEvent(false, false);
     this.setSleepTimer(null);
     this.resetPlayback();
     void this.reportNowPlaying(false);
@@ -738,6 +865,11 @@ class PlayerStore {
 
   playIndex(idx: number) {
     if (idx < 0 || idx >= this.order.entries.length) return;
+    if (idx === this.order.index) {
+      this.seek(0);
+      if (!this.playing) this.togglePlay();
+      return;
+    }
     this.flushPlayEvent(false, true);
     this.startTrack(jumpTo(this.order, idx), true);
   }
@@ -757,7 +889,7 @@ class PlayerStore {
     const next =
       rest.index < rest.entries.length ? rest : nextOrder(rest, this.repeat === 'all');
     if (next) this.startTrack(next, this.playing);
-    else this.startTrack({ ...rest, index: rest.entries.length - 1 }, false);
+    else this.startTrack({ ...rest, index: 0, played: [] }, false);
   }
 
   moveQueueItem(from: number, to: number) {
@@ -766,7 +898,9 @@ class PlayerStore {
 
   togglePlay() {
     if (!this.currentTrack) return;
-    if (this.activeAudio.paused) this.play();
+    // A source that failed never plays again.
+    if (this.activeAudio.error) void this.reloadSource(true);
+    else if (this.activeAudio.paused) this.play();
     else this.pause();
   }
 
@@ -870,6 +1004,7 @@ class PlayerStore {
     this.eqFilters.forEach((f, idx) => {
       f.gain.value = enabled ? this.eqBands[idx] : 0;
     });
+    this.applyEvenVolumeForTrack(this.currentTrack);
   }
 
   setEqBand(idx: number, gainDb: number) {
@@ -886,6 +1021,7 @@ class PlayerStore {
     if (this.eqFilters[idx]) {
       this.eqFilters[idx].gain.value = this.eqEnabled ? clamped : 0;
     }
+    this.applyEvenVolumeForTrack(this.currentTrack);
   }
 
   applyEqPreset(name: string) {
@@ -933,10 +1069,20 @@ class PlayerStore {
 
   toggleShuffle() {
     this.order = this.shuffle ? unshuffleOrder(this.order) : shuffleOrder(this.order);
+    try {
+      localStorage.setItem('onritsu.shuffle', this.shuffle ? '1' : '0');
+    } catch {
+      // ignore
+    }
   }
 
   cycleRepeat() {
     this.repeat = this.repeat === 'off' ? 'all' : this.repeat === 'all' ? 'one' : 'off';
+    try {
+      localStorage.setItem('onritsu.repeat', this.repeat);
+    } catch {
+      // ignore
+    }
   }
 
   next() {
@@ -958,10 +1104,10 @@ class PlayerStore {
     this.startTrack(previous, true);
   }
 
+  /** Stops after the current song. Play goes on with the next one, or from the start. */
   private stopAtEnd() {
-    this.playing = false;
-    void this.reportNowPlaying(false);
-    this.updateMediaSessionState();
+    const next = this.planNext() ?? { ...this.order, index: 0, played: [] };
+    this.startTrack(next, false);
   }
 
   private onTrackEnded() {
@@ -975,6 +1121,7 @@ class PlayerStore {
     if (this.repeat === 'one') {
       this.playSessionStartedAt = Math.floor(Date.now() / 1000);
       this.listenedMs = 0;
+      this.counted = false;
       this.seek(0);
       this.play();
       return;
@@ -1012,6 +1159,8 @@ class PlayerStore {
   startSession(userId: string) {
     this.outbox?.close();
     this.outbox = new PlayOutbox(userId);
+    this.queueKey = `onritsu.queue.${userId}`;
+    void this.restoreQueue();
     window.addEventListener('online', this.handleOnline);
     void this.outbox.send();
   }
@@ -1031,10 +1180,12 @@ class PlayerStore {
     window.removeEventListener('online', this.handleOnline);
     this.setSleepTimer(null);
     this.resetPlayback();
+    this.queueKey = null;
   }
 
   private resetPlayback() {
     this.cancelReport();
+    this.forgetQueue();
     this.order = emptyOrder(this.shuffle);
     this.source = null;
     this.planned = null;

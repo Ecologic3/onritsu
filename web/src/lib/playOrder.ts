@@ -210,3 +210,42 @@ export function mapTracks<T>(order: PlayOrder<T>, change: (track: T) => T): Play
   });
   return changed ? { ...order, entries } : order;
 }
+
+/** An order without the songs themselves. The numbers are positions in `ids`. */
+export interface PackedOrder {
+  ids: string[];
+  index: number;
+  natural: number[] | null;
+  played: number[];
+}
+
+export function packOrder<T extends { id: string }>(order: PlayOrder<T>): PackedOrder {
+  const slots = new Map(order.entries.map((e, i) => [e.key, i]));
+  const toSlots = (keys: number[]) => keys.flatMap((key) => slots.get(key) ?? []);
+  return {
+    ids: order.entries.map((e) => e.track.id),
+    index: order.index,
+    natural: order.natural && toSlots(order.natural),
+    played: toSlots(order.played),
+  };
+}
+
+/** Leaves out songs that are gone. Null when the current one is among them. */
+export function unpackOrder<T extends { id: string }>(packed: PackedOrder, tracks: T[]): PlayOrder<T> | null {
+  const byId = new Map(tracks.map((track) => [track.id, track]));
+  const entries = packed.ids.map((id) => {
+    const track = byId.get(id);
+    return track && makeEntry(track);
+  });
+  const current = entries[packed.index];
+  if (!current) return null;
+  const toKeys = (slots: number[]) => slots.flatMap((slot) => entries[slot]?.key ?? []);
+  const known = entries.filter((e) => e !== undefined);
+  return {
+    entries: known,
+    index: known.indexOf(current),
+    natural: packed.natural && toKeys(packed.natural),
+    played: toKeys(packed.played),
+    lastRound: null,
+  };
+}

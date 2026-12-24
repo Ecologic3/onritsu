@@ -1,22 +1,21 @@
 # Contributing to Onritsu
 
-Thanks for helping build **Onritsu (音律)**!
-
 ## Before You Start
 
-1. Read [AGENTS.md](AGENTS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-2. **Clean-core rule:** Pull requests adding `yt-dlp`, YouTube/Spotify/platform-specific rippers, or unauthorized media downloaders will be rejected. External importers belong in separate third-party services implementing the open HTTP Sidecar Importer protocol ([docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)).
+1. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/UI.md](docs/UI.md) before you change the interface.
+2. **No downloaders:** Pull requests that add code for downloading from streaming services are not accepted. Such importers belong in a separate service, see the protocol in [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md#external-http-sidecar-importer-protocol).
 3. **Dependencies:** Keep all third-party library dependencies permissively licensed (MIT, Apache-2.0, BSD, ISC, MPL-2.0). `.github/deny.toml` enforces this for Rust and lists the few named exceptions.
 4. **Web and Android:** Keep API behavior and shared features the same in `web/` and `android/`. The intended differences are in the [README](README.md#web-and-android).
 5. **CLA:** External contributions are accepted under [CLA.md](CLA.md).
 
 ## Checks
 
-CI runs all of these.
+CI runs all of these, `cargo deny` only when dependencies change and once a week. The Rust tests need `ffmpeg`.
 
 ```bash
 # Repository
 ./scripts/check-firewall.sh
+shellcheck scripts/*.sh docker/*.sh
 python3 scripts/check-site.py
 python3 -m unittest discover -s scripts/tests
 

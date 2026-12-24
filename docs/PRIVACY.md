@@ -40,7 +40,7 @@ Covers from MusicBrainz are a separate switch, also **off by default**. When it 
 
 ## Website
 
-The site sets no cookies and loads nothing from other domains. The demo player keeps its theme, track and position in the browser's local storage. The site is hosted on GitHub Pages, and [GitHub logs visitors' IP addresses](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security purposes.
+The site sets no cookies and loads nothing from other domains. The demo player keeps its theme, track, position, speed and equalizer in the browser's local storage. The site is hosted on GitHub Pages, and [GitHub logs visitors' IP addresses](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security purposes.
 
 ## Contact
 

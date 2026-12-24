@@ -40,7 +40,7 @@ MUSIC_DIR=/srv/media/music docker compose up -d
 
 ### File ownership
 
-The container runs as user and group 1000, not as root. Older images ran as root and left files that belong to root in the data folder. The container then stops and names the file it cannot write. Fix the owner once:
+The container runs as user and group 1000, not as root. If the data folder belongs to another user, the container stops and names the file it cannot write. Fix the owner once:
 
 ```bash
 docker compose down
@@ -54,13 +54,26 @@ If your folders belong to another user, put that user into `user:` instead. The 
 
 The image checks `GET /api/v1/health` every 30 seconds. `docker ps` shows the result.
 
+### Updating
+
+Make a [backup](#backups), then:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+If you build the image yourself, run `git pull` and `docker compose up -d --build` in `docker/`. Without Docker, stop the server and replace the binary.
+
 ## Without Docker
 
 The release archives contain one binary for Linux on x86_64 or arm64 (glibc 2.36 or newer). Install `ffmpeg` next to it: without it there is no loudness, no waveform and no transcoding.
 
 ```bash
-ONRITSU_DATA_DIR=/var/lib/onritsu ONRITSU_MUSIC_DIR=/srv/music ./onritsu-server
+sudo mkdir -p /var/lib/onritsu && sudo chown "$USER" /var/lib/onritsu
+ONRITSU_BIND=0.0.0.0:8080 ONRITSU_DATA_DIR=/var/lib/onritsu ONRITSU_MUSIC_DIR=/srv/music ./onritsu-server
 ```
+
+Open `http://<your-server>:8080`. Without `ONRITSU_BIND` only the machine itself can connect.
 
 ## Reverse Proxy (TLS)
 
@@ -112,15 +125,27 @@ Onritsu for Android accepts certificates from authorities you installed on the p
 | --- | --- | --- |
 | `ONRITSU_BIND` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address and port |
 | `ONRITSU_DATA_DIR` | `./data` (`/data` in Docker) | Database (`onritsu.db`), cover cache and transcode cache |
-| `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup |
-| `ONRITSU_PUBLIC_URL` | *(from the listen address)* | Base URL that importers use to send files back |
+| `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup. See [Music Folders](#music-folders) before you change it |
+| `ONRITSU_PUBLIC_URL` | *(the listen address, or the address in the browser when listening on `0.0.0.0`)* | Base URL that importers use to send files back |
 | `ONRITSU_TRUSTED_PROXIES` | loopback | Comma-separated IP addresses or CIDR ranges whose `X-Forwarded-For` is believed |
 | `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | Size limit of the transcode cache in MiB, at least `64` |
 | `RUST_LOG` | `info` | Log level (`error`, `warn`, `info`, `debug`) |
 
-## When the Music Folder Is Missing
+## Music Folders
 
-An unmounted disk or network share does not cost you anything. If the root folder of a library is gone, empty or unreadable, the scan stops, the database stays as it is, and the library is marked as unavailable. Mount the folder again and rescan.
+`ONRITSU_MUSIC_DIR` is the first library. Add more in Settings, Libraries, Add library. In Docker, add the folder to `volumes:` first and enter its path inside the container.
+
+A different path in `ONRITSU_MUSIC_DIR` adds a second library, it does not move the first one. To move a library together with its playlists, favorites and plays, stop the server, move the folder, change the variable and run:
+
+```bash
+sqlite3 onritsu.db "UPDATE libraries SET root_path='/new/path' WHERE root_path='/old/path'"
+```
+
+New files appear on their own. On a network share this only works for changes made on the server itself. For the others use Rescan in Settings, Libraries.
+
+### When the folder is missing
+
+If the root folder of a library is gone, empty or unreadable, for example because a disk is not mounted, the scan stops, the database stays as it is, and the library is marked as unavailable. Mount the folder again and rescan.
 
 If single files disappear, their tracks are hidden everywhere, but playlist entries, favorites and plays are kept and come back with the file. Renaming or moving a file inside the library keeps all of that too.
 
@@ -128,7 +153,7 @@ In Docker, start the container after the disk is mounted. Docker otherwise mount
 
 ## Backups
 
-The database holds accounts, playlists, favorites, plays and settings. It is open while the server runs, so use SQLite's backup command instead of copying the file:
+The database holds accounts, playlists, favorites, plays and settings. It is open while the server runs, so use SQLite's backup command (package `sqlite3`) instead of copying the file:
 
 ```bash
 sqlite3 ./data/onritsu.db ".backup './onritsu-$(date +%F).db'"
@@ -136,18 +161,32 @@ sqlite3 ./data/onritsu.db ".backup './onritsu-$(date +%F).db'"
 
 `<data>/cache` can be rebuilt and needs no backup. Tags and covers are in your music files, so back up the music folder as well.
 
-To restore, stop the server, replace `onritsu.db`, delete `onritsu.db-wal` and `onritsu.db-shm`, and start it again. Make a backup before you update to a new version: the database is upgraded on the first start, and an older server refuses to open it afterwards.
+To restore, stop the server, replace `onritsu.db`, delete `onritsu.db-wal` and `onritsu.db-shm`, and start it again. Make a backup before you update to a new version: the database is upgraded on the first start, and an older server refuses to open it afterwards. In Docker, the restored file must belong to user 1000.
 
 Android without a server keeps its data on the phone and is not part of Google's backup. Use the export in Settings.
 
+## Forgotten Password
+
+A password cannot be reset yet. After 5 wrong attempts the login is locked for 5 minutes, and for up to 15 minutes when it happens again.
+
+## Moving From an Older Database
+
+Only for the database of the player that came before Onritsu, with the tables `songs`, `playlists`, `playlist_songs` and `plays`. Create the owner account and let the first scan finish, then import playlists, plays and loudness values. Running it twice does no harm.
+
+```bash
+ONRITSU_DATA_DIR=/var/lib/onritsu ./onritsu-server migrate-legacy /path/to/music.db <username>
+# Docker, with the file in the data folder
+docker compose exec onritsu onritsu-server migrate-legacy /data/music.db <username>
+```
+
 ## External HTTP Sidecar Importer Protocol
 
-Onritsu contains no media downloaders. Admins can register an external HTTP service in **Import** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
+Onritsu contains no media downloaders. Admins can register an external HTTP service in **Add music** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
 
-- `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true}`
+- `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true}` (optional, the apps do not use it yet)
 - `GET /search?q=<query>` -> `{"items": [{"id": "...", "title": "...", "artist": "...", "duration_ms": 180000}]}`
 - `POST /import` receives `{"id": "...", "url": "...", "library_id": "...", "callback_upload_url": "...", "callback_token": "..."}` and returns `{"job_id": "..."}`
-- `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "..."}]}`
+- `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "...", "error": "..."}]}`
 
 The importer sends finished files as multipart `POST` to `callback_upload_url` with `Authorization: Bearer <callback_token>`. The token can only upload, only to that library, and expires after 24 hours. The upload never overwrites: a file that already exists with the same content is listed in `duplicates`, one with other content is stored as `name (2).ext`. Treat both as success.
 
