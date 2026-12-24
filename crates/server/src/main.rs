@@ -1,4 +1,5 @@
-use onritsu_server::analysis::spawn_analysis_worker;
+use anyhow::Context;
+use onritsu_server::analysis::{spawn_analysis_worker, stop_ffmpeg};
 use onritsu_server::auth::{LoginGuard, spawn_session_cleanup};
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
@@ -26,8 +27,9 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env()?;
-    std::fs::create_dir_all(&config.data_dir)?;
-    std::fs::create_dir_all(config.cache_dir())?;
+    for dir in [config.data_dir.clone(), config.cache_dir()] {
+        std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
 
     let db = Database::open(&config.db_path())?;
 
@@ -86,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
         () = grace_over => tracing::info!("closing connections that are still open"),
     }
 
+    stop_ffmpeg().await;
     if let Err(err) = db.checkpoint() {
         tracing::warn!("WAL checkpoint failed: {err}");
     }

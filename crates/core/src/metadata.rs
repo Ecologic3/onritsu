@@ -1,8 +1,10 @@
 use crate::audio::AudioFormat;
 use crate::ffprobe::{ProbedMedia, probe_media};
-use crate::mp4::has_video_track;
-use crate::scanner::is_mp4;
+use crate::integrity::{audio_digest, is_ogg};
+use crate::mp4::{edit_obstacles, has_video_track};
+use crate::scanner::{EDIT_COPY_PREFIX, is_mp4};
 use lofty::config::WriteOptions;
+use lofty::error::ErrorKind;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
@@ -30,6 +32,36 @@ pub enum MetadataError {
     ContainsVideo,
     #[error("the file is corrupt")]
     Corrupt,
+    #[error("fragmented MP4 files cannot be edited")]
+    FragmentedMp4,
+    #[error("the tags of this file are in the QuickTime mdta format, which cannot be edited")]
+    MdtaTags,
+    #[error("writing the tags would change the audio")]
+    AudioChanged,
+    #[error("another program changed the file")]
+    FileChanged,
+    #[error("the year must be between 1000 and 9999")]
+    InvalidYear,
+}
+
+impl MetadataError {
+    /// The format has no place for this type of picture.
+    pub fn is_unsupported_picture(&self) -> bool {
+        matches!(self, Self::Lofty(err) if matches!(err.kind(), ErrorKind::UnsupportedPicture))
+    }
+
+    /// Reading or writing failed, so the reason is not the file itself.
+    pub fn is_io(&self) -> bool {
+        let io = match self {
+            Self::Io(io) => io,
+            Self::Lofty(err) => match err.kind() {
+                ErrorKind::Io(io) => io,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        !matches!(io.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,15 +134,25 @@ impl TagField {
     }
 }
 
+/// Tags hold years with four digits. Others are cut off, or make the file impossible to edit.
+pub fn is_valid_year(year: u32) -> bool {
+    (1000..=9999).contains(&year)
+}
+
 /// Opens a file by its extension, or by its content when the extension does not fit
 /// (Opus in `.ogg`, FLAC named `.mp3`).
 fn open_tagged_file(path: &Path) -> Result<TaggedFile, MetadataError> {
     match Probe::open(path)?.read() {
         Ok(file) => Ok(file),
-        Err(err) => Probe::open(path)?
-            .guess_file_type()?
-            .read()
-            .map_err(|_| err.into()),
+        Err(err) => {
+            let probe = Probe::open(path)?.guess_file_type()?;
+            // The frames of FLAC in Ogg can look like AAC or MP3.
+            let ogg_types = [FileType::Opus, FileType::Vorbis, FileType::Speex];
+            if !probe.file_type().is_some_and(|t| ogg_types.contains(&t)) && is_ogg(path)? {
+                return Err(err.into());
+            }
+            probe.read().map_err(|_| err.into())
+        }
     }
 }
 
@@ -193,6 +235,11 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
         _ => format,
     };
     let properties = tagged_file.properties();
+    let mut duration_ms = properties.duration().as_millis() as u64;
+    if duration_ms == 0 {
+        // The tag library does not know the length of fragmented MP4 files.
+        duration_ms = probe_media(path).map_or(0, |probed| probed.duration_ms);
+    }
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
@@ -225,7 +272,7 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
 
     Ok(TrackMetadata {
         format,
-        duration_ms: properties.duration().as_millis() as u64,
+        duration_ms,
         bitrate_kbps: properties.audio_bitrate(),
         sample_rate: properties.sample_rate(),
         channels: properties.channels(),
@@ -267,6 +314,17 @@ fn extract_cover(tag: &Tag) -> Option<CoverArt> {
     })
 }
 
+/// Size and modification time, to notice that a file was changed in between.
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp(u64, Option<SystemTime>);
+
+impl FileStamp {
+    fn of(path: &Path) -> std::io::Result<Self> {
+        let meta = fs::metadata(path)?;
+        Ok(Self(meta.len(), meta.modified().ok()))
+    }
+}
+
 /// Copy of a file next to the original, removed again unless it replaces it.
 struct EditCopy {
     path: PathBuf,
@@ -282,7 +340,7 @@ impl EditCopy {
             .unwrap_or(0);
         let ext = original.extension().unwrap_or_default().to_string_lossy();
         let name = format!(
-            ".onritsu-{}-{nanos}-{}.{ext}",
+            "{EDIT_COPY_PREFIX}{}-{nanos}-{}.{ext}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
@@ -294,9 +352,13 @@ impl EditCopy {
         Ok(copy)
     }
 
-    fn replace(mut self, original: &Path) -> std::io::Result<()> {
+    /// Replaces the original, unless it is no longer the file that `copied` describes.
+    fn replace(mut self, original: &Path, copied: &FileStamp) -> Result<(), MetadataError> {
         File::open(&self.path)?.sync_all()?;
         keep_owner(original, &self.path)?;
+        if FileStamp::of(original)? != *copied {
+            return Err(MetadataError::FileChanged);
+        }
         fs::rename(&self.path, original)?;
         self.done = true;
         if let Some(dir) = original.parent().and_then(|p| File::open(p).ok()) {
@@ -342,22 +404,48 @@ pub fn write_track_tags(path: &Path, update: &TagUpdate) -> Result<(), MetadataE
     if AudioFormat::from_path(path) == Some(AudioFormat::Webm) {
         return Err(MetadataError::UnsupportedFormat(path.display().to_string()));
     }
+    if update.year.is_some_and(|year| !is_valid_year(year)) && !update.clear.contains(&TagField::Year) {
+        return Err(MetadataError::InvalidYear);
+    }
     // Edit the file behind a symlink, and respect read-only files.
     let target = fs::canonicalize(path)?;
     OpenOptions::new().append(true).open(&target)?;
 
     catch_unwind(AssertUnwindSafe(|| {
-        let before = open_tagged_file(&target)?.properties().duration();
-        let copy = EditCopy::of(&target)?;
-        edit_tags(&copy.path, update)?;
-        let after = open_tagged_file(&copy.path)?.properties().duration();
-        if before.abs_diff(after).as_millis() > 1000 {
-            return Err(MetadataError::Corrupt);
+        if AudioFormat::from_path(path) == Some(AudioFormat::M4a) {
+            let obstacles = edit_obstacles(&target)?;
+            if obstacles.fragmented {
+                return Err(MetadataError::FragmentedMp4);
+            }
+            if obstacles.mdta_tags {
+                return Err(MetadataError::MdtaTags);
+            }
         }
-        copy.replace(&target)?;
-        Ok(())
+        let copied = FileStamp::of(&target)?;
+        let copy = EditCopy::of(&target)?;
+        let edited = edit_and_check(&target, &copy.path, update);
+        // A file that is still being written fails in many ways, and this is the reason for all.
+        if FileStamp::of(&target)? != copied {
+            return Err(MetadataError::FileChanged);
+        }
+        edited?;
+        copy.replace(&target, &copied)
     }))
     .unwrap_or(Err(MetadataError::Corrupt))
+}
+
+/// Writes the tags into `copy` and makes sure that it is readable and holds the same audio.
+fn edit_and_check(original: &Path, copy: &Path, update: &TagUpdate) -> Result<(), MetadataError> {
+    let before = open_tagged_file(original)?.properties().duration();
+    edit_tags(copy, update)?;
+    let after = open_tagged_file(copy)?.properties().duration();
+    if before.abs_diff(after).as_millis() > 1000 {
+        return Err(MetadataError::Corrupt);
+    }
+    if audio_digest(original)? != audio_digest(copy)? {
+        return Err(MetadataError::AudioChanged);
+    }
+    Ok(())
 }
 
 fn edit_tags(path: &Path, update: &TagUpdate) -> Result<(), MetadataError> {
@@ -498,6 +586,41 @@ mod tests {
         let flac = read_track_metadata(&fixture("flac_in.oga")).unwrap();
         assert_eq!((flac.format, flac.title.as_str()), (AudioFormat::Ogg, "Ogg Flac"));
         assert!(flac.duration_ms > 250);
+    }
+
+    #[test]
+    fn flac_in_ogg_is_not_taken_for_another_format() {
+        let name = "flac_in_false_sync.oga";
+        let meta = read_track_metadata(&fixture(name)).unwrap();
+        assert_eq!((meta.title.as_str(), meta.duration_ms), ("Ogg Flac", 2000));
+
+        let update = TagUpdate {
+            title: Some("X".into()),
+            ..Default::default()
+        };
+        let (dir, path) = working_copy(name);
+        assert!(matches!(write_track_tags(&path, &update), Err(MetadataError::Lofty(_))));
+        assert_eq!(fs::read(&path).unwrap(), fs::read(fixture(name)).unwrap());
+        assert_eq!(file_names(&dir), [name]);
+
+        // Older versions put an ID3 tag in front of such files.
+        let tagged = [&b"ID3\x04\0\0\0\0\0\x0a"[..], &[0; 10], &fs::read(&path).unwrap()].concat();
+        fs::write(&path, tagged).unwrap();
+        assert_eq!(read_track_metadata(&path).unwrap().duration_ms, 2000);
+    }
+
+    #[test]
+    fn refuses_years_that_do_not_have_four_digits() {
+        let (_dir, path) = working_copy("tagged.mp3");
+        let before = fs::read(&path).unwrap();
+        for year in [0, 999, 10_000, 20_240, u32::MAX] {
+            let update = TagUpdate {
+                year: Some(year),
+                ..Default::default()
+            };
+            assert!(matches!(write_track_tags(&path, &update), Err(MetadataError::InvalidYear)), "{year}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]
@@ -694,6 +817,59 @@ mod tests {
         ));
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(file_names(&dir), ["audio.webm"]);
+    }
+
+    #[test]
+    fn edits_keep_the_audio() {
+        for name in ["tagged.mp3", "tagged.flac", "audio.mp4", "opus_in.ogg", "vorbis.ogg", "riff_info.wav", "adts.aac"] {
+            let (_dir, path) = working_copy(name);
+            let before = audio_digest(&path).unwrap();
+            let update = TagUpdate {
+                title: Some("A title that needs more room ".repeat(400)),
+                cover: Some((PNG.repeat(5000), "image/png".into())),
+                ..Default::default()
+            };
+            write_track_tags(&path, &update).unwrap();
+            assert!(read_track_metadata(&path).unwrap().cover.is_some(), "{name}");
+            assert_eq!(audio_digest(&path).unwrap(), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn refuses_mp4_files_that_an_edit_would_damage() {
+        let update = TagUpdate {
+            title: Some("X".into()),
+            ..Default::default()
+        };
+        for name in ["fragmented.m4a", "mdta_tags.m4a"] {
+            let (dir, path) = working_copy(name);
+            let err = write_track_tags(&path, &update).unwrap_err();
+            match name {
+                "fragmented.m4a" => assert!(matches!(err, MetadataError::FragmentedMp4), "{err}"),
+                _ => assert!(matches!(err, MetadataError::MdtaTags), "{err}"),
+            }
+            assert_eq!(fs::read(&path).unwrap(), fs::read(fixture(name)).unwrap());
+            assert_eq!(file_names(&dir), [name]);
+        }
+    }
+
+    #[test]
+    fn a_length_the_tag_library_does_not_know_comes_from_ffprobe() {
+        let meta = read_track_metadata(&fixture("fragmented.m4a")).unwrap();
+        assert!((300..600).contains(&meta.duration_ms), "{}", meta.duration_ms);
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_copied_is_not_replaced() {
+        let (dir, path) = working_copy("tagged.mp3");
+        let copied = FileStamp::of(&path).unwrap();
+        let copy = EditCopy::of(&path).unwrap();
+        let mut longer = fs::read(&path).unwrap();
+        longer.extend_from_slice(&[0; 500]);
+        fs::write(&path, &longer).unwrap();
+        assert!(matches!(copy.replace(&path, &copied), Err(MetadataError::FileChanged)));
+        assert_eq!(fs::read(&path).unwrap(), longer);
+        assert_eq!(file_names(&dir), ["tagged.mp3"]);
     }
 
     #[cfg(unix)]

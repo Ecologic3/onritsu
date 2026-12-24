@@ -1,3 +1,4 @@
+import errors from './errors.json';
 import { formatSeconds } from './format';
 
 export interface UploadFailure {
@@ -31,21 +32,8 @@ export class ApiError extends Error {
   }
 }
 
-const ERROR_LABELS: Record<string, string> = {
-  unauthorized: 'Session expired',
-  forbidden: 'Not allowed',
-  admin_required: 'Not allowed',
-  insufficient_scope: 'Not allowed for this API key',
-  internal_error: 'Server error',
-  network_error: 'Server unreachable',
-  bad_response: 'Unexpected server response',
-  invalid_credentials: 'Wrong username or password',
-  invalid_current_password: 'Current password is wrong',
-  library_unavailable: 'Library folder is unavailable',
-  payload_too_large: 'File is too large',
-  no_valid_audio: 'No readable audio files',
-  invalid_cover_base64: 'Invalid cover image',
-};
+/** Shared with the Android app. */
+const ERROR_LABELS: Record<string, string> = errors;
 
 const STATUS_CODES: Record<number, string> = {
   401: 'unauthorized',

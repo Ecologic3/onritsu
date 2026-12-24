@@ -1,5 +1,6 @@
 pub mod audio;
 mod ffprobe;
+mod integrity;
 pub mod metadata;
 mod mp4;
 pub mod scanner;
@@ -7,6 +8,6 @@ pub mod scanner;
 pub use audio::{AudioFormat, LoudnessResult, compute_even_volume_gain};
 pub use metadata::{
     CoverArt, MetadataError, TagField, TagUpdate, TrackMetadata, UNKNOWN_ARTIST,
-    read_track_metadata, write_track_tags,
+    is_valid_year, read_track_metadata, write_track_tags,
 };
 pub use scanner::{ScanResult, ScannedFile, is_ignored_path, root_is_empty, scan_audio_files};

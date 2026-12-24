@@ -141,7 +141,7 @@ A different path in `ONRITSU_MUSIC_DIR` adds a second library, it does not move 
 sqlite3 onritsu.db "UPDATE libraries SET root_path='/new/path' WHERE root_path='/old/path'"
 ```
 
-New files appear on their own. On a network share this only works for changes made on the server itself. For the others use Rescan in Settings, Libraries.
+New files appear on their own. On a network share, files added from another computer appear within 10 minutes, or right away with Rescan in Settings, Libraries.
 
 ### When the folder is missing
 

@@ -37,7 +37,7 @@ SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of mor
 
 ### Missing, moved and unavailable files
 
-A scan does not delete a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). A file that was renamed or moved inside the library keeps its track ID (`moved`).
+A scan does not delete a track because its file is gone. The row gets `missing_since` and disappears from every listing, count, playlist, stats list and stream, while its playlist entries, favorites and plays stay in the database. When the file is back, so is everything else (`restored`). A file that was renamed or moved inside the library keeps its track ID (`moved`). If it moves to the path of a missing track with the same song, it takes over the playlist entries, favorites and plays of that track. Network drives are also scanned every 10 minutes, because changes made by other machines cause no event.
 
 If the root folder of a library is missing, empty after it had tracks, or unreadable, nothing in the database changes, and the library reports `available: false`.
 
@@ -53,7 +53,7 @@ Errors are JSON, `{"error": "<code>"}`, with extra fields where listed below. A 
 | --- | --- |
 | 401 | No valid session, or `invalid_credentials` from `POST /auth/login` |
 | 403 | Signed in, but not allowed. `insufficient_scope`: the token does not cover this request. |
-| 409 | Conflict, for example `library_unavailable` |
+| 409 | Conflict, for example `library_unavailable` or `file_changed` |
 | 413 | `payload_too_large` |
 | 422 | Understood, but unusable, for example `no_valid_audio` |
 | 429 | Login locked, with `retry_after_secs` |
@@ -75,7 +75,7 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 
 ### Libraries
 
-- `GET /libraries`: each item has `can_write` (scan, upload, edit tags, delete tracks), `can_manage` (delete the library, manage members) and `available`. Members with `write` get `can_write`. `can_manage` is for the library's owner, and for admins on shared or ownerless libraries.
+- `GET /libraries`: each item has `can_write` (scan, upload, edit tags, delete tracks), `can_manage` (delete the library, manage members) and `available`. Members with `write` get `can_write`. `can_manage` is for the library's owner, and for admins on shared or ownerless libraries. `root_path` is an empty string unless the user is an admin, the owner of the server or the owner of the library.
 - `POST /libraries` (admins), `DELETE /libraries/{id}`
 - `GET/POST /libraries/{id}/members`, `DELETE /libraries/{id}/members/{user_id}`
 - `POST /libraries/{id}/scan`: report with `added`, `updated`, `removed`, `skipped`, `errors`, `moved`, `restored`. `removed` counts tracks that were hidden. 409 `library_unavailable` if the root folder is missing, unreadable or unexpectedly empty; uploads, tag edits and track deletion answer the same.
@@ -87,8 +87,8 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET /artists`, `GET /albums`: with `cover_track_id` and the matching `cover_hash`
 - `GET /folders`
 - `GET /tracks/{id}`: 404 `track_not_found` for a deleted track, 404 `audio_file_missing` while only its file is gone
-- `DELETE /tracks/{id}`: deletes the file
-- `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. Errors: 400 `invalid_clear_field`, 404 `audio_file_missing`, 409 `audio_file_read_only`, 422 `tags_not_supported_for_format` (WebM).
+- `DELETE /tracks/{id}`: deletes the file. 409 `file_changed` if the file is missing or is not the one in the database. The server then scans the library.
+- `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. A WebP cover is stored as JPEG in MP4 files. Errors: 400 `invalid_clear_field`, `invalid_year` (1000 to 9999), 409 `audio_file_read_only`, `file_changed` (missing, not the file in the database, or changed by another program in the last 3 seconds; the server then scans the library), 422 `tags_not_supported_for_format` (WebM), `fragmented_mp4`, `mdta_tags` (QuickTime tags), `cover_not_supported_for_format`, `tags_not_writable` (for example FLAC in Ogg).
 - `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus in WebM. A transcode that takes longer than about 4 seconds is sent while it is written, as 200 with `Accept-Ranges: none`. A request for any other range waits for the finished file, so `Range: bytes=0-0` tells a client when it can seek. 500 `transcode_failed` if there is no playable fallback.
 - `GET /tracks/{id}/file`: original file for offline copies
 - `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated

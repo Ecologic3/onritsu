@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +30,53 @@ fn library_scan_lock(library_id: &str) -> Arc<Mutex<()>> {
         .entry(library_id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+/// How long a file must have been left alone before its tags are edited. Something may still be
+/// writing it.
+const SETTLED_AFTER: Duration = Duration::from_secs(3);
+
+/// What an audio file was like when this server wrote it last, if that was a moment ago.
+#[derive(Default)]
+pub(crate) struct OwnWrite(Option<(u64, SystemTime)>);
+
+impl OwnWrite {
+    pub(crate) fn remember(&mut self, meta: &fs::Metadata) {
+        self.0 = meta.modified().ok().map(|t| (meta.len(), t));
+    }
+
+    /// Whether another program changed the file a moment ago.
+    pub(crate) fn is_unsettled(&self, meta: &fs::Metadata) -> bool {
+        let modified = meta.modified().ok();
+        modified.is_some_and(is_fresh) && self.0 != modified.map(|t| (meta.len(), t))
+    }
+}
+
+fn is_fresh(written: SystemTime) -> bool {
+    written.elapsed().is_ok_and(|age| age < SETTLED_AFTER)
+}
+
+/// Held from the first look at an audio file until its changes are in the database.
+pub(crate) fn file_lock(path: &Path) -> Arc<Mutex<OwnWrite>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<OwnWrite>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.retain(|_, lock| {
+        Arc::strong_count(lock) > 1
+            || lock.try_lock().is_ok_and(|write| write.0.is_some_and(|(_, t)| is_fresh(t)))
+    });
+    guard.entry(path).or_default().clone()
+}
+
+/// Size and modification time as the database stores them.
+pub(crate) fn file_version(meta: &fs::Metadata) -> (i64, i64) {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    (meta.len() as i64, mtime)
 }
 
 /// Held for reading while a cover file is stored and until its hash is in the database,
@@ -175,11 +223,13 @@ pub fn create_library(
     owner_user_id: Option<&str>,
     is_shared: bool,
 ) -> anyhow::Result<LibraryRecord> {
-    let canonical = fs::canonicalize(root_path)
-        .map_err(|e| anyhow::anyhow!("library path '{}' is not accessible: {e}", root_path.display()))?;
-    if !canonical.is_dir() {
-        anyhow::bail!("library path '{}' is not a directory", canonical.display());
-    }
+    let canonical = match fs::canonicalize(root_path) {
+        Ok(path) if path.is_dir() => path,
+        Err(err) if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            anyhow::bail!("library path '{}' is not accessible: {err}", root_path.display());
+        }
+        _ => anyhow::bail!("Folder not found"),
+    };
     let path_str = canonical.to_string_lossy().to_string();
 
     // Overlapping libraries would index, move and delete the same files twice.
@@ -477,12 +527,25 @@ impl ScanWriter<'_> {
 
     /// Commits moves that trade paths with each other, all at once. Tracks in `evicted` lost
     /// their file and their path to another track. They are hidden under a path that no file has.
+    /// `merged` holds hidden tracks and the ones that come in their place and take over their
+    /// playlists, favorites and plays.
     fn swap(
         &self,
         moves: &[(&KnownTrack, ReadFile)],
         evicted: &[&KnownTrack],
+        merged: &[(&KnownTrack, &KnownTrack)],
     ) -> rusqlite::Result<()> {
         self.db.with_tx(|tx| {
+            for (old, new) in merged {
+                for table in ["playlist_tracks", "favorites", "play_events"] {
+                    tx.execute(
+                        &format!("UPDATE OR IGNORE {table} SET track_id = ?1 WHERE track_id = ?2"),
+                        params![new.id, old.id],
+                    )?;
+                }
+                // Entries that the new track had already go with the old one.
+                tx.execute("DELETE FROM tracks WHERE id = ?1", params![old.id])?;
+            }
             for track in moves.iter().map(|(t, _)| *t).chain(evicted.iter().copied()) {
                 let file_name = track.rel_path.rsplit('/').next().unwrap_or_default();
                 tx.execute(
@@ -535,6 +598,8 @@ struct MoveCandidate<'a> {
     artist: &'a str,
     album: Option<&'a str>,
     in_place: bool,
+    /// The file of the track was gone before this scan. Always false for files.
+    missing: bool,
 }
 
 impl<'a> MoveCandidate<'a> {
@@ -548,6 +613,7 @@ impl<'a> MoveCandidate<'a> {
             artist: &track.artist,
             album: track.album.as_deref(),
             in_place,
+            missing: track.missing_since.is_some(),
         }
     }
 
@@ -561,6 +627,7 @@ impl<'a> MoveCandidate<'a> {
             artist: &read.meta.artist,
             album: read.meta.album.as_deref(),
             in_place,
+            missing: false,
         }
     }
 
@@ -579,10 +646,11 @@ impl<'a> MoveCandidate<'a> {
     }
 }
 
-const MOVE_RANKS: u8 = 7;
+const MOVE_RANKS: u8 = 14;
 
 /// How well a file fits a track, lower is better. `None` when it is not the same recording.
-/// Size and length are equal already.
+/// Size and length are equal already. A track that lost its file just now comes before one that has
+/// been missing for longer, even if that one was at the same path.
 fn move_rank(track: &MoveCandidate<'_>, file: &MoveCandidate<'_>) -> Option<u8> {
     let same_title = track.title == file.title;
     if track.artist != file.artist
@@ -591,8 +659,9 @@ fn move_rank(track: &MoveCandidate<'_>, file: &MoveCandidate<'_>) -> Option<u8> 
     {
         return None;
     }
+    let missing = if track.missing { MOVE_RANKS / 2 } else { 0 };
     if track.rel_path == file.rel_path {
-        return Some(0);
+        return Some(missing);
     }
     // The modification time survives a rename. Without it, only real tags are proof enough.
     let strong = track.mtime == file.mtime;
@@ -611,7 +680,7 @@ fn move_rank(track: &MoveCandidate<'_>, file: &MoveCandidate<'_>) -> Option<u8> 
         1 => 2,
         _ => 1,
     };
-    Some(if strong { by_path } else { by_path + 3 })
+    Some(missing + if strong { by_path } else { by_path + 3 })
 }
 
 /// Pairs tracks with the files they moved to, as indices. Only pairs that are unique at their
@@ -815,6 +884,9 @@ fn scan_root(
         return Err(ScanError::Unavailable.into());
     }
     remove_stale_uploads(root);
+    for copy in scan.edit_copies.iter().filter(|p| is_older_than(p, Duration::from_secs(3600))) {
+        let _ = fs::remove_file(copy);
+    }
 
     let mut report = ScanReport {
         library_id: library_id.to_string(),
@@ -838,11 +910,18 @@ fn scan_root(
         .iter()
         .filter(|t| !seen.contains(t.rel_path.as_str()) && gone_check.is_gone(&t.rel_path))
         .collect();
+    let just_gone: HashSet<(i64, i64)> =
+        gone.iter().filter(|t| t.missing_since.is_none()).map(|t| (t.file_size, t.mtime)).collect();
+    // A file at the path of a missing track is not that track's when it was just moved there.
+    let is_unchanged = |track: &KnownTrack, file: &ScannedFile| {
+        track.is_unchanged(file)
+            && (track.missing_since.is_none() || !just_gone.contains(&(track.file_size, track.mtime)))
+    };
     let mut replaced: Vec<&KnownTrack> = Vec::new();
     let mut unsettled: HashSet<(i64, i64)> = HashSet::new();
     for file in &scan.files {
         let track = by_path.get(file.rel_path.as_str()).copied();
-        if track.is_none_or(|t| !t.is_unchanged(file)) {
+        if track.is_none_or(|t| !is_unchanged(t, file)) {
             replaced.extend(track);
             unsettled.insert((file.file_size as i64, file.mtime));
         }
@@ -865,7 +944,7 @@ fn scan_root(
 
     for file in &scan.files {
         let track = by_path.get(file.rel_path.as_str()).copied();
-        let unchanged = track.filter(|t| t.is_unchanged(file));
+        let unchanged = track.filter(|t| is_unchanged(t, file));
         if let Some(track) = unchanged {
             if track.missing_since.is_some() {
                 writer.push(TrackWrite::Restore { id: track.id.clone() })?;
@@ -913,11 +992,13 @@ fn scan_root(
             cover_hash,
         };
         let evidence = (file.file_size as i64, file.mtime);
+        // Nothing is replaced where the file was missing.
+        let in_place = track.is_some_and(|t| t.missing_since.is_none());
         if displaced.contains(&evidence)
             || track.is_some_and(|t| unsettled.contains(&(t.file_size, t.mtime)))
-            || (track.is_none() && gone_sizes.contains(&evidence.0))
+            || (!in_place && gone_sizes.contains(&evidence.0))
         {
-            waiting.push((read, track.is_some()));
+            waiting.push((read, in_place));
             continue;
         }
         match track {
@@ -960,8 +1041,9 @@ fn scan_root(
         }
         let mut swaps = Vec::new();
         let mut evicted = Vec::new();
+        let mut merged = Vec::new();
         let mut others = Vec::new();
-        for (i, (read, in_place)) in waiting.into_iter().enumerate() {
+        for (i, (read, _)) in waiting.into_iter().enumerate() {
             let own = by_path.get(read.file.rel_path.as_str()).copied();
             let Some((track, leaves_file)) = track_of.get(&i).map(|t| tracks[*t]) else {
                 // The path may have lost its track to another file.
@@ -986,10 +1068,18 @@ fn scan_root(
             }
             report.moved += 1;
             if let Some(own) = own.filter(|t| !found.contains(t.id.as_str())) {
-                report.removed += 1;
-                evicted.push(own);
+                let is_same_song = MoveCandidate::from_file(&read, false)
+                    .is_version_of(&MoveCandidate::from_track(own, false));
+                if own.missing_since.is_none() {
+                    report.removed += 1;
+                    evicted.push(own);
+                } else if is_same_song {
+                    merged.push((own, track));
+                } else {
+                    evicted.push(own);
+                }
             }
-            if leaves_file || in_place {
+            if leaves_file || own.is_some() {
                 swaps.push((track, read));
             } else {
                 others.push(TrackWrite::Move { id: track.id.clone(), read });
@@ -997,7 +1087,7 @@ fn scan_root(
         }
         // Swaps free the paths that some of the other writes need.
         if !swaps.is_empty() {
-            writer.swap(&swaps, &evicted)?;
+            writer.swap(&swaps, &evicted, &merged)?;
         }
         for write in others {
             writer.push(write)?;
@@ -1396,6 +1486,18 @@ mod tests {
     }
 
     #[test]
+    fn a_library_needs_a_folder_that_exists() {
+        let f = Fixture::new();
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("song.mp3");
+        fs::write(&file, b"x").unwrap();
+        for path in [dir.path().join("gone"), file.join("in a file"), file] {
+            let err = create_library(&f.db, "New", &path, None, true).unwrap_err();
+            assert_eq!(err.to_string(), "Folder not found", "{}", path.display());
+        }
+    }
+
+    #[test]
     fn empty_root_of_an_empty_library_is_fine() {
         let f = Fixture::new();
         assert!(library_available(&f.db, &f.lib, f.root.path()));
@@ -1464,6 +1566,84 @@ mod tests {
         assert_eq!((report.restored, report.added, report.updated), (1, 0, 0));
         assert_eq!(f.id_of("a.wav"), id);
         assert_eq!(f.references(), [2, 2, 2]);
+    }
+
+    #[test]
+    fn a_track_moved_to_the_path_of_a_missing_one_takes_over_its_history() {
+        // The missing file was another encoding, the same file, or the same file with another date.
+        for (samples, mtime) in [(1200, 1000), (800, 2000), (800, 3000)] {
+            let f = Fixture::new();
+            add_song(&f.path("Old/01.wav"), "Song", samples, mtime);
+            add_song(&f.path("other.wav"), "Other", 900, 1000);
+            f.scan();
+            f.refer_to_all_tracks();
+            add_song(&f.path("New/01.wav"), "Song", 800, 2000);
+            f.scan();
+            let id = f.id_of("New/01.wav");
+            f.db.with_conn(|c| {
+                c.execute_batch(&format!(
+                    "INSERT INTO playlists VALUES ('q', 'u', 'New', 0, NULL, 1, 0, 0);
+                     INSERT INTO playlist_tracks VALUES ('q', '{id}', 0, 0);
+                     INSERT INTO favorites VALUES ('u', '{id}', 0);
+                     INSERT INTO play_events (id, user_id, track_id, started_at, listened_ms, duration_ms)
+                     VALUES ('new', 'u', '{id}', 0, 1, 1);"
+                ))
+            })
+            .unwrap();
+            fs::remove_file(f.path("Old/01.wav")).unwrap();
+            assert_eq!(f.scan().removed, 1);
+
+            fs::rename(f.path("New/01.wav"), f.path("Old/01.wav")).unwrap();
+            let report = f.scan();
+            assert_eq!((report.moved, report.removed, report.restored), (1, 0, 0), "{samples} {mtime}");
+            assert_eq!(f.id_of("Old/01.wav"), id);
+            // One entry in each playlist, one favorite, and the plays of both.
+            let of_track = |table: &str| f.query(&format!("SELECT track_id, '' FROM {table} WHERE track_id = '{id}'")).len();
+            assert_eq!([of_track("playlist_tracks"), of_track("favorites"), of_track("play_events")], [2, 1, 2]);
+            assert_eq!(f.references(), [3, 2, 3]);
+            assert_eq!(f.count("tracks"), 2);
+            assert!(!f.scan().has_changes());
+        }
+    }
+
+    #[test]
+    fn a_missing_track_stays_itself_when_its_file_returns_or_another_song_takes_the_path() {
+        let f = Fixture::new();
+        // Two copies of one song, and both folders go away.
+        for folder in ["A", "B"] {
+            add_song(&f.path(&format!("{folder}/x.wav")), "Song", 800, 1000);
+        }
+        add_song(&f.path("c.wav"), "C", 900, 1000);
+        f.scan();
+        f.refer_to_all_tracks();
+        let (a, c) = (f.id_of("A/x.wav"), f.id_of("c.wav"));
+        let song = fs::read(f.path("A/x.wav")).unwrap();
+        fs::remove_file(f.path("A/x.wav")).unwrap();
+        fs::remove_file(f.path("B/x.wav")).unwrap();
+        assert_eq!(f.scan().removed, 2);
+        fs::write(f.path("A/x.wav"), &song).unwrap();
+        assert_eq!(f.scan().restored, 1);
+        assert_eq!((f.id_of("A/x.wav"), f.references()), (a, [3, 3, 3]));
+
+        fs::rename(f.path("c.wav"), f.path("B/x.wav")).unwrap();
+        let report = f.scan();
+        assert_eq!((report.moved, report.removed), (1, 0));
+        assert_eq!((f.id_of("B/x.wav"), f.references()), (c, [3, 3, 3]));
+    }
+
+    #[test]
+    fn copies_left_by_a_killed_tag_edit_are_removed() {
+        let f = Fixture::new();
+        add_song(&f.path("Album/a.wav"), "A", 800, 1000);
+        let [old, new, other] =
+            [".onritsu-1-2-3.wav", ".onritsu-1-2-4.wav", ".onritsu-notes.wav"].map(|n| f.path("Album").join(n));
+        for path in [&old, &new, &other] {
+            fs::write(path, b"x").unwrap();
+        }
+        set_mtime(&old, 1000);
+        set_mtime(&other, 1000);
+        assert_eq!(f.scan().added, 1);
+        assert_eq!((old.exists(), new.exists(), other.exists()), (false, true, true));
     }
 
     #[test]

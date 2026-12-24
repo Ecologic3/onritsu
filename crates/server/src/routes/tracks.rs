@@ -1,7 +1,10 @@
 use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_write_library};
 use crate::db::{Database, escape_like};
-use crate::library::{cleanup_orphaned_cover, cover_lock, library_available, now_unix, persist_cover};
+use crate::library::{
+    cleanup_orphaned_cover, cover_lock, file_lock, file_version, library_available, now_unix,
+    persist_cover, scan_library,
+};
 use crate::routes::internal_error;
 use crate::routes::library::library_unavailable;
 use axum::extract::{Path, Query, State};
@@ -9,12 +12,15 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine;
-use onritsu_core::{MetadataError, TagField, TagUpdate, read_track_metadata, write_track_tags};
+use image::codecs::jpeg::JpegEncoder;
+use onritsu_core::{
+    AudioFormat, MetadataError, TagField, TagUpdate, is_valid_year, read_track_metadata,
+    write_track_tags,
+};
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::PoisonError;
-use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TrackDto {
@@ -291,7 +297,78 @@ struct EditTarget {
     library_id: String,
     root_path: PathBuf,
     abs_path: PathBuf,
+}
+
+struct KnownFile {
+    size: i64,
+    mtime: i64,
+    rel_path: String,
+    title: String,
+    artist: String,
     cover_hash: Option<String>,
+}
+
+/// Checks that the file at the path of a track still is the one that the database describes, so that
+/// an edit or a deletion never hits another song. Returns the hash of its cover. Hold the
+/// [`file_lock`] while calling this and until the change is stored.
+fn check_unchanged(db: &Database, track_id: &str, target: &EditTarget) -> anyhow::Result<Option<String>> {
+    let known = db.with_conn(|c| {
+        c.query_row(
+            "SELECT file_size, mtime, rel_path, title, artist, cover_hash FROM tracks
+             WHERE id = ?1 AND missing_since IS NULL",
+            params![track_id],
+            |r| {
+                Ok(KnownFile {
+                    size: r.get(0)?,
+                    mtime: r.get(1)?,
+                    rel_path: r.get(2)?,
+                    title: r.get(3)?,
+                    artist: r.get(4)?,
+                    cover_hash: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+    })?;
+    let known = match (known, std::fs::metadata(&target.abs_path)) {
+        (Some(known), Ok(meta))
+            if (known.size, known.mtime) == file_version(&meta)
+                && target.root_path.join(&known.rel_path) == target.abs_path =>
+        {
+            known
+        }
+        (_, Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return Err(MetadataError::Io(err).into()),
+        _ => return Err(MetadataError::FileChanged.into()),
+    };
+    // Two songs of the same size and date can still trade places. A scan does not see that either,
+    // so it has to read them again.
+    if let Ok(meta) = read_track_metadata(&target.abs_path)
+        && (meta.title != known.title || meta.artist != known.artist)
+    {
+        db.with_conn(|c| {
+            c.execute(
+                "UPDATE tracks SET mtime = ?1 WHERE library_id = ?2 AND file_size = ?3 AND mtime = ?4",
+                params![-now_unix(), target.library_id, known.size, known.mtime],
+            )
+        })?;
+        return Err(MetadataError::FileChanged.into());
+    }
+    Ok(known.cover_hash)
+}
+
+/// Answer for a file that is not what the database says. The scan brings the two together again.
+fn file_changed(state: &AppState, library_id: String) -> Response {
+    let (db, cache_dir) = (state.db.clone(), state.config.cache_dir());
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = scan_library(&db, &cache_dir, &library_id) {
+            tracing::warn!("Scan after a file changed failed: {err}");
+        }
+    });
+    (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "file_changed" }))).into_response()
+}
+
+fn is_file_changed(err: &anyhow::Error) -> bool {
+    matches!(err.downcast_ref(), Some(MetadataError::FileChanged))
 }
 
 /// Finds a visible track and checks that `user` may change its file.
@@ -300,7 +377,7 @@ async fn find_edit_target(state: &AppState, user: &AuthUser, id: &str) -> Result
         .db
         .with_conn(|c| {
             c.query_row(
-                "SELECT t.library_id, l.root_path, t.rel_path, t.cover_hash
+                "SELECT t.library_id, l.root_path, t.rel_path
                  FROM tracks t JOIN libraries l ON l.id = t.library_id
                  WHERE t.id = ?1 AND t.missing_since IS NULL",
                 params![id],
@@ -310,7 +387,6 @@ async fn find_edit_target(state: &AppState, user: &AuthUser, id: &str) -> Result
                         library_id: r.get(0)?,
                         abs_path: root_path.join(r.get::<_, String>(2)?),
                         root_path,
-                        cover_hash: r.get(3)?,
                     })
                 },
             )
@@ -364,7 +440,8 @@ fn bad_request(error: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response()
 }
 
-fn decode_cover(b64: &str) -> Result<(Vec<u8>, String), Response> {
+/// Reads a cover from a request. MP4 files cannot hold WebP pictures, so for them it becomes a JPEG.
+fn decode_cover(b64: &str, for_mp4: bool) -> Result<(Vec<u8>, String), Response> {
     let stripped = b64.split_once(',').map(|(_, d)| d).unwrap_or(b64);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(stripped.trim())
@@ -376,8 +453,15 @@ fn decode_cover(b64: &str) -> Result<(Vec<u8>, String), Response> {
         Ok(_) => return Err(bad_request("unsupported_cover_format")),
         Err(_) => return Err(bad_request("invalid_cover_image")),
     };
-    if image::load_from_memory(&bytes).is_err() {
+    let Ok(img) = image::load_from_memory(&bytes) else {
         return Err(bad_request("invalid_cover_image"));
+    };
+    if for_mp4 && mime == "image/webp" {
+        let mut jpeg = Vec::new();
+        return JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .encode_image(&img.to_rgb8())
+            .map(|()| (jpeg, "image/jpeg".to_string()))
+            .map_err(|err| internal_error("cover conversion", err));
     }
     Ok((bytes, mime.to_string()))
 }
@@ -400,8 +484,12 @@ pub async fn patch_track(
             None => return bad_request("invalid_clear_field"),
         }
     }
+    if body.year.is_some_and(|year| !is_valid_year(year)) {
+        return bad_request("invalid_year");
+    }
+    let for_mp4 = AudioFormat::from_path(&target.abs_path) == Some(AudioFormat::M4a);
     let cover = match body.cover_base64.filter(|s| !s.trim().is_empty()) {
-        Some(b64) => match tokio::task::spawn_blocking(move || decode_cover(&b64)).await {
+        Some(b64) => match tokio::task::spawn_blocking(move || decode_cover(&b64, for_mp4)).await {
             Ok(Ok(cover)) => Some(cover),
             Ok(Err(res)) => return res,
             Err(err) => return internal_error("cover decoding", err),
@@ -448,14 +536,40 @@ pub async fn patch_track(
 
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
+    let library_id = target.library_id.clone();
     let res = tokio::task::spawn_blocking(move || apply_tag_edit(&db, &cache_dir, &user.id, &id, &target, &update))
         .await;
 
     match res {
         Ok(Ok(updated)) => (StatusCode::OK, Json(updated)).into_response(),
+        Ok(Err(err)) if is_file_changed(&err) => file_changed(&state, library_id),
         Ok(Err(err)) => tag_edit_error(&err),
         Err(err) => internal_error("tag edit", err),
     }
+}
+
+/// Changes a file while the database says that it does not know it, so that the next scan reads the
+/// file again if the server dies before the result is stored.
+fn with_unknown_version(
+    db: &Database,
+    track_id: &str,
+    change: impl FnOnce() -> Result<(), MetadataError>,
+) -> anyhow::Result<()> {
+    let known: i64 =
+        db.with_conn(|c| c.query_row("SELECT mtime FROM tracks WHERE id = ?1", params![track_id], |r| r.get(0)))?;
+    // No file has a time before 1970 here, see `file_version`.
+    let unknown = -now_unix();
+    let set_mtime = |from: i64, to: i64| {
+        db.with_conn(|c| {
+            c.execute("UPDATE tracks SET mtime = ?1 WHERE id = ?2 AND mtime = ?3", params![to, track_id, from])
+        })
+    };
+    set_mtime(known, unknown)?;
+    if let Err(err) = change() {
+        set_mtime(unknown, known)?;
+        return Err(err.into());
+    }
+    Ok(())
 }
 
 fn apply_tag_edit(
@@ -466,15 +580,17 @@ fn apply_tag_edit(
     target: &EditTarget,
     update: &TagUpdate,
 ) -> anyhow::Result<TrackDto> {
-    write_track_tags(&target.abs_path, update)?;
-    let meta = read_track_metadata(&target.abs_path)?;
+    let lock = file_lock(&target.abs_path);
+    let mut own_write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let old_cover = check_unchanged(db, track_id, target)?;
+    if own_write.is_unsettled(&std::fs::metadata(&target.abs_path)?) {
+        return Err(MetadataError::FileChanged.into());
+    }
+    with_unknown_version(db, track_id, || write_track_tags(&target.abs_path, update))?;
     let fs_meta = std::fs::metadata(&target.abs_path)?;
-    let mtime = fs_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    own_write.remember(&fs_meta);
+    let (file_size, mtime) = file_version(&fs_meta);
+    let meta = read_track_metadata(&target.abs_path)?;
     let cover_hash = meta.cover.as_ref().map(|c| c.hash.clone());
 
     let covers = cover_lock(cache_dir);
@@ -492,7 +608,7 @@ fn apply_tag_edit(
                 cover_hash = ?11, updated_at = ?12
              WHERE id = ?13",
             params![
-                fs_meta.len() as i64,
+                file_size,
                 mtime,
                 meta.title,
                 meta.artist,
@@ -513,7 +629,7 @@ fn apply_tag_edit(
     })?;
     drop(cover_guard);
 
-    if let Some(ref old_hash) = target.cover_hash
+    if let Some(ref old_hash) = old_cover
         && cover_hash.as_ref() != Some(old_hash)
     {
         cleanup_orphaned_cover(db, cache_dir, old_hash);
@@ -526,9 +642,8 @@ fn tag_edit_error(err: &anyhow::Error) -> Response {
         Some(MetadataError::UnsupportedFormat(_)) => {
             (StatusCode::UNPROCESSABLE_ENTITY, "tags_not_supported_for_format")
         }
-        Some(MetadataError::Io(io)) if io.kind() == std::io::ErrorKind::NotFound => {
-            (StatusCode::NOT_FOUND, "audio_file_missing")
-        }
+        Some(MetadataError::FragmentedMp4) => (StatusCode::UNPROCESSABLE_ENTITY, "fragmented_mp4"),
+        Some(MetadataError::MdtaTags) => (StatusCode::UNPROCESSABLE_ENTITY, "mdta_tags"),
         Some(MetadataError::Io(io))
             if matches!(
                 io.kind(),
@@ -537,7 +652,11 @@ fn tag_edit_error(err: &anyhow::Error) -> Response {
         {
             (StatusCode::CONFLICT, "audio_file_read_only")
         }
-        Some(_) => (StatusCode::INTERNAL_SERVER_ERROR, "tag_write_failed"),
+        Some(err) if err.is_unsupported_picture() => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "cover_not_supported_for_format")
+        }
+        Some(err) if err.is_io() => (StatusCode::INTERNAL_SERVER_ERROR, "tag_write_failed"),
+        Some(_) => (StatusCode::UNPROCESSABLE_ENTITY, "tags_not_writable"),
         None => return internal_error("tag edit", err),
     };
     tracing::warn!("Tag edit failed: {err}");
@@ -554,24 +673,19 @@ pub async fn delete_track(
         Err(res) => return res,
     };
 
-    match tokio::fs::remove_file(&target.abs_path).await {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            tracing::error!("Failed deleting audio file '{}': {err}", target.abs_path.display());
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "file_delete_failed" })),
-            )
-                .into_response();
-        }
-    }
-
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
-    let res = tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+    let library_id = target.library_id.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let lock = file_lock(&target.abs_path);
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let cover_hash = check_unchanged(&db, &id, &target)?;
+        std::fs::remove_file(&target.abs_path).map_err(|err| {
+            tracing::error!("Failed deleting audio file '{}': {err}", target.abs_path.display());
+            MetadataError::Io(err)
+        })?;
         db.with_conn(|c| c.execute("DELETE FROM tracks WHERE id = ?1", params![id]))?;
-        if let Some(hash) = target.cover_hash {
+        if let Some(hash) = cover_hash {
             cleanup_orphaned_cover(&db, &cache_dir, &hash);
         }
         Ok(())
@@ -579,6 +693,12 @@ pub async fn delete_track(
     .await;
     match res {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(err)) if is_file_changed(&err) => file_changed(&state, library_id),
+        Ok(Err(err)) if err.is::<MetadataError>() => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "file_delete_failed" })),
+        )
+            .into_response(),
         Ok(Err(err)) => internal_error("track deletion", err),
         Err(err) => internal_error("track deletion", err),
     }
@@ -790,17 +910,21 @@ pub async fn list_folders(
 
 #[cfg(test)]
 mod tests {
-    use crate::library::{create_library, scan_library};
-    use crate::tests::{json_body, minimal_wav_bytes, register_member, send, setup_owner_bearer, test_state};
+    use super::with_unknown_version;
+    use crate::library::{create_library, file_version, scan_library};
+    use crate::tests::{
+        json_body, minimal_wav_bytes, register_member, send, set_age, setup_owner_bearer, test_state,
+    };
     use crate::{AppState, build_app};
     use axum::Router;
     use axum::http::StatusCode;
     use base64::Engine;
-    use onritsu_core::read_track_metadata;
+    use onritsu_core::{MetadataError, TagUpdate, read_track_metadata, write_track_tags};
     use rusqlite::params;
     use serde_json::{Value, json};
     use std::io::Cursor;
     use std::path::Path;
+    use std::time::{Duration, Instant, UNIX_EPOCH};
     use tempfile::{TempDir, tempdir};
 
     struct Server {
@@ -822,11 +946,12 @@ mod tests {
             let path = music.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             if *fixture == "wav" {
-                std::fs::write(path, minimal_wav_bytes()).unwrap();
+                std::fs::write(&path, minimal_wav_bytes()).unwrap();
             } else {
                 let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures");
-                std::fs::copy(fixtures.join(fixture), path).unwrap();
+                std::fs::copy(fixtures.join(fixture), &path).unwrap();
             }
+            set_age(&path, 3600);
         }
         let library = create_library(&state.db, "Music", music.path(), None, true).unwrap().id;
         scan_library(&state.db, &state.config.cache_dir(), &library).unwrap();
@@ -1084,6 +1209,182 @@ mod tests {
         assert_eq!(s.call_as(&member, "DELETE", &uri, None).await.0, StatusCode::NO_CONTENT);
         assert!(!s.music.path().join("a.mp3").exists());
         assert_eq!(s.get("/tracks").await["count"], 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edits_at_the_same_time_all_arrive() {
+        let s = server_with(&[("tagged.flac", "a.flac")]).await;
+        let uri = format!("/tracks/{}", s.track_id("a.flac"));
+        for round in 0..5 {
+            let value = |field: &str| format!("{field} {round}");
+            let edit = |field: &'static str| s.call("PATCH", &uri, Some(json!({ field: value(field) })));
+            let done = tokio::join!(edit("title"), edit("artist"), edit("album"), edit("genre"));
+            for (status, json) in [done.0, done.1, done.2, done.3] {
+                assert_eq!(status, StatusCode::OK, "{json}");
+            }
+            let track = s.get(&uri).await;
+            for field in ["title", "artist", "album", "genre"] {
+                assert_eq!(track[field], value(field));
+            }
+            let on_disk = read_track_metadata(&s.music.path().join("a.flac")).unwrap();
+            assert_eq!((on_disk.title, on_disk.genre), (value("title"), Some(value("genre"))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_the_known_one_is_left_alone() {
+        let s = server_with(&[("tagged.mp3", "a.mp3"), ("tagged.flac", "b.mp3")]).await;
+        let (a, b) = (s.music.path().join("a.mp3"), s.music.path().join("b.mp3"));
+        let songs = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        let ids = (s.track_id("a.mp3"), s.track_id("b.mp3"));
+        let swap = || {
+            let x = s.music.path().join("x");
+            for (from, to) in [(&a, &x), (&b, &a), (&x, &b)] {
+                std::fs::rename(from, to).unwrap();
+            }
+        };
+        for (method, body) in [("DELETE", None), ("PATCH", Some(json!({ "title": "x" })))] {
+            swap();
+            let id = s.track_id("a.mp3");
+            let (status, json) = s.call(method, &format!("/tracks/{id}"), body).await;
+            assert_eq!((status, &json["error"]), (StatusCode::CONFLICT, &json!("file_changed")), "{method}");
+            // The scan that this starts finds out where the songs are now.
+            let start = Instant::now();
+            while s.track_id("b.mp3") != id {
+                assert!(start.elapsed() < Duration::from_secs(20), "no scan");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), songs);
+        assert_eq!((s.track_id("a.mp3"), s.track_id("b.mp3")), ids);
+
+        std::fs::rename(&a, s.music.path().join("moved.mp3")).unwrap();
+        let (status, json) = s.call("DELETE", &format!("/tracks/{}", ids.0), None).await;
+        assert_eq!((status, &json["error"]), (StatusCode::CONFLICT, &json!("file_changed")));
+    }
+
+    #[tokio::test]
+    async fn songs_of_the_same_size_and_date_are_told_apart() {
+        let s = server_with(&[("tagged.mp3", "a.mp3"), ("tagged.mp3", "b.mp3")]).await;
+        let (a, b) = (s.music.path().join("a.mp3"), s.music.path().join("b.mp3"));
+        let title = |path: &Path| read_track_metadata(path).unwrap().title;
+        for (path, title) in [(&a, "One"), (&b, "Two")] {
+            let update = TagUpdate { title: Some(title.into()), ..Default::default() };
+            write_track_tags(path, &update).unwrap();
+        }
+        let meta = std::fs::metadata(&a).unwrap();
+        assert_eq!(meta.len(), std::fs::metadata(&b).unwrap().len());
+        for path in [&a, &b] {
+            std::fs::File::options().append(true).open(path).unwrap().set_modified(meta.modified().unwrap()).unwrap();
+        }
+        scan_library(&s.state.db, &s.state.config.cache_dir(), &s.library).unwrap();
+        let id = s.track_id("a.mp3");
+        let x = s.music.path().join("x");
+        for (from, to) in [(&a, &x), (&b, &a), (&x, &b)] {
+            std::fs::rename(from, to).unwrap();
+        }
+
+        let (status, json) = s.call("DELETE", &format!("/tracks/{id}"), None).await;
+        assert_eq!((status, &json["error"]), (StatusCode::CONFLICT, &json!("file_changed")));
+        assert_eq!((title(&a), title(&b)), ("Two".into(), "One".into()));
+        // The scan that this starts reads both again, and then the list is right.
+        let start = Instant::now();
+        loop {
+            let tracks = s.get("/tracks").await["tracks"].clone();
+            let shown = |path: &str| {
+                tracks.as_array().unwrap().iter().find(|t| t["id"] == s.track_id(path)).unwrap()["title"].clone()
+            };
+            if (shown("a.mp3"), shown("b.mp3")) == (json!("Two"), json!("One")) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "no scan");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_still_being_written_is_not_edited() {
+        let s = server_with(&[("tagged.mp3", "a.mp3")]).await;
+        let path = s.music.path().join("a.mp3");
+        let uri = format!("/tracks/{}", s.track_id("a.mp3"));
+        let edit = |title: &str| Some(json!({ "title": title }));
+        set_age(&path, 0);
+        scan_library(&s.state.db, &s.state.config.cache_dir(), &s.library).unwrap();
+        let (status, json) = s.call("PATCH", &uri, edit("Early")).await;
+        assert_eq!((status, &json["error"]), (StatusCode::CONFLICT, &json!("file_changed")));
+
+        set_age(&path, 60);
+        scan_library(&s.state.db, &s.state.config.cache_dir(), &s.library).unwrap();
+        for title in ["First", "Second", "Third"] {
+            assert_eq!(s.call("PATCH", &uri, edit(title)).await.0, StatusCode::OK, "{title}");
+        }
+        assert_eq!(read_track_metadata(&path).unwrap().title, "Third");
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_was_not_stored_is_found_by_the_next_scan() {
+        let s = server_with(&[("tagged.flac", "a.flac")]).await;
+        let path = s.music.path().join("a.flac");
+        let id = s.track_id("a.flac");
+        let edit = |title: &str| TagUpdate { title: Some(title.into()), ..Default::default() };
+        let scan = || scan_library(&s.state.db, &s.state.config.cache_dir(), &s.library).unwrap();
+        write_track_tags(&path, &edit("Title 1")).unwrap();
+        set_age(&path, 60);
+        scan();
+        let before = file_version(&std::fs::metadata(&path).unwrap());
+
+        // The new version has the same size and the same second as the old one.
+        with_unknown_version(&s.state.db, &id, || {
+            write_track_tags(&path, &edit("Title 2"))?;
+            let file = std::fs::File::options().append(true).open(&path)?;
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(before.1 as u64))?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(file_version(&std::fs::metadata(&path).unwrap()), before);
+        assert_eq!(scan().updated, 1);
+        assert_eq!(s.get(&format!("/tracks/{id}")).await["title"], "Title 2");
+
+        // An edit that failed changes nothing.
+        with_unknown_version(&s.state.db, &id, || Err(MetadataError::Corrupt)).unwrap_err();
+        assert!(!scan().has_changes());
+    }
+
+    #[tokio::test]
+    async fn what_a_file_cannot_take_is_refused() {
+        let s = server_with(&[
+            ("tagged.mp3", "a.mp3"),
+            ("audio.mp4", "b.m4a"),
+            ("fragmented.m4a", "c.m4a"),
+            ("mdta_tags.m4a", "d.m4a"),
+        ])
+        .await;
+        let uri = |path: &str| format!("/tracks/{}", s.track_id(path));
+        for year in [0, 99, 999, 10_000, u32::MAX] {
+            let (status, json) = s.call("PATCH", &uri("a.mp3"), Some(json!({ "year": year }))).await;
+            assert_eq!((status, &json["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_year")), "{year}");
+        }
+        for year in [1000, 9999] {
+            let (status, json) = s.call("PATCH", &uri("a.mp3"), Some(json!({ "year": year }))).await;
+            assert_eq!((status, &json["year"]), (StatusCode::OK, &json!(year)));
+        }
+        for (path, error) in [("c.m4a", "fragmented_mp4"), ("d.m4a", "mdta_tags")] {
+            let before = std::fs::read(s.music.path().join(path)).unwrap();
+            let (status, json) = s.call("PATCH", &uri(path), Some(json!({ "title": "x" }))).await;
+            assert_eq!((status, &json["error"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!(error)));
+            assert_eq!(std::fs::read(s.music.path().join(path)).unwrap(), before);
+        }
+
+        let mut webp = Cursor::new(Vec::new());
+        let picture = image::RgbImage::from_pixel(80, 80, image::Rgb([200, 0, 0]));
+        picture.write_to(&mut webp, image::ImageFormat::WebP).unwrap();
+        for (path, mime) in [("a.mp3", "image/webp"), ("b.m4a", "image/jpeg")] {
+            let body = json!({ "cover_base64": base64(webp.get_ref()) });
+            assert_eq!(s.call("PATCH", &uri(path), Some(body)).await.0, StatusCode::OK, "{path}");
+            let cover = read_track_metadata(&s.music.path().join(path)).unwrap().cover.unwrap();
+            assert_eq!(cover.mime_type, mime);
+            assert!(image::load_from_memory(&cover.data).is_ok());
+        }
     }
 
     #[tokio::test]

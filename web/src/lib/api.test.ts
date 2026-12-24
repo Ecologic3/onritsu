@@ -80,7 +80,7 @@ describe('lost session', () => {
     await signIn();
     fetchMock.mockResolvedValueOnce(reply(403, { error: 'invalid_current_password' }));
     await expect(api.changePassword('wrong', 'newpassword')).rejects.toThrow(
-      'Current password is wrong',
+      'Wrong current password',
     );
     fetchMock.mockResolvedValueOnce(reply(403, { error: 'insufficient_scope' }));
     await expect(api.playlists()).rejects.toThrow('Not allowed for this API key');
@@ -90,9 +90,9 @@ describe('lost session', () => {
 
 describe('errors', () => {
   it('has readable text for known and unknown codes', () => {
-    expect(errorLabel('library_unavailable')).toBe('Library folder is unavailable');
-    expect(errorLabel('payload_too_large')).toBe('File is too large');
-    expect(errorLabel('unreadable_audio')).toBe('Unreadable audio');
+    expect(errorLabel('library_unavailable')).toBe('Library folder unavailable');
+    expect(errorLabel('payload_too_large')).toBe('Too large');
+    expect(errorLabel('unreadable_audio')).toBe('Not readable as audio');
     expect(errorLabel('playlist name required')).toBe('Playlist name required');
   });
 
@@ -108,7 +108,7 @@ describe('errors', () => {
 
   it('covers answers without a JSON body and a dead server', async () => {
     fetchMock.mockResolvedValueOnce(new Response('<html>', { status: 413 }));
-    await expect(api.playlists()).rejects.toThrow('File is too large');
+    await expect(api.playlists()).rejects.toThrow('Too large');
     fetchMock.mockResolvedValueOnce(new Response('<html>', { status: 502 }));
     await expect(api.playlists()).rejects.toThrow('HTTP 502');
     fetchMock.mockResolvedValueOnce(new Response('<html>', { status: 200 }));

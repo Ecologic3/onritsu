@@ -942,10 +942,10 @@ pub async fn remove_favorite(
 
 /// `(kind, name, description)` of every smart playlist, in display order.
 const SMART_PLAYLISTS: [(&str, &str, &str); 4] = [
-    ("favorites", "Favorites", "Tracks you hearted"),
-    ("most-played", "Most Played", "Your top 50 tracks by play count"),
-    ("recently-added", "Recently Added", "Newest 50 tracks in your libraries"),
-    ("never-played", "Never Played", "Tracks waiting for their first listen"),
+    ("favorites", "Favorites", "Favorite songs"),
+    ("most-played", "Most Played", "The 50 songs played most"),
+    ("recently-added", "Recently Added", "The 50 newest songs"),
+    ("never-played", "Never Played", "Songs without a play"),
 ];
 
 /// Everything after the column list of a smart playlist query for user `?1`. The summary counts

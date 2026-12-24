@@ -53,6 +53,12 @@ pub(crate) mod tests {
         )
     }
 
+    /// Files that changed a moment ago count as still being written, and cannot be edited.
+    pub(crate) fn set_age(path: &std::path::Path, secs: u64) {
+        let file = std::fs::File::options().append(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    }
+
     pub(crate) fn minimal_wav_bytes() -> Vec<u8> {
         let sample_rate: u32 = 8000;
         let num_samples: u32 = 800;
@@ -734,6 +740,7 @@ pub(crate) mod tests {
         let music_dir = tempdir().unwrap();
         let wav_path = music_dir.path().join("track.wav");
         std::fs::write(&wav_path, minimal_wav_bytes()).unwrap();
+        set_age(&wav_path, 3600);
         std::fs::write(
             music_dir.path().join("track.lrc"),
             "[00:01.00]Hello Onritsu\n[00:04.50]Second line\n",
@@ -879,6 +886,8 @@ pub(crate) mod tests {
         std::fs::write(music_dir.path().join("shared.wav"), &wav).unwrap();
         std::fs::write(music_dir.path().join("02 - Pieseň.wav"), &wav).unwrap();
         std::fs::write(private_dir.path().join("secret.wav"), &wav).unwrap();
+        set_age(&music_dir.path().join("shared.wav"), 3600);
+        set_age(&music_dir.path().join("02 - Pieseň.wav"), 3600);
 
         let expected_today: String = state
             .db

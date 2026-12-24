@@ -1,5 +1,7 @@
 use crate::AppState;
-use crate::analysis::{AnalysisError, WAVEFORM_BUCKETS, blob_to_peaks, compute_waveform_ffmpeg};
+use crate::analysis::{
+    AnalysisError, WAVEFORM_BUCKETS, blob_to_peaks, compute_waveform_ffmpeg, is_stopping,
+};
 use crate::auth::{AuthUser, user_can_access_library};
 use crate::library::{load_cover_bytes, now_unix};
 use crate::routes::internal_error;
@@ -447,6 +449,10 @@ fn transcode_jobs() -> std::sync::MutexGuard<'static, TranscodeJobs> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(crate) fn is_transcoding() -> bool {
+    !transcode_jobs().running.is_empty()
+}
+
 /// Joins the running transcode of the same file or starts one. Returns the growing file and its
 /// progress, or `None` if this transcode failed a short while ago.
 fn join_transcode(spec: TranscodeSpec) -> Option<(PathBuf, watch::Receiver<TranscodeProgress>)> {
@@ -607,6 +613,10 @@ async fn encode_opus(
         }
         if let Some(status) = exited {
             break status;
+        }
+        if is_stopping() {
+            child.kill().await?;
+            anyhow::bail!("the server is stopping");
         }
         if last_growth.elapsed() > TRANSCODE_STALL
             || (spec.duration_ms > 0 && started.elapsed() > longest)

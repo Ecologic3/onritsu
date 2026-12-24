@@ -105,8 +105,11 @@ async fn read_sidecar(path: &std::path::Path) -> Option<String> {
 }
 
 /// Parses standard LRC timestamps (`[mm:ss.xx] lyric text`) into sorted [`SyncedLine`] entries.
+///
+/// `[offset:500]` shows all lines half a second earlier. Word stamps (`<mm:ss.xx>`) are left out.
 pub fn parse_lrc(raw: &str) -> Vec<SyncedLine> {
     let mut out = Vec::new();
+    let mut offset = 0.0;
     for line in raw.lines() {
         let mut rest = line.trim();
         let mut stamps = Vec::new();
@@ -119,11 +122,14 @@ pub fn parse_lrc(raw: &str) -> Vec<SyncedLine> {
                 stamps.push(secs);
                 rest = &after_open[close + 1..];
             } else {
+                if let Some(ms) = tag.strip_prefix("offset:").and_then(|v| v.trim().parse::<i64>().ok()) {
+                    offset = ms as f64 / 1000.0;
+                }
                 break;
             }
         }
         if !stamps.is_empty() {
-            let text = rest.trim().to_string();
+            let text = without_word_stamps(rest);
             for t in stamps {
                 out.push(SyncedLine {
                     t,
@@ -132,8 +138,32 @@ pub fn parse_lrc(raw: &str) -> Vec<SyncedLine> {
             }
         }
     }
+    for line in &mut out {
+        line.t = f64::max(line.t - offset, 0.0);
+    }
     out.sort_by(|a, b| a.t.total_cmp(&b.t));
     out
+}
+
+fn without_word_stamps(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        let stamp = rest[open + 1..].find('>').map(|len| open + 1 + len);
+        let end = match stamp {
+            Some(close) if parse_lrc_timestamp(&rest[open + 1..close]).is_some() => {
+                out.push_str(&rest[..open]);
+                close + 1
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                open + 1
+            }
+        };
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
@@ -508,6 +538,13 @@ mod tests {
 
         let (japanese, _, _) = encoding_rs::SHIFT_JIS.encode("[00:01.00]夜に駆ける、沈むように\n");
         assert_eq!(decode_sidecar(&japanese), None);
+    }
+
+    #[test]
+    fn applies_the_offset_and_drops_word_stamps() {
+        let lines = parse_lrc("[offset:500]\n[00:00.20]<00:00.20>One <00:00.80>two\n[00:12.00]I <3 you\n");
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["One two", "I <3 you"]);
+        assert_eq!((lines[0].t, lines[1].t), (0.0, 11.5));
     }
 
     #[test]

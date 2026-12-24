@@ -1,11 +1,13 @@
 use crate::db::Database;
 use crate::library::{library_available, now_unix};
+use crate::routes::stream::is_transcoding;
 use onritsu_core::compute_even_volume_gain;
 use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -44,6 +46,24 @@ impl std::fmt::Display for AnalysisError {
 
 impl std::error::Error for AnalysisError {}
 
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the server is about to exit, so that running ffmpeg processes have to end.
+pub(crate) fn is_stopping() -> bool {
+    STOPPING.load(Ordering::Relaxed)
+}
+
+/// Ends all ffmpeg processes, which would outlive the server otherwise.
+pub async fn stop_ffmpeg() {
+    const LONGEST: Duration = Duration::from_secs(1);
+    STOPPING.store(true, Ordering::Relaxed);
+    let started = Instant::now();
+    let is_running = || *RUNNING_JOBS.lock().unwrap_or_else(PoisonError::into_inner) > 0 || is_transcoding();
+    while is_running() && started.elapsed() < LONGEST {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 static RUNNING_JOBS: Mutex<usize> = Mutex::new(0);
 static JOB_FINISHED: Condvar = Condvar::new();
 
@@ -56,7 +76,7 @@ impl JobSlot {
         let (mut running, _) = JOB_FINISHED
             .wait_timeout_while(running, timeout, |n| *n >= MAX_PARALLEL_JOBS)
             .unwrap_or_else(PoisonError::into_inner);
-        if *running >= MAX_PARALLEL_JOBS {
+        if *running >= MAX_PARALLEL_JOBS || is_stopping() {
             return Err(AnalysisError::Busy);
         }
         *running += 1;
@@ -82,6 +102,11 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<std::proces
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
+                if is_stopping() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(AnalysisError::Busy);
+                }
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();

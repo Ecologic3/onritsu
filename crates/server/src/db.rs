@@ -178,7 +178,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 "#;
 
 /// - `tracks.missing_since`: file is gone from disk; the row (and everything that references it)
-///   is kept and hidden until the file returns, is recognised as moved, or the grace period ends.
+///   is kept and hidden until the file returns or is recognised as moved.
 /// - `tracks.*_failed_at`: last failed analysis attempt, so failures are retried, not stored as results.
 /// - `sessions.scope` / `scope_library_id`: restricts API keys and importer callback tokens.
 const MIGRATION_V3: &str = r#"

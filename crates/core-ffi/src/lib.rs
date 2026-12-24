@@ -145,6 +145,21 @@ mod tests {
     }
 
     #[test]
+    fn refuses_impossible_years_but_zero_clears() {
+        let dir = tempdir().unwrap();
+        let wav_path = sample_wav(&dir);
+        apply_tag_update(&wav_path, full_fields()).unwrap();
+        let year = |year| TagFields {
+            year: Some(year),
+            ..Default::default()
+        };
+        assert!(apply_tag_update(&wav_path, year(20_240)).unwrap_err().contains("1000"));
+        assert_eq!(read_track_metadata(&wav_path).unwrap().year, Some(2026));
+        apply_tag_update(&wav_path, year(0)).unwrap();
+        assert_eq!(read_track_metadata(&wav_path).unwrap().year, None);
+    }
+
+    #[test]
     fn writes_and_reads_tags_through_ffi_helper() {
         let dir = tempdir().unwrap();
         let wav_path = sample_wav(&dir);

@@ -30,6 +30,20 @@ pub struct ScanResult {
     /// Relative paths that could not be read. Nothing is known about files at or below them;
     /// an empty string stands for the whole root.
     pub unreadable: Vec<String>,
+    /// Copies that a tag edit works on. They stay behind when the program is killed.
+    pub edit_copies: Vec<PathBuf>,
+}
+
+/// Start of the name of the copy that a tag edit works on.
+pub(crate) const EDIT_COPY_PREFIX: &str = ".onritsu-";
+
+/// Whether `name` is `.onritsu-<process>-<time>-<number>.<extension>`.
+fn is_edit_copy(name: &str) -> bool {
+    let Some((numbers, _)) = name.strip_prefix(EDIT_COPY_PREFIX).and_then(|rest| rest.split_once('.')) else {
+        return false;
+    };
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    numbers.split('-').count() == 3 && numbers.split('-').all(is_number)
 }
 
 /// Hidden files, sync tool versions (`.stversions`) and trash folders (`.Trash-1000`, `@eaDir`).
@@ -70,10 +84,14 @@ fn relative_path(root: &Path, path: &Path) -> String {
 pub fn scan_audio_files(root: &Path) -> io::Result<ScanResult> {
     fs::read_dir(root)?;
     let mut result = ScanResult::default();
-    let walker = WalkDir::new(root)
-        .follow_links(true)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !is_ignored_name(&e.file_name().to_string_lossy()));
+    let mut edit_copies = Vec::new();
+    let walker = WalkDir::new(root).follow_links(true).into_iter().filter_entry(|e| {
+        let name = e.file_name().to_string_lossy();
+        if e.depth() > 0 && e.file_type().is_file() && is_edit_copy(&name) {
+            edit_copies.push(e.path().to_path_buf());
+        }
+        e.depth() == 0 || !is_ignored_name(&name)
+    });
 
     for entry in walker {
         let entry = match entry {
@@ -117,6 +135,7 @@ pub fn scan_audio_files(root: &Path) -> io::Result<ScanResult> {
             mtime,
         });
     }
+    result.edit_copies = edit_copies;
     result.files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     Ok(result)
 }
@@ -168,6 +187,18 @@ mod tests {
         assert_eq!(rel_paths(&scan), ["...And Justice for All/song.mp3", "...Ready.mp3"]);
         assert!(is_ignored_path(Path::new("Album/.stversions/song.mp3")));
         assert!(!is_ignored_path(Path::new("...And Justice for All/song.mp3")));
+    }
+
+    #[test]
+    fn reports_copies_left_by_tag_edits() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Album")).unwrap();
+        for name in [".onritsu-12-3456-0.mp3", ".onritsu-notes.mp3", ".onritsu-1-2.mp3", "song.mp3"] {
+            fs::write(dir.path().join("Album").join(name), b"x").unwrap();
+        }
+        let scan = scan_audio_files(dir.path()).unwrap();
+        assert_eq!(rel_paths(&scan), ["Album/song.mp3"]);
+        assert_eq!(scan.edit_copies, [dir.path().join("Album/.onritsu-12-3456-0.mp3")]);
     }
 
     #[test]

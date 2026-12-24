@@ -27,7 +27,7 @@ struct Timing {
     sync: Duration,
     /// Shortest and longest pause between attempts to read what the last scan could not.
     retry: (Duration, Duration),
-    /// Scan interval for folders that cannot be watched completely.
+    /// Scan interval for folders that cannot be watched completely, and for network drives.
     poll: Duration,
 }
 
@@ -51,7 +51,7 @@ struct WatchedLibrary {
     unreadable: Vec<PathBuf>,
     retry_at: Instant,
     retry_delay: Duration,
-    /// Set when some folders have no watch.
+    /// Set when some folders have no watch, or when it would miss changes of other machines.
     poll_at: Option<Instant>,
 }
 
@@ -138,6 +138,37 @@ fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> bool {
         complete &= !is_link && watch_tree(watcher, &path);
     }
     complete
+}
+
+/// Filesystems on which changes made by another machine cause no event here.
+const NETWORK_FILESYSTEMS: &[&str] = &[
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "ceph", "9p", "afs", "glusterfs", "fuse.sshfs", "fuse.rclone",
+    "fuse.glusterfs", "fuse.s3fs", "fuse.davfs", "davfs",
+];
+
+/// Whether `root` or a folder in it is on a network drive. Always false where Linux does not tell.
+fn is_on_network(root: &Path) -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|mounts| has_network_mount(&mounts, root))
+}
+
+fn has_network_mount(mountinfo: &str, root: &Path) -> bool {
+    // "36 35 98:0 / /mnt/music rw - nfs4 nas:/music rw", with octal escapes in the path.
+    let mounts: Vec<(PathBuf, bool)> = mountinfo
+        .lines()
+        .filter_map(|line| {
+            let (mount, filesystem) = line.split_once(" - ")?;
+            let point = mount.split(' ').nth(4)?;
+            let point = point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
+            Some((PathBuf::from(point), NETWORK_FILESYSTEMS.contains(&filesystem.split(' ').next()?)))
+        })
+        .collect();
+    // Of mounts at the same place, the last one is on top.
+    let below = mounts.iter().any(|(point, network)| *network && point.starts_with(root));
+    let own = mounts
+        .iter()
+        .filter(|(point, _)| root.starts_with(point))
+        .max_by_key(|(point, _)| point.components().count());
+    below || own.is_some_and(|(_, network)| *network)
 }
 
 fn is_readable(path: &Path) -> bool {
@@ -253,7 +284,7 @@ impl LibraryWatcher {
                     unreadable: Vec::new(),
                     retry_at: now,
                     retry_delay,
-                    poll_at: (!complete).then(|| now + self.timing.poll),
+                    poll_at: (!complete || is_on_network(root)).then(|| now + self.timing.poll),
                 },
             );
             if identity.is_some() {
@@ -623,6 +654,24 @@ mod tests {
         w.wait_for_paths(&["New/b.wav", "New/c.wav", "quiet.wav", "renamed.wav"]);
         fs::remove_dir_all(root.path().join("New")).unwrap();
         w.wait_for_paths(&["quiet.wav", "renamed.wav"]);
+    }
+
+    #[test]
+    fn network_drives_are_found_in_the_list_of_mounts() {
+        let mounts = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+                      40 22 0:45 / /mnt/my\\040nas rw shared:2 - cifs //nas/music rw\n\
+                      41 22 0:46 / /srv/music/remote rw - fuse.sshfs me@host: rw\n\
+                      42 40 8:2 / /mnt/my\\040nas/usb rw - ext4 /dev/sdb1 rw\n";
+        for (root, network) in [
+            ("/mnt/my nas", true),
+            ("/mnt/my nas/Albums", true),
+            ("/mnt/my nas/usb/Music", false),
+            ("/mnt/my nasty", false),
+            ("/srv/music", true),
+            ("/home/user/Music", false),
+        ] {
+            assert_eq!(has_network_mount(mounts, Path::new(root)), network, "{root}");
+        }
     }
 
     #[test]

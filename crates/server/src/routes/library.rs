@@ -2,7 +2,7 @@ use crate::AppState;
 use crate::auth::{AdminUser, AuthUser, user_can_manage_library, user_can_write_library};
 use crate::db::Database;
 use crate::library::{
-    LibraryRecord, ScanError, UPLOAD_STAGING_PREFIX, create_library, delete_library,
+    LibraryRecord, ScanError, UPLOAD_STAGING_PREFIX, create_library, delete_library, file_lock,
     library_available, list_libraries_for_user, prune_unused_covers, scan_library,
 };
 use crate::routes::internal_error;
@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path as StdPath, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use tokio::io::AsyncWriteExt;
 
 #[derive(Deserialize)]
@@ -37,11 +38,16 @@ pub struct LibraryDto {
 }
 
 impl LibraryDto {
-    fn for_user(db: &Database, user: &AuthUser, library: LibraryRecord) -> rusqlite::Result<Self> {
+    fn for_user(db: &Database, user: &AuthUser, mut library: LibraryRecord) -> rusqlite::Result<Self> {
+        let available = library_available(db, &library.id, StdPath::new(&library.root_path));
+        // Where the files are on the server is nobody else's business.
+        if !user.is_admin() && library.owner_user_id.as_deref() != Some(user.id.as_str()) {
+            library.root_path.clear();
+        }
         Ok(Self {
             can_write: user_can_write_library(db, user, &library.id)?,
             can_manage: user_can_manage_library(db, user, &library.id)?,
-            available: library_available(db, &library.id, StdPath::new(&library.root_path)),
+            available,
             library,
         })
     }
@@ -333,6 +339,9 @@ enum Placed {
 /// Moves a staged file to `dir`, as `name (2).ext` and so on when the name is taken by
 /// different content. Never replaces a file.
 fn place_file(staged: &StagedFile, dir: &StdPath) -> std::io::Result<Placed> {
+    // One at a time, or the same song uploaded twice at once would not be seen as a duplicate.
+    static PLACING: Mutex<()> = Mutex::new(());
+    let _guard = PLACING.lock().unwrap_or_else(PoisonError::into_inner);
     let name = StdPath::new(&staged.name);
     let stem = name.file_stem().unwrap_or_default().to_string_lossy();
     let ext = name.extension().unwrap_or_default().to_string_lossy();
@@ -343,6 +352,18 @@ fn place_file(staged: &StagedFile, dir: &StdPath) -> std::io::Result<Placed> {
             format!("{stem} ({n}).{ext}")
         };
         let target = dir.join(&candidate);
+        // A link never replaces a file and never shows half of one.
+        match std::fs::hard_link(&staged.path, &target) {
+            Ok(()) => return Ok(Placed::New(candidate)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if target.is_file() && same_content(&staged.path, &target)? {
+                    return Ok(Placed::Duplicate(candidate));
+                }
+                continue;
+            }
+            // Another filesystem, or one without links.
+            Err(_) => {}
+        }
         // Creating the name first reserves it; the rename then replaces only our own empty file.
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
             Ok(_) => {}
@@ -372,6 +393,13 @@ fn move_over(src: &StdPath, target: &StdPath) -> std::io::Result<()> {
     std::fs::File::open(target)?.sync_all()
 }
 
+/// An upload is complete when it is placed, so its tags can be edited right away.
+fn remember_upload(path: &StdPath) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        file_lock(path).lock().unwrap_or_else(PoisonError::into_inner).remember(&meta);
+    }
+}
+
 /// Checks the staged files with the audio reader and moves the good ones into the library.
 fn finish_upload(root: &StdPath, subfolder: &StdPath, staged: Vec<StagedFile>, outcome: &mut UploadOutcome) {
     let dir = root.join(subfolder);
@@ -392,7 +420,10 @@ fn finish_upload(root: &StdPath, subfolder: &StdPath, staged: Vec<StagedFile>, o
             subfolder.join(name).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
         };
         match std::fs::create_dir_all(&dir).and_then(|()| place_file(&file, &dir)) {
-            Ok(Placed::New(name)) => outcome.uploaded.push(rel_path(name)),
+            Ok(Placed::New(name)) => {
+                remember_upload(&dir.join(&name));
+                outcome.uploaded.push(rel_path(name));
+            }
             Ok(Placed::Duplicate(name)) => outcome.duplicates.push(rel_path(name)),
             Err(err) => {
                 tracing::error!("Could not store upload in '{}': {err}", dir.display());
@@ -837,6 +868,33 @@ mod tests {
         assert_eq!(json["uploaded"], json!(["New/x.wav", "New/x (2).wav"]));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_same_file_uploaded_several_times_at_once_is_stored_once() {
+        let s = server().await;
+        let content = wav(5000);
+        let parts: [Part<'_>; 1] = [("file", Some("song.wav"), &content)];
+        for round in 1..=5 {
+            let folder = round.to_string();
+            let parts = [("subfolder", None, folder.as_bytes()), parts[0]];
+            let up = || s.upload(&parts);
+            let done = tokio::join!(up(), up(), up(), up());
+            let created = [done.0.0, done.1.0, done.2.0, done.3.0].iter().filter(|c| **c == StatusCode::CREATED).count();
+            assert_eq!(created, 1);
+            assert_eq!(std::fs::read_dir(s.music.path().join(&folder)).unwrap().count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_file_can_be_edited_right_away() {
+        let s = server().await;
+        let (status, json) = s.upload(&[("file", Some("song.wav"), &wav(800))]).await;
+        assert_eq!(status, StatusCode::CREATED, "{json}");
+        let id = s.call(&s.token, "GET", "/tracks", None).await.1["tracks"][0]["id"].as_str().unwrap().to_string();
+        let edit = Some(json!({ "title": "Edited" }));
+        let (status, json) = s.call(&s.token, "PATCH", &format!("/tracks/{id}"), edit).await;
+        assert_eq!((status, &json["title"]), (StatusCode::OK, &json!("Edited")), "{json}");
+    }
+
     #[tokio::test]
     async fn an_upload_can_bring_a_public_cover_link() {
         const LINK: &str = "https://covers.example.com/a%20b.jpg";
@@ -971,6 +1029,32 @@ mod tests {
         assert_eq!(flags(&listed), (yes.clone(), yes.clone(), yes));
         assert_eq!(s.call(&s.token, "DELETE", &base, None).await.0, StatusCode::NO_CONTENT);
         assert_eq!(s.files(), ["a.wav"]);
+    }
+
+    #[tokio::test]
+    async fn only_admins_and_the_owner_see_where_a_library_is() {
+        let s = server().await;
+        let (member, member_id) = register_member(&s.app, &s.token, "neon").await;
+        let root = s.music.path().canonicalize().unwrap();
+        let shown_to = async |token: &str| {
+            let (status, json) = s.call(token, "GET", "/libraries", None).await;
+            assert_eq!(status, StatusCode::OK);
+            let library = &json["libraries"][0];
+            assert_eq!(library["available"], true);
+            library["root_path"].as_str().unwrap().to_string()
+        };
+        assert_eq!(shown_to(&s.token).await, root.to_str().unwrap());
+        assert_eq!(shown_to(&member).await, "");
+
+        let set = |sql: &str| s.state.db.with_conn(|c| c.execute(sql, params![member_id])).unwrap();
+        set("UPDATE libraries SET owner_user_id = ?1");
+        assert_eq!(shown_to(&member).await, root.to_str().unwrap());
+        assert_eq!(shown_to(&s.token).await, root.to_str().unwrap());
+
+        s.state.db.with_conn(|c| c.execute("UPDATE libraries SET owner_user_id = NULL", [])).unwrap();
+        assert_eq!(shown_to(&member).await, "");
+        set("UPDATE users SET role = 'admin' WHERE id = ?1");
+        assert_eq!(shown_to(&member).await, root.to_str().unwrap());
     }
 
     #[tokio::test]
