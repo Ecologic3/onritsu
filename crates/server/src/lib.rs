@@ -10,8 +10,10 @@ pub mod watcher;
 
 use auth::LoginGuard;
 use axum::Router;
+use axum::extract::Request;
 use config::Config;
 use db::Database;
+use routes::subsonic::Catalogs;
 use tower_http::trace::TraceLayer;
 
 #[derive(Clone)]
@@ -19,10 +21,15 @@ pub struct AppState {
     pub config: Config,
     pub db: Database,
     pub login_guard: LoginGuard,
+    pub subsonic_catalogs: Catalogs,
 }
 
 pub fn build_app(state: AppState) -> Router {
-    routes::app_router(state).layer(TraceLayer::new_for_http())
+    // Without the query, where the apps of the Subsonic API put their key.
+    let trace = TraceLayer::new_for_http().make_span_with(
+        |req: &Request| tracing::debug_span!("request", method = %req.method(), path = req.uri().path()),
+    );
+    routes::app_router(state).layer(trace)
 }
 
 #[cfg(test)]
@@ -50,6 +57,7 @@ pub(crate) mod tests {
                 config,
                 db,
                 login_guard: LoginGuard::default(),
+                subsonic_catalogs: Default::default(),
             },
         )
     }
@@ -1534,7 +1542,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn account_management_library_member_sharing_and_status_endpoint() {
         let (_data_dir, state) = test_state();
-        assert_eq!(state.db.schema_version().unwrap(), 4);
+        assert_eq!(state.db.schema_version().unwrap(), 5);
 
         let priv_dir = tempdir().unwrap();
         std::fs::write(priv_dir.path().join("private_song.wav"), minimal_wav_bytes()).unwrap();
@@ -1756,7 +1764,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(status_res.status(), StatusCode::OK);
         let st = json_body(status_res).await;
-        assert_eq!(st["schema_version"], 4);
+        assert_eq!(st["schema_version"], 5);
         assert_eq!(st["total_tracks"], 1);
         assert_eq!(st["user_count"], 2);
 

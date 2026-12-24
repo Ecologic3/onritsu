@@ -19,10 +19,10 @@ Library, playlists, favorites, plays and tag edits work the same in both apps. I
 
 ## 2. Database Schema
 
-SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 4.
+SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 5.
 
 - `users (id, username, password_hash, role, created_at, disabled_at)`: roles `owner`, `admin`, `member`
-- `sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at, scope, scope_library_id)`: kinds `cookie`, `bearer`, `api_key`; scopes `full`, `now_playing`, `upload` (bound to one library)
+- `sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at, scope, scope_library_id, secret)`: kinds `cookie`, `bearer`, `api_key`; scopes `full`, `now_playing`, `subsonic`, `upload` (bound to one library). Only `subsonic` keys have a `secret`, the key itself
 - `invites (code_hash, created_by, role, max_uses, uses, expires_at, created_at)`
 - `libraries (id, name, root_path, owner_user_id, is_shared, created_at)`
 - `library_members (library_id, user_id, permission)`: `read` or `write`
@@ -68,8 +68,8 @@ Changes sent with the session cookie from a page of another origin are 403 `fore
 - `GET /setup/status`, `POST /setup`: first owner account and library, only while no user exists
 - `POST /auth/login`: `{username, password, mode: "cookie"|"bearer"}`. Failed attempts lock the pair of username and client address, not the username alone.
 - `POST /auth/logout`, `GET /auth/me`, `POST /auth/register` (invite code)
-- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`. Otherwise 200 with `revoked_api_keys`: all API keys with the scope `full` are deleted, `now_playing` keys and upload tokens of importers stay. `onritsu-server reset-password <username>` does the same on the command line and signs the account out.
-- `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}`: `scope` is `full` (default) or `now_playing`, which can only call `GET /now-playing`
+- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`. Otherwise 200 with `revoked_api_keys`: all API keys with the scopes `full` and `subsonic` are deleted, `now_playing` keys and upload tokens of importers stay. `onritsu-server reset-password <username>` does the same on the command line and signs the account out.
+- `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}`: `scope` is `full` (default), `now_playing`, which can only call `GET /now-playing`, or `subsonic`, which can only use `/rest`
 - `GET/POST /admin/invites`, `DELETE /admin/invites/{id}`
 - `GET /admin/users`, `PATCH/DELETE /admin/users/{id}`
 
@@ -112,6 +112,15 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 
 - `GET/POST /importers`, `DELETE /importers/{id}` (adding and removing: admins): `name`, `base_url`, `shared_secret`, `enabled`. `base_url` is empty for members.
 - `GET /importers/{id}/capabilities`, `/importers/{id}/search?q=`, `/importers/{id}/jobs`, `POST /importers/{id}/import` with `library_id` and `id` or `url`. 502 if the importer does not answer, 403 `cannot_write_to_library`. Redirects are not followed, an answer may be 2 MiB.
+
+### Subsonic API (`/rest`)
+
+Outside of `/api/v1`, for other music apps: version 1.16.1 with OpenSubsonic (`apiKeyAuthentication`, `formPost`, `songLyrics`, `topSongsByArtistId`), as XML or JSON, by `GET` or form `POST`, with or without `.view`. The code is in `crates/server/src/routes/subsonic/`.
+
+- **Sign-in:** only keys with the scope `subsonic`, as `apiKey`, as the password `p`, or as `t` and `s`. No cookie and no Bearer token counts, so pages of any origin may call it.
+- **Ids:** songs and playlists have the ids of the database. Albums and artists have none there, so theirs are hashes of the names, and `coverArt` is the hash of the picture. `catalog.rs` puts them together from the songs and keeps the result until the database changes.
+- **Stream:** the original, unless `format` or `maxBitRate` asks for something else. Then MP3, or Opus in Ogg for `format=opus`.
+- **Left out:** JSONP, because a script on this address could be used against the web app. Unknown calls are error 0. `star` of an album or artist is an error, not a silent success.
 
 ### HTTP Sidecar Importer protocol
 

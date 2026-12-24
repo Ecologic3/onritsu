@@ -25,7 +25,32 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, DuplexStream, ReadBuf};
 use tokio::sync::{Semaphore, watch};
 use tokio_util::io::ReaderStream;
 
-const TRANSCODE_MIME: &str = "audio/webm";
+/// What a transcode is written as. The apps of Onritsu play WebM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Container {
+    Webm,
+    Ogg,
+    Mp3,
+}
+
+impl Container {
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Webm => "audio/webm",
+            Self::Ogg => "audio/ogg",
+            Self::Mp3 => "audio/mpeg",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Webm => "webm",
+            Self::Ogg => "ogg",
+            Self::Mp3 => "mp3",
+        }
+    }
+}
+
 /// Players cannot seek in a growing transcode, because its size is not known yet. So a client gets
 /// the finished file when the whole encode is expected to take no longer than this, as for most
 /// songs, and what there is so far when it takes longer.
@@ -135,7 +160,7 @@ fn resolve_track_location(state: &AppState, id: &str) -> rusqlite::Result<Option
     })
 }
 
-fn mime_for_format(format: &str, path: &std::path::Path) -> &'static str {
+pub(super) fn mime_for_format(format: &str, path: &std::path::Path) -> &'static str {
     // Raw AAC is stored as "m4a" but is no MP4 file.
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("aac")) {
         return "audio/aac";
@@ -345,7 +370,7 @@ fn touch_mtime(path: &std::path::Path) {
 }
 
 /// Evicts oldest-used transcodes when total cache size exceeds `max_bytes`, and cleans up
-/// abandoned temporary files older than one hour. Older versions wrote `.ogg` files.
+/// abandoned temporary files older than one hour.
 pub fn prune_transcode_cache(
     dir: &std::path::Path,
     max_bytes: u64,
@@ -368,15 +393,15 @@ pub fn prune_transcode_cache(
         }
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        if name.ends_with(".tmp.webm") || name.ends_with(".tmp.ogg") {
+        let Some(stem) = [".webm", ".ogg", ".mp3"].iter().find_map(|ext| name.strip_suffix(ext)) else {
+            continue;
+        };
+        if stem.ends_with(".tmp") {
             if now.duration_since(modified).unwrap_or_default()
                 > std::time::Duration::from_secs(3600)
             {
                 let _ = std::fs::remove_file(&path);
             }
-            continue;
-        }
-        if !name.ends_with(".webm") && !name.ends_with(".ogg") {
             continue;
         }
         let len = meta.len();
@@ -420,6 +445,7 @@ struct TranscodeProgress {
 }
 
 struct TranscodeSpec {
+    container: Container,
     src: PathBuf,
     out: PathBuf,
     tmp: PathBuf,
@@ -492,7 +518,7 @@ fn join_transcode(spec: TranscodeSpec) -> Option<(PathBuf, watch::Receiver<Trans
 async fn run_transcode(spec: TranscodeSpec, progress: Arc<watch::Sender<TranscodeProgress>>) {
     // Dropping the encode kills ffmpeg.
     let encoded = tokio::select! {
-        encoded = encode_opus(&spec, &progress) => encoded,
+        encoded = encode(&spec, &progress) => encoded,
         () = abandoned(&spec.out, &progress) => {
             let _ = tokio::fs::remove_file(&spec.tmp).await;
             return;
@@ -542,7 +568,7 @@ async fn abandoned(out: &std::path::Path, progress: &watch::Sender<TranscodeProg
     }
 }
 
-async fn encode_opus(
+async fn encode(
     spec: &TranscodeSpec,
     progress: &watch::Sender<TranscodeProgress>,
 ) -> anyhow::Result<()> {
@@ -554,17 +580,22 @@ async fn encode_opus(
     let mut cmd = tokio::process::Command::new("ffmpeg");
     cmd.args(["-nostdin", "-v", "error", "-abort_on", "empty_output", "-y"])
         .args(ffmpeg_input(&spec.src))
-        .args(["-map", "0:a:0", "-vn", "-c:a", "libopus", "-b:a"])
+        .args(["-map", "0:a:0", "-vn", "-c:a"])
+        .arg(if spec.container == Container::Mp3 { "libmp3lame" } else { "libopus" })
+        .arg("-b:a")
         .arg(format!("{}k", spec.kbps));
-    if spec.kbps >= 128 {
+    if spec.container == Container::Mp3 {
+        // The header with the length is only known at the end. Without it, players go by the bitrate.
+        cmd.args(["-write_xing", "0"]);
+    } else if spec.kbps >= 128 {
         // Half the encoding time of the default 10. The difference is only heard at low bitrates.
         cmd.args(["-compression_level", "5"]);
     }
     if spec.channels.is_some_and(|n| n > 2) {
-        // libopus refuses some surround layouts, 5.1 with side channels among them.
+        // MP3 has no surround, and libopus refuses some layouts, 5.1 with side channels among them.
         cmd.args(["-ac", "2"]);
     }
-    if spec.duration_ms > 0 {
+    if spec.duration_ms > 0 && spec.container == Container::Webm {
         // Written into the header, so clients know the length while the file still grows.
         let ms = spec.duration_ms;
         cmd.arg("-metadata:s:a:0").arg(format!(
@@ -576,7 +607,7 @@ async fn encode_opus(
         ));
     }
     let mut child = cmd
-        .args(["-flush_packets", "1", "-f", "webm"])
+        .args(["-flush_packets", "1", "-f", spec.container.extension()])
         .arg(&spec.tmp)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -648,9 +679,9 @@ enum Transcode {
     Failed,
 }
 
-/// Returns the finished Opus file, or the growing one if finishing takes too long and the client
+/// Returns the finished file, or the growing one if finishing takes too long and the client
 /// wants it from the start. Requests for other ranges wait, because the length is not known yet.
-async fn opus_transcode(spec: TranscodeSpec, whole_file: bool) -> Transcode {
+async fn transcode(spec: TranscodeSpec, whole_file: bool) -> Transcode {
     let out = spec.out.clone();
     if let Ok(file) = File::open(&out).await {
         touch_mtime(&out);
@@ -772,46 +803,117 @@ pub async fn stream_track(
     if let Some((q_name, kbps)) = target_quality
         && loc.source_kbps().is_none_or(|source| source > i64::from(kbps) + 16)
     {
-        let dir = state.config.cache_dir().join("transcodes");
         let version = format!("{id}_{}_{q_name}", loc.mtime);
-        let spec = TranscodeSpec {
-            src: loc.abs_path.clone(),
-            out: dir.join(format!("{version}.webm")),
-            tmp: dir.join(format!("{version}.{}.tmp.webm", uuid::Uuid::now_v7())),
-            kbps,
-            duration_ms: loc.duration_ms,
-            channels: loc.channels,
-            max_cache_bytes: state.config.transcode_cache_max_bytes(),
-        };
-        match opus_transcode(spec, wants_whole_file(&headers)).await {
-            Transcode::Finished(file) => {
-                return serve_file_with_range(file, &version, TRANSCODE_MIME, &headers, None).await;
-            }
-            Transcode::Growing(file, progress) => {
-                let stream =
-                    ReaderStream::with_capacity(GrowingFile::new(file, progress), STREAM_CHUNK);
-                return (
+        if let Some(res) = serve_transcode(&state, &loc, &version, Container::Webm, kbps, &headers).await {
+            return res;
+        }
+        if !can_play_original(&loc, mime, &headers) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "transcode_failed" })),
+            )
+                .into_response();
+        }
+    }
+
+    serve_original(&loc.abs_path, mime, &headers, None).await
+}
+
+/// `version` names the file in the cache. `None` when it could not be made.
+async fn serve_transcode(
+    state: &AppState,
+    loc: &TrackFileLocation,
+    version: &str,
+    container: Container,
+    kbps: u32,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    let dir = state.config.cache_dir().join("transcodes");
+    let extension = container.extension();
+    let spec = TranscodeSpec {
+        container,
+        src: loc.abs_path.clone(),
+        out: dir.join(format!("{version}.{extension}")),
+        tmp: dir.join(format!("{version}.{}.tmp.{extension}", uuid::Uuid::now_v7())),
+        kbps,
+        duration_ms: loc.duration_ms,
+        channels: loc.channels,
+        max_cache_bytes: state.config.transcode_cache_max_bytes(),
+    };
+    match transcode(spec, wants_whole_file(headers)).await {
+        Transcode::Finished(file) => {
+            Some(serve_file_with_range(file, version, container.mime(), headers, None).await)
+        }
+        Transcode::Growing(file, progress) => {
+            let stream = ReaderStream::with_capacity(GrowingFile::new(file, progress), STREAM_CHUNK);
+            Some(
+                (
                     [
-                        (header::CONTENT_TYPE, TRANSCODE_MIME),
+                        (header::CONTENT_TYPE, container.mime()),
                         (header::ACCEPT_RANGES, "none"),
                         (header::CACHE_CONTROL, "no-store"),
                     ],
                     Body::from_stream(stream),
                 )
-                    .into_response();
-            }
-            Transcode::Failed if !can_play_original(&loc, mime, &headers) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": "transcode_failed" })),
-                )
-                    .into_response();
-            }
-            Transcode::Failed => {}
+                    .into_response(),
+            )
+        }
+        Transcode::Failed => None,
+    }
+}
+
+const SUBSONIC_KBPS: [u32; 9] = [32, 48, 64, 96, 128, 160, 192, 256, 320];
+/// When an app asks for another format without a bitrate.
+const SUBSONIC_DEFAULT_KBPS: u32 = 192;
+
+/// What an app of the Subsonic API gets for a format and a bitrate, 0 being any. `None` is the
+/// original file.
+fn subsonic_transcode(loc: &TrackFileLocation, format: Option<&str>, max_kbps: u32) -> Option<(Container, u32)> {
+    let format = format.map(str::to_ascii_lowercase).filter(|f| !f.is_empty());
+    if format.as_deref() == Some("raw") {
+        return None;
+    }
+    let extension = loc.abs_path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    let is_other_format =
+        format.as_deref().is_some_and(|f| f != loc.format && !extension.eq_ignore_ascii_case(f));
+    let is_too_big = max_kbps > 0 && loc.source_kbps().is_none_or(|source| source > i64::from(max_kbps));
+    if !is_other_format && !is_too_big {
+        return None;
+    }
+    let container = match format.as_deref() {
+        Some("opus" | "ogg" | "oga") => Container::Ogg,
+        Some("webm") => Container::Webm,
+        // What everything can play.
+        _ => Container::Mp3,
+    };
+    let wanted = if max_kbps > 0 { max_kbps } else { SUBSONIC_DEFAULT_KBPS };
+    let [lowest, ..] = SUBSONIC_KBPS;
+    Some((container, SUBSONIC_KBPS.into_iter().rfind(|kbps| *kbps <= wanted).unwrap_or(lowest)))
+}
+
+/// `None` when the user has no such track.
+pub(super) async fn stream_subsonic(
+    state: &AppState,
+    user: &AuthUser,
+    id: &str,
+    format: Option<&str>,
+    max_kbps: u32,
+    headers: &HeaderMap,
+) -> rusqlite::Result<Option<Response>> {
+    let Some(loc) = resolve_track_location(state, id)? else {
+        return Ok(None);
+    };
+    if !user_can_access_library(&state.db, user, &loc.library_id)? {
+        return Ok(None);
+    }
+    if let Some((container, kbps)) = subsonic_transcode(&loc, format, max_kbps) {
+        let version = format!("{id}_{}_{kbps}k", loc.mtime);
+        if let Some(res) = serve_transcode(state, &loc, &version, container, kbps, headers).await {
+            return Ok(Some(res));
         }
     }
-
-    serve_original(&loc.abs_path, mime, &headers, None).await
+    let mime = mime_for_format(&loc.format, &loc.abs_path);
+    Ok(Some(serve_original(&loc.abs_path, mime, headers, None).await))
 }
 
 pub async fn download_track_file(
@@ -858,14 +960,25 @@ pub async fn get_track_cover(
         return StatusCode::NOT_FOUND.into_response();
     };
 
+    let is_known = query.v.as_deref() == Some(cover_hash.as_str());
+    serve_cover(&state, cover_hash, query.size, is_known, &headers).await
+}
+
+/// With `is_forever` the address can never mean another picture.
+pub(super) async fn serve_cover(
+    state: &AppState,
+    cover_hash: String,
+    size: Option<u32>,
+    is_forever: bool,
+    headers: &HeaderMap,
+) -> Response {
     let cache_dir = state.config.cache_dir();
-    let size = query.size;
     let etag = format!(
         "\"{}-{}\"",
         cover_hash,
         size.map(thumb_size).unwrap_or(0)
     );
-    let cache_control = if query.v.as_deref() == Some(cover_hash.as_str()) {
+    let cache_control = if is_forever {
         "private, max-age=31536000, immutable"
     } else {
         "private, no-cache"
@@ -1221,6 +1334,7 @@ mod tests {
         fn spec(&self, name: &str) -> TranscodeSpec {
             let dir = self.data.path().join("cache/transcodes");
             TranscodeSpec {
+                container: Container::Webm,
                 src: self.music.path().join(name),
                 out: dir.join(format!("{name}.webm")),
                 tmp: dir.join(format!("{name}.{}.tmp.webm", uuid::Uuid::now_v7())),
@@ -1286,14 +1400,49 @@ mod tests {
         });
         for entry in std::fs::read_dir(&fixtures).unwrap() {
             let src = entry.unwrap().path();
-            let spec = TranscodeSpec { src, ..f.spec("t") };
-            assert!(encode_opus(&spec, &progress).await.is_ok(), "{}", spec.src.display());
+            for container in [Container::Webm, Container::Ogg, Container::Mp3] {
+                let spec = TranscodeSpec { src: src.clone(), container, ..f.spec("t") };
+                assert!(encode(&spec, &progress).await.is_ok(), "{} {container:?}", src.display());
+            }
         }
 
         let song = fixtures.join("tagged.mp3");
         std::fs::write(f.music.path().join("list.webm"), format!("ffconcat version 1.0\nfile '{}'\n", song.display()))
             .unwrap();
-        assert!(encode_opus(&f.spec("list.webm"), &progress).await.is_err());
+        assert!(encode(&f.spec("list.webm"), &progress).await.is_err());
+    }
+
+    #[test]
+    fn subsonic_apps_get_the_original_unless_they_need_something_else() {
+        let song = |name: &str, format: &str, kbps: i64| TrackFileLocation {
+            library_id: String::new(),
+            abs_path: PathBuf::from(name),
+            rel_path: name.to_string(),
+            format: format.to_string(),
+            bitrate_kbps: Some(kbps),
+            mtime: 1,
+            cover_hash: None,
+            file_size: 1,
+            duration_ms: 1000,
+            channels: Some(2),
+        };
+        let (flac, mp3) = (song("a.FLAC", "flac", 900), song("a.mp3", "mp3", 192));
+        for (loc, format, max_kbps, expected) in [
+            (&flac, None, 0, None),
+            (&flac, Some(""), 0, None),
+            (&flac, Some("raw"), 128, None),
+            (&flac, Some("flac"), 0, None),
+            (&flac, None, 1000, None),
+            (&flac, None, 320, Some((Container::Mp3, 320))),
+            (&flac, Some("opus"), 130, Some((Container::Ogg, 128))),
+            (&flac, Some("mp3"), 0, Some((Container::Mp3, 192))),
+            (&flac, Some("aac"), 9999, Some((Container::Mp3, 320))),
+            (&mp3, Some("MP3"), 192, None),
+            (&mp3, Some("mp3"), 100, Some((Container::Mp3, 96))),
+            (&mp3, None, 1, Some((Container::Mp3, 32))),
+        ] {
+            assert_eq!(subsonic_transcode(loc, format, max_kbps), expected, "{} {format:?} {max_kbps}", loc.rel_path);
+        }
     }
 
     #[tokio::test]

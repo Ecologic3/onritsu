@@ -5,6 +5,7 @@ pub mod lyrics;
 pub mod playlists;
 pub mod stats;
 pub mod stream;
+pub mod subsonic;
 pub mod tracks;
 
 use crate::AppState;
@@ -337,6 +338,7 @@ pub fn app_router(state: AppState) -> Router {
                 .layer(middleware::from_fn(json_error_middleware))
                 .layer(middleware::from_fn(sliding_cookie_middleware)),
         )
+        .merge(subsonic::router())
         .fallback(serve_spa)
         .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state)

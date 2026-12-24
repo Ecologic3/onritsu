@@ -223,6 +223,40 @@ pub async fn get_track_lyrics(
 
 /// `lrclib` is the LRCLIB server to ask when there is no sidecar file, if any.
 async fn find_lyrics(state: &AppState, user: &AuthUser, id: &str, lrclib: Option<&str>) -> Response {
+    let meta = match lyrics_meta(state, user, id) {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(err) => return internal_error("get_track_lyrics", err),
+    };
+    let found = match (sidecar_lyrics(&meta).await, lrclib) {
+        (Some(found), _) => found,
+        (None, None) => LyricsResponse::not_found("none"),
+        (None, Some(lrclib)) => match cached_lyrics(state, id, &meta) {
+            Some(found) => found,
+            None => lrclib_lyrics(state, id, &meta, lrclib).await,
+        },
+    };
+    (StatusCode::OK, Json(found)).into_response()
+}
+
+/// Lyrics that are on this server, without asking anyone. `None` when the user has no such track.
+pub(super) async fn stored_lyrics(
+    state: &AppState,
+    user: &AuthUser,
+    id: &str,
+) -> rusqlite::Result<Option<LyricsResponse>> {
+    let Some(meta) = lyrics_meta(state, user, id)? else {
+        return Ok(None);
+    };
+    let found = match sidecar_lyrics(&meta).await {
+        Some(found) => Some(found),
+        None => cached_lyrics(state, id, &meta),
+    };
+    Ok(Some(found.unwrap_or_else(|| LyricsResponse::not_found("none"))))
+}
+
+/// `None` when the user has no such track.
+fn lyrics_meta(state: &AppState, user: &AuthUser, id: &str) -> rusqlite::Result<Option<TrackLyricsMeta>> {
     let meta = state.db.with_conn(|c| {
         c.query_row(
             "SELECT t.library_id, l.root_path, t.rel_path, t.title, t.artist, t.album, t.duration_ms,
@@ -246,16 +280,13 @@ async fn find_lyrics(state: &AppState, user: &AuthUser, id: &str, lrclib: Option
             },
         )
         .optional()
-    });
+    })?;
+    Ok(meta.filter(|m| user_can_access_library(&state.db, user, &m.library_id).unwrap_or(false)))
+}
 
-    let meta = match meta {
-        Ok(Some(m)) if user_can_access_library(&state.db, user, &m.library_id).unwrap_or(false) => m,
-        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => return internal_error("get_track_lyrics", err),
-    };
-
-    // 1. Always check local sidecar .lrc / .txt first (works 100% offline & commercially clean).
-    // They are read on every request and never cached, so edits show at once.
+/// Reads the `.lrc` or `.txt` next to the song. They are read on every request and never cached, so
+/// edits show at once.
+async fn sidecar_lyrics(meta: &TrackLyricsMeta) -> Option<LyricsResponse> {
     if let Some(content) = read_sidecar(&meta.abs_path.with_extension("lrc")).await {
         let synced = parse_lrc(&content);
         let plain = if synced.is_empty() {
@@ -269,48 +300,36 @@ async fn find_lyrics(state: &AppState, user: &AuthUser, id: &str, lrclib: Option
                     .join("\n"),
             )
         };
-        return (
-            StatusCode::OK,
-            Json(LyricsResponse {
-                found: true,
-                source: "local_lrc".to_string(),
-                instrumental: false,
-                synced,
-                plain,
-            }),
-        )
-            .into_response();
+        return Some(LyricsResponse {
+            found: true,
+            source: "local_lrc".to_string(),
+            instrumental: false,
+            synced,
+            plain,
+        });
     }
 
-    if let Some(content) = read_sidecar(&meta.abs_path.with_extension("txt")).await {
-        return (
-            StatusCode::OK,
-            Json(LyricsResponse {
-                found: true,
-                source: "local_txt".to_string(),
-                instrumental: false,
-                synced: Vec::new(),
-                plain: Some(content),
-            }),
-        )
-            .into_response();
+    let content = read_sidecar(&meta.abs_path.with_extension("txt")).await?;
+    Some(LyricsResponse {
+        found: true,
+        source: "local_txt".to_string(),
+        instrumental: false,
+        synced: Vec::new(),
+        plain: Some(content),
+    })
+}
+
+/// The last answer of LRCLIB. Misses are asked for again after a day, failures after a minute.
+fn cached_lyrics(state: &AppState, id: &str, meta: &TrackLyricsMeta) -> Option<LyricsResponse> {
+    struct CacheRow {
+        source: String,
+        found: bool,
+        instrumental: bool,
+        synced_json: Option<String>,
+        plain_text: Option<String>,
+        fetched_at: i64,
     }
-
-    let Some(lrclib) = lrclib else {
-        return (StatusCode::OK, Json(LyricsResponse::not_found("none"))).into_response();
-    };
-
-    // 2. Check cached LRCLIB lookup (misses are retried after a day, failures after a minute).
-    let now = now_unix();
     let cached = state.db.with_conn(|c| {
-        struct CacheRow {
-            source: String,
-            found: bool,
-            instrumental: bool,
-            synced_json: Option<String>,
-            plain_text: Option<String>,
-            fetched_at: i64,
-        }
         c.query_row(
             "SELECT source, found, instrumental, synced_json, plain_text, fetched_at
              FROM lyrics_cache WHERE track_id = ?1",
@@ -328,32 +347,23 @@ async fn find_lyrics(state: &AppState, user: &AuthUser, id: &str, lrclib: Option
         )
         .optional()
     });
-
+    let row = cached.ok().flatten()?;
     // A lookup made for older tags says nothing about the current ones.
-    if let Ok(Some(row)) = cached
-        && row.fetched_at >= meta.updated_at
-        && (row.found || now - row.fetched_at < retry_after_secs(&row.source))
-    {
-        let synced: Vec<SyncedLine> = row
-            .synced_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default();
-        return (
-            StatusCode::OK,
-            Json(LyricsResponse {
-                found: row.found,
-                source: row.source,
-                instrumental: row.instrumental,
-                synced,
-                plain: row.plain_text,
-            }),
-        )
-            .into_response();
-    }
+    let is_current = row.fetched_at >= meta.updated_at
+        && (row.found || now_unix() - row.fetched_at < retry_after_secs(&row.source));
+    is_current.then(|| LyricsResponse {
+        found: row.found,
+        source: row.source,
+        instrumental: row.instrumental,
+        synced: row.synced_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
+        plain: row.plain_text,
+    })
+}
 
-    // 3. Query LRCLIB with NFC-normalized Unicode (fixes decomposed Japanese kana mismatches).
-    let resp = match fetch_lrclib(lrclib, &meta).await {
+/// Asks LRCLIB with NFC-normalized Unicode, which fixes decomposed Japanese kana mismatches.
+async fn lrclib_lyrics(state: &AppState, id: &str, meta: &TrackLyricsMeta, lrclib: &str) -> LyricsResponse {
+    let now = now_unix();
+    let resp = match fetch_lrclib(lrclib, meta).await {
         Ok(Some(r)) => r,
         Ok(None) => LyricsResponse::not_found(LRCLIB_SOURCE),
         Err(err) => {
@@ -386,7 +396,7 @@ async fn find_lyrics(state: &AppState, user: &AuthUser, id: &str, lrclib: Option
         )
     });
 
-    (StatusCode::OK, Json(resp)).into_response()
+    resp
 }
 
 fn retry_after_secs(source: &str) -> i64 {

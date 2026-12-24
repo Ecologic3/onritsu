@@ -6,7 +6,7 @@
   import LoadError from './LoadError.svelte';
   import SecretDialog from './SecretDialog.svelte';
 
-  const SCOPES: Record<ApiKeyScope, string> = { now_playing: 'Now playing', full: 'Full access' };
+  const SCOPES: Record<ApiKeyScope, string> = { now_playing: 'Now playing', subsonic: 'Subsonic apps', full: 'Full access' };
 
   let keys = $state.raw<ApiKeyInfo[]>([]);
   let loadError = $state<unknown>(null);
@@ -54,7 +54,7 @@
 
   function openScopes(at: Element) {
     ui.openMenu(at, 'Access', () =>
-      (['now_playing', 'full'] as const).map((value) => ({
+      (['now_playing', 'subsonic', 'full'] as const).map((value) => ({
         label: SCOPES[value],
         active: scope === value,
         run: () => { scope = value; },

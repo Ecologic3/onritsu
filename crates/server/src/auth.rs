@@ -10,6 +10,7 @@ use axum::http::uri::Authority;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use md5::Md5;
 use rand::RngCore;
 use rand::rngs::OsRng;
 use rusqlite::{OptionalExtension, params};
@@ -34,6 +35,8 @@ pub const SCOPE_FULL: &str = "full";
 pub const SCOPE_NOW_PLAYING: &str = "now_playing";
 /// Importer callback token that can only upload to `sessions.scope_library_id`.
 pub const SCOPE_UPLOAD: &str = "upload";
+/// API key for apps of the Subsonic API, which can only use `/rest`.
+pub const SCOPE_SUBSONIC: &str = "subsonic";
 
 /// Per-request slot populated by `AuthUser` when a cookie session is slid,
 /// allowing middleware to refresh the browser cookie's `Max-Age` without extra DB lookups.
@@ -492,8 +495,8 @@ pub fn generate_typed_secret() -> String {
     out
 }
 
-/// Gives an account a new random password and signs it out everywhere. API keys with all rights go
-/// too, like after a password change.
+/// Gives an account a new random password and signs it out everywhere. API keys that open the library
+/// go too, like after a password change.
 pub fn reset_password(db: &Database, username: &str) -> anyhow::Result<String> {
     let user_id: Option<String> = db.with_conn(|c| {
         c.query_row(
@@ -520,7 +523,7 @@ pub fn reset_password(db: &Database, username: &str) -> anyhow::Result<String> {
             params![password_hash, user_id],
         )?;
         c.execute(
-            "DELETE FROM sessions WHERE user_id = ?1 AND scope = 'full'",
+            "DELETE FROM sessions WHERE user_id = ?1 AND scope IN ('full', 'subsonic')",
             params![user_id],
         )
     })?;
@@ -554,7 +557,9 @@ pub fn spawn_session_cleanup(db: Database) {
 }
 
 struct NewSession<'a> {
-    prefix: &'a str,
+    token: String,
+    /// Stores the token as it is next to its hash.
+    readable: bool,
     user_id: &'a str,
     kind: &'a str,
     label: Option<&'a str>,
@@ -564,7 +569,7 @@ struct NewSession<'a> {
 }
 
 fn insert_session(db: &Database, session: NewSession<'_>) -> rusqlite::Result<(String, String)> {
-    let raw = generate_token(session.prefix);
+    let raw = session.token;
     let token_hash = hash_token(&raw);
     let now = now_unix();
 
@@ -572,8 +577,8 @@ fn insert_session(db: &Database, session: NewSession<'_>) -> rusqlite::Result<(S
         delete_expired_sessions(c, now)?;
         c.execute(
             "INSERT INTO sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at,
-                                   scope, scope_library_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
+                                   scope, scope_library_id, secret)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
             params![
                 token_hash,
                 session.user_id,
@@ -583,6 +588,7 @@ fn insert_session(db: &Database, session: NewSession<'_>) -> rusqlite::Result<(S
                 session.expires_at,
                 session.scope,
                 session.scope_library_id,
+                session.readable.then_some(&raw),
             ],
         )
     })?;
@@ -603,7 +609,8 @@ pub fn create_session(
     insert_session(
         db,
         NewSession {
-            prefix,
+            token: generate_token(prefix),
+            readable: false,
             user_id,
             kind,
             label,
@@ -620,10 +627,13 @@ pub fn create_api_key_session(
     label: &str,
     scope: &str,
 ) -> rusqlite::Result<(String, String)> {
+    // The key for Subsonic apps is typed in on a phone or a car radio.
+    let readable = scope == SCOPE_SUBSONIC;
     insert_session(
         db,
         NewSession {
-            prefix: "onr_key",
+            token: if readable { generate_typed_secret() } else { generate_token("onr_key") },
+            readable,
             user_id,
             kind: "api_key",
             label: Some(label),
@@ -645,7 +655,8 @@ pub fn create_importer_callback_token(
     insert_session(
         db,
         NewSession {
-            prefix: "onr_cb",
+            token: generate_token("onr_cb"),
+            readable: false,
             user_id,
             kind: "bearer",
             label: Some(IMPORTER_CALLBACK_LABEL),
@@ -654,6 +665,57 @@ pub fn create_importer_callback_token(
             scope_library_id: Some(library_id),
         },
     )
+}
+
+/// How an app of the Subsonic API shows that it has a key.
+pub enum SubsonicProof<'a> {
+    Key(&'a str),
+    /// The key in place of the password.
+    Password { username: &'a str, password: &'a str },
+    /// The MD5 hash of the key and a salt.
+    Token { username: &'a str, token: &'a str, salt: &'a str },
+}
+
+/// Finds the account behind a Subsonic key. The password of the account is never accepted, because
+/// these apps store and send what they are given.
+pub fn subsonic_user(db: &Database, proof: &SubsonicProof<'_>) -> rusqlite::Result<Option<AuthUser>> {
+    let (username, hash) = match proof {
+        SubsonicProof::Key(key) => (None, Some(hash_token(key))),
+        SubsonicProof::Password { username, password } => (Some(*username), Some(hash_token(password))),
+        SubsonicProof::Token { username, .. } => (Some(*username), None),
+    };
+    let is_right = |secret: &str| match proof {
+        SubsonicProof::Token { token, salt, .. } => {
+            let mut hasher = Md5::new();
+            hasher.update(secret.as_bytes());
+            hasher.update(salt.as_bytes());
+            hex::encode(hasher.finalize()).eq_ignore_ascii_case(token)
+        }
+        _ => true,
+    };
+    db.with_conn(|c| {
+        let mut stmt = c.prepare(
+            "SELECT u.id, u.username, u.role, s.token_hash, s.secret, s.last_used_at
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.scope = 'subsonic' AND s.secret IS NOT NULL AND u.disabled_at IS NULL
+               AND (?1 IS NULL OR u.username = ?1) AND (?2 IS NULL OR s.token_hash = ?2)",
+        )?;
+        let mut rows = stmt.query(params![username, hash])?;
+        while let Some(r) = rows.next()? {
+            if !is_right(&r.get::<_, String>(4)?) {
+                continue;
+            }
+            let user = AuthUser { id: r.get(0)?, username: r.get(1)?, role: r.get(2)?, session_hash: r.get(3)? };
+            let now = now_unix();
+            if now.abs_diff(r.get(5)?) >= SESSION_TOUCH_INTERVAL_SECS {
+                let sql = "UPDATE sessions SET last_used_at = ?1 WHERE token_hash = ?2";
+                c.execute(sql, params![now, user.session_hash])?;
+            }
+            return Ok(Some(user));
+        }
+        Ok(None)
+    })
 }
 
 pub fn delete_session(db: &Database, token_hash: &str) -> rusqlite::Result<usize> {

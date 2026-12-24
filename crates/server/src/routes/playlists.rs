@@ -15,12 +15,12 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// `t` (tracks) joined with `l` (libraries): the file is on disk and user `?1` may read its library.
-const VISIBLE: &str = "t.missing_since IS NULL
+pub(super) const VISIBLE: &str = "t.missing_since IS NULL
     AND (l.is_shared = 1 OR l.owner_user_id = ?1
          OR EXISTS (SELECT 1 FROM library_members lm WHERE lm.library_id = l.id AND lm.user_id = ?1))";
 
 /// Columns for [`row_to_track_with_user`], for user `?1`. Skipped plays are not plays.
-const TRACK_COLUMNS: &str = "t.id, t.library_id, t.rel_path, t.file_size, t.format, t.duration_ms,
+pub(super) const TRACK_COLUMNS: &str = "t.id, t.library_id, t.rel_path, t.file_size, t.format, t.duration_ms,
     t.bitrate_kbps, t.sample_rate, t.channels, t.title, t.artist, t.album_artist,
     t.album, t.track_number, t.disc_number, t.year, t.genre, t.cover_hash,
     t.replay_gain_db, t.created_at,
@@ -88,7 +88,7 @@ pub(super) fn track_visible_with_conn(
     )
 }
 
-fn owns_playlist(c: &Connection, playlist_id: &str, user_id: &str) -> rusqlite::Result<bool> {
+pub(super) fn owns_playlist(c: &Connection, playlist_id: &str, user_id: &str) -> rusqlite::Result<bool> {
     let found: Option<i64> = c
         .query_row(
             "SELECT 1 FROM playlists WHERE id = ?1 AND user_id = ?2",
@@ -384,57 +384,63 @@ pub async fn delete_playlist(
     }
 }
 
+/// Returns the tracks that were left out, or `None` when the user has no such playlist.
+pub(super) fn set_playlist_tracks(
+    tx: &Connection,
+    user_id: &str,
+    id: &str,
+    track_ids: &[String],
+    now: i64,
+) -> rusqlite::Result<Option<Vec<String>>> {
+    if !owns_playlist(tx, id, user_id)? {
+        return Ok(None);
+    }
+    let entries: Vec<(String, bool)> = tx
+        .prepare(&format!(
+            "SELECT pt.track_id, {VISIBLE}
+             FROM playlist_tracks pt
+             JOIN tracks t ON t.id = pt.track_id
+             JOIN libraries l ON l.id = t.library_id
+             WHERE pt.playlist_id = ?2
+             ORDER BY pt.position ASC"
+        ))?
+        .query_map(params![user_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let hidden: HashSet<&str> = entries
+        .iter()
+        .filter(|(_, visible)| !visible)
+        .map(|(tid, _)| tid.as_str())
+        .collect();
+
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    let mut skipped = Vec::new();
+    for tid in track_ids {
+        if !seen.insert(tid) {
+            continue;
+        }
+        if hidden.contains(tid.as_str()) || track_visible_with_conn(tx, user_id, tid)? {
+            order.push(tid.clone());
+        } else {
+            skipped.push(tid.clone());
+        }
+    }
+
+    // The client cannot see hidden entries, so leaving them out does not remove them.
+    let previous: Vec<String> = entries.iter().map(|(tid, _)| tid.clone()).collect();
+    let order = weave_entries(&order, &previous, |tid| hidden.contains(tid));
+    write_playlist_entries(tx, id, &previous, &order, now)?;
+    tx.execute("UPDATE playlists SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
+    Ok(Some(skipped))
+}
+
 pub async fn replace_playlist_tracks(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
     Json(body): Json<PlaylistTracksRequest>,
 ) -> impl IntoResponse {
-    let now = now_unix();
-    let res = state.db.with_tx(|tx| {
-        if !owns_playlist(tx, &id, &user.id)? {
-            return Ok(None);
-        }
-        let entries: Vec<(String, bool)> = tx
-            .prepare(&format!(
-                "SELECT pt.track_id, {VISIBLE}
-                 FROM playlist_tracks pt
-                 JOIN tracks t ON t.id = pt.track_id
-                 JOIN libraries l ON l.id = t.library_id
-                 WHERE pt.playlist_id = ?2
-                 ORDER BY pt.position ASC"
-            ))?
-            .query_map(params![user.id, id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let hidden: HashSet<&str> = entries
-            .iter()
-            .filter(|(_, visible)| !visible)
-            .map(|(tid, _)| tid.as_str())
-            .collect();
-
-        let mut seen = HashSet::new();
-        let mut order = Vec::new();
-        let mut skipped = Vec::new();
-        for tid in &body.track_ids {
-            if !seen.insert(tid) {
-                continue;
-            }
-            if hidden.contains(tid.as_str()) || track_visible_with_conn(tx, &user.id, tid)? {
-                order.push(tid.clone());
-            } else {
-                skipped.push(tid.clone());
-            }
-        }
-
-        // The client cannot see hidden entries, so leaving them out does not remove them.
-        let previous: Vec<String> = entries.iter().map(|(tid, _)| tid.clone()).collect();
-        let order = weave_entries(&order, &previous, |tid| hidden.contains(tid));
-        write_playlist_entries(tx, &id, &previous, &order, now)?;
-        tx.execute("UPDATE playlists SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
-        Ok(Some(skipped))
-    });
-
-    match res {
+    match state.db.with_tx(|tx| set_playlist_tracks(tx, &user.id, &id, &body.track_ids, now_unix())) {
         Ok(Some(skipped)) => {
             (StatusCode::OK, Json(serde_json::json!({ "skipped": skipped }))).into_response()
         }
@@ -935,24 +941,24 @@ pub async fn import_m3u8(
     }
 }
 
+/// False when the user has no such track.
+pub(super) fn insert_favorite(tx: &Connection, user_id: &str, track_id: &str, now: i64) -> rusqlite::Result<bool> {
+    if !track_visible_with_conn(tx, user_id, track_id)? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO favorites (user_id, track_id, created_at) VALUES (?1, ?2, ?3)",
+        params![user_id, track_id, now],
+    )?;
+    Ok(true)
+}
+
 pub async fn add_favorite(
     State(state): State<AppState>,
     user: AuthUser,
     Path(track_id): Path<String>,
 ) -> impl IntoResponse {
-    let now = now_unix();
-    let res = state.db.with_tx(|tx| {
-        if !track_visible_with_conn(tx, &user.id, &track_id)? {
-            return Ok(false);
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO favorites (user_id, track_id, created_at) VALUES (?1, ?2, ?3)",
-            params![user.id, track_id, now],
-        )?;
-        Ok(true)
-    });
-
-    match res {
+    match state.db.with_tx(|tx| insert_favorite(tx, &user.id, &track_id, now_unix())) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => internal_error("add_favorite", err),
@@ -985,7 +991,7 @@ const SMART_PLAYLISTS: [(&str, &str, &str); 4] = [
 
 /// Everything after the column list of a smart playlist query for user `?1`. The summary counts
 /// and the opened list both use it, so they cannot disagree.
-fn smart_playlist_source(kind: &str) -> String {
+pub(super) fn smart_playlist_source(kind: &str) -> String {
     const PLAYS: &str = "FROM play_events pe
         WHERE pe.user_id = ?1 AND pe.track_id = t.id AND pe.skipped = 0";
     let tracks = "FROM tracks t JOIN libraries l ON l.id = t.library_id";

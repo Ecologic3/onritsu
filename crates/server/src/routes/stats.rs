@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -126,6 +126,44 @@ pub(crate) fn clamp_play(
     (started_at, listened_ms.clamp(0, longest), duration_ms)
 }
 
+/// Returns 0 when the track is not for this user or the play was sent before.
+pub(super) fn insert_play(c: &Connection, user_id: &str, ev: &PlayEventInput, now: i64) -> rusqlite::Result<usize> {
+    // A play of a track that went missing since is still history, so it is kept.
+    if !track_accessible_with_conn(c, user_id, &ev.track_id)? {
+        return Ok(0);
+    }
+    let track_ms: i64 = c.query_row(
+        "SELECT duration_ms FROM tracks WHERE id = ?1",
+        params![ev.track_id],
+        |r| r.get(0),
+    )?;
+    let (started_at, listened_ms, duration_ms) =
+        clamp_play(now, ev.started_at, ev.listened_ms, ev.duration_ms, track_ms);
+    let id = ev
+        .id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        // The hash is as good for telling that a play was sent before.
+        .map(|s| if s.len() > MAX_PLAY_TEXT { hash_token(&s) } else { s })
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    c.execute(
+        "INSERT OR IGNORE INTO play_events
+         (id, user_id, track_id, started_at, listened_ms, duration_ms, completed, skipped, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            user_id,
+            ev.track_id,
+            started_at,
+            listened_ms,
+            duration_ms,
+            if ev.completed { 1 } else { 0 },
+            if ev.skipped { 1 } else { 0 },
+            short_source(&ev.source),
+        ],
+    )
+}
+
 pub async fn record_plays(
     State(state): State<AppState>,
     user: AuthUser,
@@ -135,40 +173,7 @@ pub async fn record_plays(
     let res = state.db.with_tx(|tx| {
         let mut recorded = 0usize;
         for ev in &body.plays {
-            // A play of a track that went missing since is still history, so it is kept.
-            if !track_accessible_with_conn(tx, &user.id, &ev.track_id)? {
-                continue;
-            }
-            let track_ms: i64 = tx.query_row(
-                "SELECT duration_ms FROM tracks WHERE id = ?1",
-                params![ev.track_id],
-                |r| r.get(0),
-            )?;
-            let (started_at, listened_ms, duration_ms) =
-                clamp_play(now, ev.started_at, ev.listened_ms, ev.duration_ms, track_ms);
-            let id = ev
-                .id
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                // The hash is as good for telling that a play was sent before.
-                .map(|s| if s.len() > MAX_PLAY_TEXT { hash_token(&s) } else { s })
-                .unwrap_or_else(|| Uuid::now_v7().to_string());
-            recorded += tx.execute(
-                "INSERT OR IGNORE INTO play_events
-                 (id, user_id, track_id, started_at, listened_ms, duration_ms, completed, skipped, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    id,
-                    user.id,
-                    ev.track_id,
-                    started_at,
-                    listened_ms,
-                    duration_ms,
-                    if ev.completed { 1 } else { 0 },
-                    if ev.skipped { 1 } else { 0 },
-                    short_source(&ev.source),
-                ],
-            )?;
+            recorded += insert_play(tx, &user.id, ev, now)?;
         }
         Ok(recorded)
     });
@@ -389,35 +394,38 @@ pub async fn post_now_playing(
             Err(err) => return internal_error("post_now_playing", err),
         }
     }
-    let now = now_unix();
-    let speed = body.speed.clamp(0.5, 2.0);
-    let res = state.db.with_conn(|c| {
-        c.execute(
-            "INSERT INTO now_playing (user_id, track_id, position_ms, speed, playing, source, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(user_id) DO UPDATE SET
-               track_id = excluded.track_id,
-               position_ms = excluded.position_ms,
-               speed = excluded.speed,
-               playing = excluded.playing,
-               source = excluded.source,
-               updated_at = excluded.updated_at",
-            params![
-                user.id,
-                body.track_id,
-                body.position_ms.max(0),
-                speed,
-                if body.playing && body.track_id.is_some() { 1 } else { 0 },
-                short_source(&body.source),
-                now,
-            ],
-        )
-    });
-
-    match res {
+    match state.db.with_conn(|c| store_now_playing(c, &user.id, &body, now_unix())) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => internal_error("post_now_playing", err),
     }
+}
+
+pub(super) fn store_now_playing(
+    c: &Connection,
+    user_id: &str,
+    report: &NowPlayingInput,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    c.execute(
+        "INSERT INTO now_playing (user_id, track_id, position_ms, speed, playing, source, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(user_id) DO UPDATE SET
+           track_id = excluded.track_id,
+           position_ms = excluded.position_ms,
+           speed = excluded.speed,
+           playing = excluded.playing,
+           source = excluded.source,
+           updated_at = excluded.updated_at",
+        params![
+            user_id,
+            report.track_id,
+            report.position_ms.max(0),
+            report.speed.clamp(0.5, 2.0),
+            if report.playing && report.track_id.is_some() { 1 } else { 0 },
+            short_source(&report.source),
+            now,
+        ],
+    )
 }
 
 /// Moves a reported position on by the time since the report. A client that vanished never says it
@@ -432,86 +440,85 @@ fn carry_now_playing(elapsed_ms: i64, position_ms: i64, duration_ms: i64, speed:
 }
 
 pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
-    let now = now_unix();
-    let res = state.db.with_conn(|c| {
-        struct Row {
-            track_id: Option<String>,
-            position_ms: i64,
-            speed: f64,
-            playing: bool,
-            source: String,
-            updated_at: i64,
-            title: Option<String>,
-            artist: Option<String>,
-            album: Option<String>,
-            duration_ms: Option<i64>,
-            public_cover_url: Option<String>,
-        }
-        let row: Option<Row> = c
-            .query_row(
-                "SELECT np.track_id, np.position_ms, np.speed, np.playing, np.source, np.updated_at,
-                        t.title, t.artist, t.album, t.duration_ms, t.public_cover_url
-                 FROM now_playing np
-                 LEFT JOIN tracks t ON t.id = np.track_id
-                 WHERE np.user_id = ?1",
-                params![user.id],
-                |r| {
-                    Ok(Row {
-                        track_id: r.get(0)?,
-                        position_ms: r.get(1)?,
-                        speed: r.get(2)?,
-                        playing: r.get::<_, i64>(3)? != 0,
-                        source: r.get(4)?,
-                        updated_at: r.get(5)?,
-                        title: r.get(6)?,
-                        artist: r.get(7)?,
-                        album: r.get(8)?,
-                        duration_ms: r.get(9)?,
-                        public_cover_url: r.get(10)?,
-                    })
-                },
-            )
-            .optional()?;
-
-        let Some(r) = row else {
-            return Ok(serde_json::json!({ "playing": false, "track_id": null }));
-        };
-        if let Some(ref track_id) = r.track_id
-            && !track_visible_with_conn(c, &user.id, track_id)?
-        {
-            return Ok(serde_json::json!({ "playing": false, "track_id": null }));
-        }
-
-        let (position_ms, playing) = if r.playing {
-            carry_now_playing(
-                (now - r.updated_at).max(0) * 1000,
-                r.position_ms,
-                r.duration_ms.unwrap_or(0),
-                r.speed,
-            )
-        } else {
-            (r.position_ms, false)
-        };
-
-        Ok(serde_json::json!({
-            "track_id": r.track_id,
-            "title": r.title,
-            "artist": r.artist,
-            "album": r.album,
-            "duration_ms": r.duration_ms,
-            "public_cover_url": r.public_cover_url,
-            "position_ms": position_ms,
-            "speed": r.speed,
-            "playing": playing,
-            "source": r.source,
-            "updated_at": r.updated_at,
-        }))
-    });
-
-    match res {
+    match state.db.with_conn(|c| now_playing(c, &user.id, now_unix())) {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
         Err(err) => internal_error("get_now_playing", err),
     }
+}
+
+pub(super) fn now_playing(c: &Connection, user_id: &str, now: i64) -> rusqlite::Result<serde_json::Value> {
+    struct Row {
+        track_id: Option<String>,
+        position_ms: i64,
+        speed: f64,
+        playing: bool,
+        source: String,
+        updated_at: i64,
+        title: Option<String>,
+        artist: Option<String>,
+        album: Option<String>,
+        duration_ms: Option<i64>,
+        public_cover_url: Option<String>,
+    }
+    let row: Option<Row> = c
+        .query_row(
+            "SELECT np.track_id, np.position_ms, np.speed, np.playing, np.source, np.updated_at,
+                    t.title, t.artist, t.album, t.duration_ms, t.public_cover_url
+             FROM now_playing np
+             LEFT JOIN tracks t ON t.id = np.track_id
+             WHERE np.user_id = ?1",
+            params![user_id],
+            |r| {
+                Ok(Row {
+                    track_id: r.get(0)?,
+                    position_ms: r.get(1)?,
+                    speed: r.get(2)?,
+                    playing: r.get::<_, i64>(3)? != 0,
+                    source: r.get(4)?,
+                    updated_at: r.get(5)?,
+                    title: r.get(6)?,
+                    artist: r.get(7)?,
+                    album: r.get(8)?,
+                    duration_ms: r.get(9)?,
+                    public_cover_url: r.get(10)?,
+                })
+            },
+        )
+        .optional()?;
+
+    let Some(r) = row else {
+        return Ok(serde_json::json!({ "playing": false, "track_id": null }));
+    };
+    if let Some(ref track_id) = r.track_id
+        && !track_visible_with_conn(c, user_id, track_id)?
+    {
+        return Ok(serde_json::json!({ "playing": false, "track_id": null }));
+    }
+
+    let (position_ms, playing) = if r.playing {
+        carry_now_playing(
+            (now - r.updated_at).max(0) * 1000,
+            r.position_ms,
+            r.duration_ms.unwrap_or(0),
+            r.speed,
+        )
+    } else {
+        (r.position_ms, false)
+    };
+
+    Ok(serde_json::json!({
+        "track_id": r.track_id,
+        "title": r.title,
+        "artist": r.artist,
+        "album": r.album,
+        "duration_ms": r.duration_ms,
+        "public_cover_url": r.public_cover_url,
+        "position_ms": position_ms,
+        "speed": r.speed,
+        "playing": playing,
+        "source": r.source,
+        "updated_at": r.updated_at,
+    }))
 }
 
 #[cfg(test)]

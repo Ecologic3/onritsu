@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS importers (
 );
 "#;
 
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_V2: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at DESC);
@@ -196,7 +196,22 @@ const MIGRATION_V4: &str = r#"
 ALTER TABLE tracks ADD COLUMN public_cover_url TEXT;
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_V2), (3, MIGRATION_V3), (4, MIGRATION_V4)];
+/// - `sessions.secret`: the key itself, only for the scope `subsonic`. Apps of the Subsonic API send
+///   a hash of it with a salt, which cannot be checked without it.
+/// - `play_queues`: what such an app saved to go on with elsewhere.
+const MIGRATION_V5: &str = r#"
+ALTER TABLE sessions ADD COLUMN secret TEXT;
+CREATE TABLE IF NOT EXISTS play_queues (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    track_ids TEXT NOT NULL,
+    current_track_id TEXT,
+    position_ms INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    changed_by TEXT NOT NULL
+);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_V2), (3, MIGRATION_V3), (4, MIGRATION_V4), (5, MIGRATION_V5)];
 
 impl Database {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -365,6 +380,7 @@ mod tests {
             assert!(columns(&db, "tracks").contains(&"missing_since".to_string()));
             assert!(columns(&db, "tracks").contains(&"public_cover_url".to_string()));
             assert!(columns(&db, "sessions").contains(&"scope".to_string()));
+            assert!(columns(&db, "sessions").contains(&"secret".to_string()));
         }
     }
 

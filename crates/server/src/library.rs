@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -22,14 +22,19 @@ const FRESH_COPY_SECS: i64 = 86_400;
 /// Folder in the library root that receives uploads until they are complete.
 pub const UPLOAD_STAGING_PREFIX: &str = ".onritsu-upload-";
 
+static SCAN_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
 fn library_scan_lock(library_id: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut guard = SCAN_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     guard
         .entry(library_id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+pub fn is_scanning() -> bool {
+    let locks = SCAN_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    locks.values().any(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// How long a file must have been left alone before its tags are edited. Something may still be

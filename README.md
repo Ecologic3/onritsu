@@ -7,6 +7,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 - FLAC, MP3, Opus, Ogg Vorbis, M4A, AAC, WAV and WebM
 - Watched folders, uploads, `.m3u8` import, or an external service that speaks the [HTTP Sidecar Importer](docs/SELF_HOSTING.md#external-http-sidecar-importer-protocol) protocol. Onritsu downloads nothing itself
 - Accounts with invite links, private and shared libraries with read or write members, API keys
+- [Other music apps](docs/SELF_HOSTING.md#other-music-apps) can connect through the Subsonic API
 - Songs, artists, albums and folders, playlists, favorites, smart playlists
 - Even volume (EBU R128), equalizer, playback speed (0.5x to 2x), sleep timer, waveform seek bar
 - Synced and plain lyrics from local `.lrc` and `.txt` files, optional LRCLIB lookup that is off by default. "Scan phone" finds `.lrc` files only, a folder both

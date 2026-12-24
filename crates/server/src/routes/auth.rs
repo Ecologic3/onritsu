@@ -1,6 +1,6 @@
 use crate::AppState;
 use crate::auth::{
-    AdminUser, AuthUser, ClientAddr, DUMMY_PASSWORD_HASH, SCOPE_FULL, SCOPE_NOW_PLAYING,
+    AdminUser, AuthUser, ClientAddr, DUMMY_PASSWORD_HASH, SCOPE_FULL, SCOPE_NOW_PLAYING, SCOPE_SUBSONIC,
     clear_session_cookie_header_secure, create_api_key_session, create_session, delete_session,
     generate_token, hash_password_queued, hash_token, is_secure_request,
     session_cookie_header_secure, verify_password_queued,
@@ -555,10 +555,10 @@ pub async fn create_api_key(
     }
 
     let scope = body.scope.as_deref().unwrap_or(SCOPE_FULL);
-    if scope != SCOPE_FULL && scope != SCOPE_NOW_PLAYING {
+    if ![SCOPE_FULL, SCOPE_NOW_PLAYING, SCOPE_SUBSONIC].contains(&scope) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "scope must be 'full' or 'now_playing'" })),
+            Json(serde_json::json!({ "error": "scope must be 'full', 'now_playing' or 'subsonic'" })),
         )
             .into_response();
     }
@@ -797,9 +797,9 @@ pub async fn post_change_password(
                 params![user.id, user.session_hash],
             )?;
         }
-        // Whoever knew the old password could have made a key with all rights.
+        // Whoever knew the old password could have made a key that opens the library.
         c.execute(
-            "DELETE FROM sessions WHERE user_id = ?1 AND kind = 'api_key' AND scope = 'full'",
+            "DELETE FROM sessions WHERE user_id = ?1 AND kind = 'api_key' AND scope IN ('full', 'subsonic')",
             params![user.id],
         )
     });

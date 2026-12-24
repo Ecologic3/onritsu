@@ -100,7 +100,7 @@ export interface UserSummary extends UserInfo {
   disabled: boolean;
 }
 
-export type ApiKeyScope = 'full' | 'now_playing';
+export type ApiKeyScope = 'full' | 'now_playing' | 'subsonic';
 
 export interface ApiKeyInfo {
   id: string;

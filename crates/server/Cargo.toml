@@ -11,8 +11,10 @@ argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
 encoding_rs = "0.8"
+form_urlencoded.workspace = true
 hex.workspace = true
 image.workspace = true
+md-5.workspace = true
 mime_guess.workspace = true
 notify.workspace = true
 onritsu-core = { path = "../core" }

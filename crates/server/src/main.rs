@@ -53,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
         config,
         db: db.clone(),
         login_guard: LoginGuard::default(),
+        subsonic_catalogs: Default::default(),
     };
 
     let app = build_app(state);
