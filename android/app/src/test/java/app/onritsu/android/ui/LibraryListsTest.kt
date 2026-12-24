@@ -163,5 +163,7 @@ class LibraryListsTest {
         // The cover comes from the first one.
         assertEquals(listOf("2", "3", "4", "1"), groups.first().tracks.map { it.id })
         assertEquals(listOf("1"), groups.last().tracks.map { it.id })
+        for (group in groups) assertEquals(group.tracks, artistSongs(songs, group.name))
+        assertEquals(listOf("1"), artistSongs(songs, "Imagine Dragons & Ado").map { it.id })
     }
 }

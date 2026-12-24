@@ -195,6 +195,8 @@ pub async fn list_tracks(
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<rusqlite::types::Value> =
             vec![user.id.clone().into(), user.id.clone().into()];
+        // Songs an artist made alone come before the ones with others.
+        let mut alone: Vec<String> = Vec::new();
 
         clauses.push("t.missing_since IS NULL".to_string());
         clauses.push(format!("t.library_id IN ({})", in_clause(allowed_libs.len())));
@@ -207,8 +209,10 @@ pub async fn list_tracks(
             values.push(lib_id.into());
         }
         if let Some(artist) = query.artist.filter(|s| !s.is_empty()) {
-            let names = Artists::of_libraries(c, &allowed_libs)?.names_with(&artist);
+            let artists = Artists::of_libraries(c, &allowed_libs)?;
+            let names = artists.names_with(&artist);
             clauses.push(format!("t.artist IN ({})", in_clause(names.len())));
+            alone.extend(names.iter().filter(|name| artists.keys_of(name).len() == 1).cloned());
             values.extend(names.into_iter().map(Into::into));
         }
         if let Some(album_artist) = query.album_artist.filter(|s| !s.is_empty()) {
@@ -244,8 +248,13 @@ pub async fn list_tracks(
 
         sql.push_str(" WHERE ");
         sql.push_str(&clauses.join(" AND "));
+        sql.push_str(" ORDER BY ");
+        if !alone.is_empty() {
+            sql.push_str(&format!("t.artist IN ({}) DESC, ", in_clause(alone.len())));
+            values.extend(alone.into_iter().map(Into::into));
+        }
         sql.push_str(
-            " ORDER BY t.artist COLLATE NOCASE ASC,
+            "          t.artist COLLATE NOCASE ASC,
                        COALESCE(t.album, '') COLLATE NOCASE ASC,
                        COALESCE(t.disc_number, 0) ASC,
                        COALESCE(t.track_number, 0) ASC,
@@ -1130,7 +1139,8 @@ mod tests {
             (&json!("A. Band"), &json!(1), &json!(1), &json!("both")),
             (&json!("Ado"), &json!(3), &json!(2), &json!("own")),
         ]);
-        assert_eq!(paths(&s.get("/tracks?artist=ado").await).len(), 3);
+        assert_eq!(paths(&s.get("/tracks?artist=ado").await), ["a.wav", "b.wav", "c.wav"]);
+        assert_eq!(paths(&s.get("/tracks?artist=ado&limit=1&offset=2").await), ["c.wav"]);
         assert_eq!(paths(&s.get("/tracks?artist=A.%20Band%20%26%20Ado").await), ["c.wav"]);
         assert_eq!(paths(&s.get("/tracks?artist=Nobody").await), Vec::<String>::new());
 

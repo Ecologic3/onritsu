@@ -106,6 +106,12 @@ fun groupArtists(tracks: List<TrackEntity>): List<ArtistGroup> {
         .sortedBy { it.name.lowercase() }
 }
 
+/** The songs of one artist, in the same order as in their group. */
+fun artistSongs(tracks: List<TrackEntity>, name: String): List<TrackEntity> {
+    val artists = Artists.of(tracks)
+    return tracks.filter { artists.isBy(it.artist, name) }.sortedBy { artists.keysOf(it.artist).size > 1 }
+}
+
 fun filterArtists(groups: List<ArtistGroup>, filter: String): List<ArtistGroup> =
     textMatcher(filter)?.let { matches -> groups.filter { matches(it.name) } } ?: groups
 

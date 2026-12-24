@@ -32,6 +32,7 @@ SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of mor
 - `favorites (user_id, track_id, created_at)`
 - `play_events (id, user_id, track_id, started_at, listened_ms, duration_ms, completed, skipped, source)`
 - `now_playing (user_id, track_id, position_ms, speed, playing, source, updated_at)`
+- `play_queues (user_id, track_ids, current_track_id, position_ms, changed_at, changed_by)`: what Subsonic apps save to go on elsewhere
 - `lyrics_cache (track_id, source, found, instrumental, synced_json, plain_text, fetched_at)`
 - `importers (id, name, base_url, shared_secret, enabled, created_at)`
 

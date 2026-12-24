@@ -13,7 +13,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import app.onritsu.android.R
 import app.onritsu.android.data.AlbumGroup
-import app.onritsu.android.data.Artists
 import app.onritsu.android.data.MusicRepository
 import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.db.PlaylistEntity
@@ -21,6 +20,7 @@ import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.ui.ArtistGroup
 import app.onritsu.android.ui.Page
 import app.onritsu.android.ui.SortOrder
+import app.onritsu.android.ui.artistSongs
 import app.onritsu.android.ui.defaultSort
 import app.onritsu.android.ui.filterAlbums
 import app.onritsu.android.ui.filterArtists
@@ -187,7 +187,7 @@ internal class CarLibrary(private val context: Context, private val repository: 
             }
             key.startsWith(ARTIST) -> {
                 val name = key.removePrefix(ARTIST)
-                picked(name) { all -> Artists.of(all).let { artists -> all.filter { artists.isBy(it.artist, name) } } }
+                picked(name) { all -> artistSongs(all, name) }
             }
             key.startsWith(ALBUM) -> repository.allTracks.map { all ->
                 TrackGrouping.groupAlbums(all).firstOrNull { Page.Album(it.key).key == key }
