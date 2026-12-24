@@ -88,6 +88,8 @@ class CarTest : PlayerHarness() {
             children(items.first { it.mediaMetadata.title.toString() == name }.mediaId)
         }
 
+    private fun toggleFavorite(id: String) = runBlocking { app.repository.toggleFavorite(app.repository.dao.getTrackById(id)!!) }
+
     private fun play(item: MediaItem) {
         var isLoaded = false
         val listener = object : Player.Listener {
@@ -232,13 +234,25 @@ class CarTest : PlayerHarness() {
     @Test
     fun aChangedListIsAnnounced() {
         val favorites = open("Playlists")[1].mediaId
+        assertEquals(emptyList<String>(), names(children(favorites)))
         await(browser.subscribe(favorites, null))
-        advance(500L)
-        changed.clear()
-        runBlocking { app.repository.toggleFavorite(app.repository.dao.getTrackById("b")!!) }
+        toggleFavorite("b")
         waitFor("news") { changed.isNotEmpty() }
-        assertEquals(listOf("$favorites 1"), changed)
         assertEquals(listOf("River"), names(children(favorites)))
+        advance(500L)
+        assertEquals(listOf("$favorites 1"), changed)
+    }
+
+    @Test
+    fun aChangeRightBeforeAListIsFollowedIsAnnounced() {
+        val favorites = open("Playlists")[1].mediaId
+        assertEquals(emptyList<String>(), names(children(favorites)))
+        toggleFavorite("b")
+        await(browser.subscribe(favorites, null))
+        waitFor("news") { changed.isNotEmpty() }
+        assertEquals(listOf("River"), names(children(favorites)))
+        advance(500L)
+        assertEquals(listOf("$favorites 1"), changed)
     }
 
     @Test

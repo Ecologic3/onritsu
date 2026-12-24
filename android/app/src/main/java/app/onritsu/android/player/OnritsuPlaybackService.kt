@@ -58,9 +58,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 /**
@@ -332,6 +335,10 @@ class OnritsuPlaybackService : MediaLibraryService() {
         /** The lists that cars show, followed for changes. */
         private val followed = mutableMapOf<Pair<MediaSession.ControllerInfo, String>, Job>()
 
+        /** What a car got when it last asked for a list. Not there once the car was told of a change. */
+        private val given = mutableMapOf<Pair<MediaSession.ControllerInfo, String>, List<MediaItem>>()
+        private val giving = Mutex()
+
         /**
          * Without the timeline command here Media3 does not mirror the whole queue to the platform
          * session. It would do so on the main thread for every track change, which takes a visible
@@ -480,7 +487,10 @@ class OnritsuPlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = answer {
-            pageOf(library.children(parentId).first(), page, pageSize, params)
+            val items = giving.withLock {
+                library.children(parentId).first().also { given[browser to parentId] = it.orEmpty() }
+            }
+            pageOf(items, page, pageSize, params)
         }
 
         override fun onSubscribe(
@@ -489,11 +499,16 @@ class OnritsuPlaybackService : MediaLibraryService() {
             parentId: String,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> {
-            followed.remove(browser to parentId)?.cancel()
-            followed[browser to parentId] = scope.launch {
-                // The car asks for the list as it is now on its own.
-                library.children(parentId).drop(1).collect {
-                    session.notifyChildrenChanged(browser, parentId, it.orEmpty().size, params)
+            val key = browser to parentId
+            followed.remove(key)?.cancel()
+            followed[key] = scope.launch {
+                // Cars ask for a list and follow it at the same time. Without the wait they would often load it twice.
+                giving.withLock {}
+                library.children(parentId).map { it.orEmpty() }.distinctUntilChanged().collect {
+                    if (given[key] != it) {
+                        given.remove(key)
+                        session.notifyChildrenChanged(browser, parentId, it.size, params)
+                    }
                 }
             }
             return Futures.immediateFuture(LibraryResult.ofVoid(params))
@@ -505,11 +520,13 @@ class OnritsuPlaybackService : MediaLibraryService() {
             parentId: String,
         ): ListenableFuture<LibraryResult<Void>> {
             followed.remove(browser to parentId)?.cancel()
+            given.remove(browser to parentId)
             return Futures.immediateFuture(LibraryResult.ofVoid())
         }
 
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
             followed.keys.filter { it.first == controller }.forEach { followed.remove(it)?.cancel() }
+            given.keys.removeAll { it.first == controller }
         }
 
         override fun onSearch(
