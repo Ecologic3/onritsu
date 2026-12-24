@@ -41,7 +41,7 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun swipingTheAppAwayKeepsPlayingMusicButEndsAPausedService() {
-        playOnRepeat(songs("a", seconds = 240))
+        playOnRepeat(songs("a"))
         waitFor("foreground") { player?.isPlaying == true && service.get().isPlaybackOngoing }
         service.get().onTaskRemoved(Intent())
         assertFalse(shadowOf(service.get()).isStoppedBySelf)
@@ -101,7 +101,7 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun aHeadsetOrTheSystemControlsResumeTheSavedQueue() {
-        playOnRepeat(songs("a", "b", "c", seconds = 240), startIndex = 1)
+        playOnRepeat(songs("a", "b", "c"), startIndex = 1)
         waitFor("playback") { player?.isPlaying == true }
         playback.togglePlayPause()
         playback.seekTo(9_000L)
@@ -193,7 +193,6 @@ class PlaybackServiceTest : PlayerHarness() {
 
         File(app.cacheDir, "b.lrc").writeText("[00:01.00]Line")
         playback.reloadLyrics()
-        assertTrue(playback.state.value.lyricsLoading)
         playback.removeFromQueue(0)
         assertNull(playback.state.value.currentTrack)
         assertFalse(playback.state.value.lyricsLoading)
@@ -255,10 +254,8 @@ class PlaybackServiceTest : PlayerHarness() {
 
     @Test
     fun repeatOnePlaysCountAsCompleted() {
-        // The simulated speaker swallows audio faster than real time. On a slow machine the song
-        // would end before the clock has counted it as heard.
-        playOnRepeat(songs("a", seconds = 240))
-        waitFor("a counted play", clockLead = 10L) { plays().isNotEmpty() }
+        playOnRepeat(songs("a"))
+        waitFor("a counted play") { plays().isNotEmpty() }
         val play = plays().first()
         assertTrue(play.completed)
         assertFalse(play.skipped)

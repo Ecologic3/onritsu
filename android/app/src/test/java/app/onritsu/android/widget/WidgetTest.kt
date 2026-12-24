@@ -19,7 +19,6 @@ import androidx.glance.appwidget.compose
 import app.onritsu.android.MainActivity
 import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.player.PlayerHarness
-import app.onritsu.android.player.RepeatMode
 import coil.Coil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -39,7 +38,8 @@ class WidgetTest : PlayerHarness() {
     /** The views a launcher would show in [width] dp. */
     private fun render(widget: PlayerWidget, width: Int): ViewGroup {
         var made: RemoteViews? = null
-        scope.launch(Dispatchers.Default) { made = widget.compose(app) }
+        // On the main thread, as on a phone. On several threads Glance can hand out a layout it is still changing.
+        scope.launch { made = widget.compose(app) }
         waitFor("the widget") { made != null }
         val apply = RemoteViews::class.java.getMethod(
             "apply",
@@ -74,9 +74,7 @@ class WidgetTest : PlayerHarness() {
         file.outputStream().use { Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.compress(Bitmap.CompressFormat.PNG, 100, it) }
         val songs = songs("a", "b").map { it.copy(coverPath = file.path) }
         runBlocking { songs.forEach { app.repository.dao.setCoverPath(it.id, it.coverPath) } }
-        playback.playList(songs)
-        // The simulated speaker is fast and would be at the next song soon.
-        while (playback.state.value.repeatMode != RepeatMode.ONE) playback.cycleRepeat()
+        playOnRepeat(songs)
         waitFor("playback") { player?.isPlaying == true }
         for (widget in widgets) assertEquals(listOf("Title a", "Artist a", "Previous", "Pause", "Next"), render(widget, 300).shown())
         assertNull(render(widgets[0], 300).cover())

@@ -7,8 +7,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.robolectric.shadows.ShadowSystemClock
-import java.time.Duration
 
 /** What is recorded as a play, and where the player goes. */
 class ListenTest : PlayerHarness() {
@@ -17,11 +15,7 @@ class ListenTest : PlayerHarness() {
         waitFor("playback") { player?.isPlaying == true }
     }
 
-    /**
-     * Nine seconds pass for the app's clock only. The simulated speaker runs ahead or stalls when
-     * it plays that long, so what ends the listening has to follow at once.
-     */
-    private fun listen() = ShadowSystemClock.advanceBy(Duration.ofSeconds(9))
+    private fun listen() = advance(9_000L)
 
     private fun assertHeard(seconds: Int, play: PlayEventEntity) =
         assertTrue("${play.listenedMs}", play.listenedMs in seconds * 1_000L..seconds * 1_000L + 500L)

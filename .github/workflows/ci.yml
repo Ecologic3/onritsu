@@ -91,7 +91,18 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
+      # Without a matching cache the one of an earlier build file, so that few files are downloaded again.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gradle
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/**') }}
+          restore-keys: |
+            gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/**') }}
+            gradle-
       - name: Install NDK and Rust targets
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
@@ -105,6 +116,15 @@ jobs:
       - name: Lint, unit tests, debug build and release build with R8
         working-directory: android
         run: ./gradlew :app:lintRelease :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
+      # A failed build keeps its downloads as well, under a key of its own as they may not be complete.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: "!cancelled() && steps.gradle.outputs.cache-hit != 'true'"
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.gradle.outputs.cache-primary-key }}${{ job.status != 'success' && format('-{0}', github.run_id) || '' }}
       - name: Release APK contains the JNI library
         run: |
           unzip -l android/app/build/outputs/apk/release/*.apk > apk.txt
