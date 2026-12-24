@@ -18,6 +18,7 @@ object PlayStats {
         range: String,
         events: List<PlayEventEntity>,
         tracks: Map<String, TrackEntity>,
+        artists: Artists = Artists.of(tracks.values),
         zone: ZoneId = ZoneId.systemDefault(),
     ): StatsResponseDto {
         val present = tracks.filterValues { it.missingSince == null }
@@ -39,13 +40,15 @@ object PlayStats {
                     listenedMs = plays.sumOf { it.listenedMs },
                 )
             }.topTracks(),
-            topArtists = byTrack.groupBy { (track, _) -> track.artist }.map { (artist, entries) ->
-                TopArtistStatDto(
-                    artist = artist,
-                    plays = entries.sumOf { (_, plays) -> plays.size.toLong() },
-                    listenedMs = entries.sumOf { (_, plays) -> plays.sumOf { it.listenedMs } },
-                )
-            }.topArtists(),
+            topArtists = byTrack.flatMap { (track, plays) -> artists.keysOf(track.artist).map { it to plays } }
+                .groupBy({ it.first }, { it.second })
+                .map { (key, entries) ->
+                    TopArtistStatDto(
+                        artist = artists.nameOf(key),
+                        plays = entries.sumOf { it.size.toLong() },
+                        listenedMs = entries.sumOf { plays -> plays.sumOf { it.listenedMs } },
+                    )
+                }.topArtists(),
             daily = byTrack.flatMap { (_, plays) -> plays }
                 .groupBy { Instant.ofEpochSecond(it.startedAt).atZone(zone).toLocalDate().toString() }
                 .map { (day, plays) -> DailyPlaysDto(day, plays.size.toLong()) }
@@ -61,8 +64,8 @@ object PlayStats {
         completedPlays = server.completedPlays + device.completedPlays,
         skippedPlays = server.skippedPlays + device.skippedPlays,
         topTracks = (server.topTracks + device.topTracks).topTracks(),
-        topArtists = (server.topArtists + device.topArtists).groupBy { it.artist }.map { (artist, parts) ->
-            TopArtistStatDto(artist, parts.sumOf { it.plays }, parts.sumOf { it.listenedMs })
+        topArtists = (server.topArtists + device.topArtists).groupBy { Artists.keyOf(it.artist) }.map { (_, parts) ->
+            TopArtistStatDto(parts.first().artist, parts.sumOf { it.plays }, parts.sumOf { it.listenedMs })
         }.topArtists(),
         daily = (server.daily + device.daily).groupBy { it.day }
             .map { (day, parts) -> DailyPlaysDto(day, parts.sumOf { it.plays }) }

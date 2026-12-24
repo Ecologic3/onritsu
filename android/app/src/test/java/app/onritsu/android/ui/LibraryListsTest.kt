@@ -154,4 +154,14 @@ class LibraryListsTest {
         assertEquals(0f, playedFraction(1_000L, 0L), 0f)
         assertEquals(1f, playedFraction(9_000L, 5_000L), 0f)
     }
+
+    @Test
+    fun aSongWithSeveralArtistsIsInTheGroupOfEach() {
+        val songs = listOf(track("1", artist = "Imagine Dragons & Ado"), track("2", artist = "Ado"), track("3", artist = "ADO"), track("4", artist = "Ado"))
+        val groups = groupArtists(songs)
+        assertEquals(listOf("Ado", "Imagine Dragons"), groups.map { it.name })
+        // The cover comes from the first one.
+        assertEquals(listOf("2", "3", "4", "1"), groups.first().tracks.map { it.id })
+        assertEquals(listOf("1"), groups.last().tracks.map { it.id })
+    }
 }

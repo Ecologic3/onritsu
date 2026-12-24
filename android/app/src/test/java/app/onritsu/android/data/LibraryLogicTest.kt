@@ -66,7 +66,7 @@ class LibraryLogicTest {
         val tracks = mapOf("a" to localTrack("a"))
         val midnight = 1_766_448_000L // 2025-12-23 00:00 UTC
         val events = listOf(-1_800L, 1_800L, 3_600L).map { play("a", it + 9_000L).copy(startedAt = midnight + it) }
-        fun days(zone: String) = PlayStats.compute("week", events, tracks, ZoneId.of(zone)).daily
+        fun days(zone: String) = PlayStats.compute("week", events, tracks, zone = ZoneId.of(zone)).daily
         assertEquals(listOf(DailyPlaysDto("2025-12-22", 1L), DailyPlaysDto("2025-12-23", 2L)), days("UTC"))
         assertEquals(listOf(DailyPlaysDto("2025-12-23", 3L)), days("Europe/Bratislava"))
 

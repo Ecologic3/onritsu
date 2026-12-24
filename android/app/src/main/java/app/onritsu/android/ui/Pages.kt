@@ -12,6 +12,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.onritsu.android.data.Artists
 import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.db.TrackEntity
 import kotlinx.coroutines.delay
@@ -39,7 +40,10 @@ internal fun PageContent(shell: Shell, entry: NavEntry, darkTheme: Boolean, onTh
         Page.Fixed.SIGN_IN -> SignInPage(shell, entry)
         is Page.Playlist -> PlaylistPage(shell, entry, page)
         is Page.Artist -> {
-            val songs = librarySongs(shell, page) { all -> all.filter { it.artist == page.name } }
+            val songs = librarySongs(shell, page) { all ->
+                val artists = Artists.of(all)
+                all.filter { artists.isBy(it.artist, page.name) }
+            }
             SongsPage(shell, entry, page.name, songs)
         }
         is Page.Album -> {

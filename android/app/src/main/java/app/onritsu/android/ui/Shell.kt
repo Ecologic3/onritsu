@@ -37,6 +37,7 @@ internal class Shell(
     /** Actions for one song. [own] are those of the list it is in. */
     fun songMenu(track: TrackEntity, own: List<MenuEntry> = emptyList()): ActionMenu {
         val tracks = listOf(track)
+        val artists = model.artists.value.namesOf(track.artist)
         return ActionMenu(
             "${track.artist} - ${track.title}",
             listOfNotNull(
@@ -53,8 +54,9 @@ internal class Shell(
                 MenuEntry(Glyph.PHONE, "Remove from phone", active = true) { model.removeOfflineCopy(track) }
                     .takeIf { track.isKeptFromServer },
             ),
-            listOfNotNull(
-                MenuEntry(Glyph.ARTIST, "Go to artist") { open(Page.Artist(track.artist)) },
+            artists.map { name ->
+                MenuEntry(Glyph.ARTIST, if (artists.size > 1) "Go to $name" else "Go to artist") { open(Page.Artist(name)) }
+            } + listOfNotNull(
                 MenuEntry(Glyph.ALBUM, "Go to album") { open(Page.Album(TrackGrouping.albumKeyFor(track))) },
                 MenuEntry(Glyph.EDIT, "Edit tags") { model.openTagEditor(track) }.takeIf { model.canEditTags(track) },
             ),

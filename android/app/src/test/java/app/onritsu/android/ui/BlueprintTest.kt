@@ -1,6 +1,8 @@
 package app.onritsu.android.ui
 
+import app.onritsu.android.data.Artists
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,6 +32,19 @@ class BlueprintTest {
             val (accent, dark, light) = listOf("accent", "dark", "light").map { color(vector.jsonObject[it]!!.jsonPrimitive.content) }
             assertEquals(dark, AccentColor.readable(accent, dark = true))
             assertEquals(light, AccentColor.readable(accent, dark = false))
+        }
+    }
+
+    @Test
+    fun artistsAreTheSameAsOnTheServer() {
+        for (vector in web("artists.vectors.json").jsonArray) {
+            val artists = Artists(vector.jsonObject["songs"]!!.jsonObject.mapValues { it.value.jsonPrimitive.int })
+            for ((name, expected) in vector.jsonObject["artists"]!!.jsonObject) {
+                assertEquals(name, expected.jsonArray.map { it.jsonPrimitive.content }, artists.namesOf(name))
+            }
+        }
+        for (name in listOf("", " ", ";", " & ", ", ", "feat.", "(feat. )", "& &", "A & & B", "é feat. ü × 漢字", ";;; / / x x ,, ")) {
+            assertEquals(name, Artists(mapOf(name to 1)).namesOf(name).map { it.trim() }, Artists(mapOf(name to 1)).namesOf(name))
         }
     }
 

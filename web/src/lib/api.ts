@@ -163,6 +163,8 @@ export interface Track {
   channels: number | null;
   title: string;
   artist: string;
+  /** Only there when it is more than one. */
+  artists?: string[];
   album_artist: string | null;
   album: string | null;
   track_number: number | null;

@@ -67,7 +67,11 @@ export function openSongMenu(at: Element | DOMRect, track: Track, row: SongRow |
       run: () => void page.toggleFavorite(track),
     },
     null,
-    { icon: 'artist', label: 'Go to artist', run: () => nav.go({ tab: 'artists', artist: track.artist }) },
+    ...(track.artists ?? [track.artist]).map((artist): MenuEntry => ({
+      icon: 'artist',
+      label: track.artists ? `Go to ${artist}` : 'Go to artist',
+      run: () => nav.go({ tab: 'artists', artist }),
+    })),
     {
       icon: 'album',
       label: 'Go to album',

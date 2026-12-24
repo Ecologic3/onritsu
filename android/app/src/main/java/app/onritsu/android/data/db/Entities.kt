@@ -110,6 +110,12 @@ data class PlayEventEntity(
     val synced: Boolean = false,
 )
 
+/** A name on songs, with the number of them. */
+data class ArtistName(
+    val artist: String,
+    val songs: Int,
+)
+
 /** Number of songs in a playlist. Empty playlists are left out. */
 data class PlaylistSize(val playlistId: String, val songs: Int)
 

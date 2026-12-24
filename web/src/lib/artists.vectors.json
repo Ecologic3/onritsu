@@ -1,0 +1,81 @@
+[
+  {
+    "songs": {
+      "Ado": 5, "ADO": 1, "Imagine Dragons & Ado": 1, "Grabbitz": 4, "Grabbitz & bbno$": 1, "Kenshi Yonezu": 7,
+      "Kenshi Yonezu & Hikaru Utada": 1, "The Weeknd, JENNIE & Lily Rose Depp": 1, "Vintage Culture, Maverick Sabre, Tom Breu": 1,
+      "Hyunmin Cho, seibin & Youngkyoung Choi": 2, "Rosa Walton & Hallie Coggins": 1, "James Blake & Travis Scott": 1,
+      "YAVOMAG, RUBIKDICE & CHILX": 1, "Konrad OldMoney": 1, "Konrad OldMoney & 7 Facas": 1
+    },
+    "artists": {
+      "Ado": ["Ado"],
+      "ADO": ["Ado"],
+      "Imagine Dragons & Ado": ["Imagine Dragons", "Ado"],
+      "Grabbitz & bbno$": ["Grabbitz", "bbno$"],
+      "Kenshi Yonezu & Hikaru Utada": ["Kenshi Yonezu", "Hikaru Utada"],
+      "The Weeknd, JENNIE & Lily Rose Depp": ["The Weeknd", "JENNIE", "Lily Rose Depp"],
+      "Vintage Culture, Maverick Sabre, Tom Breu": ["Vintage Culture", "Maverick Sabre", "Tom Breu"],
+      "Hyunmin Cho, seibin & Youngkyoung Choi": ["Hyunmin Cho", "seibin", "Youngkyoung Choi"],
+      "YAVOMAG, RUBIKDICE & CHILX": ["YAVOMAG", "RUBIKDICE", "CHILX"],
+      "Konrad OldMoney & 7 Facas": ["Konrad OldMoney", "7 Facas"],
+      "Rosa Walton & Hallie Coggins": ["Rosa Walton & Hallie Coggins"],
+      "James Blake & Travis Scott": ["James Blake & Travis Scott"]
+    }
+  },
+  {
+    "songs": {
+      "Earth, Wind & Fire": 1, "Earth, Wind & Fire, The Emotions": 1, "The Emotions": 1, "Tyler, The Creator": 2,
+      "Tyler, The Creator feat. Kali Uchis": 1, "Someone, Simon & Garfunkel": 1, "Chloe x Halle": 1, "Nick Cave": 2,
+      "Nick Cave & The Bad Seeds": 1, "Harry Connick, Jr.": 1, "Julia Stone": 1, "Damon & Julia Stone": 1, "Beatles, The": 1,
+      "Bob Marley & The Wailers": 1, "Florence + The Machine": 2, "Calvin Harris feat. Florence + The Machine": 1,
+      "Mumford & Sons": 1, "TOMORROW X TOGETHER": 1, "AC/DC": 1, "X": 1, "Matt and Kim": 1, "The Artist, Someone Else": 1
+    },
+    "artists": {
+      "Earth, Wind & Fire": ["Earth, Wind & Fire"],
+      "Earth, Wind & Fire, The Emotions": ["Earth, Wind & Fire", "The Emotions"],
+      "Tyler, The Creator": ["Tyler, The Creator"],
+      "Tyler, The Creator feat. Kali Uchis": ["Tyler, The Creator", "Kali Uchis"],
+      "Someone, Simon & Garfunkel": ["Someone", "Simon & Garfunkel"],
+      "Chloe x Halle": ["Chloe x Halle"],
+      "Nick Cave & The Bad Seeds": ["Nick Cave & The Bad Seeds"],
+      "Harry Connick, Jr.": ["Harry Connick, Jr."],
+      "Damon & Julia Stone": ["Damon & Julia Stone"],
+      "Beatles, The": ["Beatles, The"],
+      "Bob Marley & The Wailers": ["Bob Marley & The Wailers"],
+      "Calvin Harris feat. Florence + The Machine": ["Calvin Harris", "Florence + The Machine"],
+      "Mumford & Sons": ["Mumford & Sons"],
+      "TOMORROW X TOGETHER": ["TOMORROW X TOGETHER"],
+      "AC/DC": ["AC/DC"],
+      "X": ["X"],
+      "Matt and Kim": ["Matt and Kim"],
+      "The Artist, Someone Else": ["The Artist", "Someone Else"]
+    }
+  },
+  {
+    "songs": {
+      "A One feat. B Two & C Three": 1, "D Four (feat. E Five)": 1, "F Six [ft. G Seven]": 1, "H Eight Ft. I Nine": 1, "J Ten;K Eleven": 1,
+      "L Twelve / M Thirteen": 1, "N Fourteen x O Fifteen": 1, "P Sixteen × Q Seventeen": 1, "R Eighteen, S Nineteen, & T Twenty": 1,
+      "U One, V Two and W Three": 1, "Duo One & Duo Two": 3, "Duo One": 1, "New Face & Duo One": 1, "B Two & C Three": 1,
+      "Big Band, Small Band": 5, "G Seven & Nobody Yet + J Ten": 1, "Defeat. Me": 1, "ｆｕｌｌ　ｗｉｄｔｈ": 1, "Full Width": 2, "A One ft. A One": 1
+    },
+    "artists": {
+      "A One feat. B Two & C Three": ["A One", "B Two", "C Three"],
+      "D Four (feat. E Five)": ["D Four", "E Five"],
+      "F Six [ft. G Seven]": ["F Six", "G Seven"],
+      "H Eight Ft. I Nine": ["H Eight", "I Nine"],
+      "J Ten;K Eleven": ["J Ten", "K Eleven"],
+      "L Twelve / M Thirteen": ["L Twelve", "M Thirteen"],
+      "N Fourteen x O Fifteen": ["N Fourteen", "O Fifteen"],
+      "P Sixteen × Q Seventeen": ["P Sixteen", "Q Seventeen"],
+      "R Eighteen, S Nineteen, & T Twenty": ["R Eighteen", "S Nineteen", "T Twenty"],
+      "U One, V Two and W Three": ["U One", "V Two", "W Three"],
+      "Duo One & Duo Two": ["Duo One & Duo Two"],
+      "New Face & Duo One": ["New Face", "Duo One"],
+      "B Two & C Three": ["B Two", "C Three"],
+      "Big Band, Small Band": ["Big Band, Small Band"],
+      "G Seven & Nobody Yet + J Ten": ["G Seven", "Nobody Yet", "J Ten"],
+      "Defeat. Me": ["Defeat. Me"],
+      "ｆｕｌｌ　ｗｉｄｔｈ": ["Full Width"],
+      "A One ft. A One": ["A One"]
+    }
+  }
+]

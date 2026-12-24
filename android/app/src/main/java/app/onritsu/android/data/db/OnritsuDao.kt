@@ -32,6 +32,9 @@ interface OnritsuDao {
     @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL AND playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
     fun observeNeverPlayedTracks(): Flow<List<TrackEntity>>
 
+    @Query("SELECT artist, COUNT(*) AS songs FROM tracks WHERE missingSince IS NULL AND twinId IS NULL GROUP BY artist")
+    fun observeArtistNames(): Flow<List<ArtistName>>
+
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     fun observeTrack(id: String): Flow<TrackEntity?>
 

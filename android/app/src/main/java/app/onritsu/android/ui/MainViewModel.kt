@@ -14,6 +14,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.onritsu.android.OnritsuApp
+import app.onritsu.android.data.Artists
 import app.onritsu.android.data.Notice
 import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
@@ -100,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recentlyAdded = repository.recentlyAddedTracks.held()
     val neverPlayed = repository.neverPlayedTracks.held()
     val playlists = repository.playlists.held()
+    val artists: StateFlow<Artists> = repository.artists.stateIn(viewModelScope, SharingStarted.Eagerly, Artists.NONE)
     val playlistSizes = repository.playlistSizes.map { sizes -> sizes.associate { it.playlistId to it.songs } }.held()
 
     /** The queue holds copies of its songs, so the loaded one is followed in the library. */

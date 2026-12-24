@@ -3,7 +3,7 @@ use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn};
 use crate::db::Database;
 use crate::library::now_unix;
 use crate::routes::internal_error;
-use crate::routes::tracks::{TrackDto, row_to_track_with_user};
+use crate::routes::tracks::{TrackDto, add_artists, row_to_track_with_user};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -313,6 +313,13 @@ pub async fn get_playlist(
             updated_at,
         };
         Ok(Some((summary, tracks)))
+    });
+    let res = res.and_then(|found| match found {
+        Some((summary, mut tracks)) => {
+            add_artists(&state, &user, &mut tracks)?;
+            Ok(Some((summary, tracks)))
+        }
+        None => Ok(None),
     });
 
     match res {
@@ -1070,6 +1077,7 @@ pub async fn get_smart_playlist(
         let rows = stmt.query_map(params![user.id], row_to_track_with_user)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     });
+    let res = res.and_then(|mut tracks| add_artists(&state, &user, &mut tracks).map(|()| tracks));
 
     match res {
         Ok(tracks) => (

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.room.withTransaction
 import app.onritsu.android.TransferJobService
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
@@ -36,7 +37,12 @@ import app.onritsu.android.data.local.LocalTagWriter
 import app.onritsu.android.data.local.LocalWaveforms
 import app.onritsu.android.data.local.LoudnessBackfill
 import app.onritsu.android.data.local.TagWriteResult
-import androidx.room.withTransaction
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,18 +56,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
-import java.io.File
-import java.io.FileNotFoundException
-import java.io.IOException
-import java.util.TimeZone
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** One short line for the user. */
 data class Notice(val text: String, val isError: Boolean = false)
@@ -183,6 +187,11 @@ class MusicRepository(
     val recentlyAddedTracks: Flow<List<TrackEntity>> = dao.observeRecentlyAddedTracks()
     val neverPlayedTracks: Flow<List<TrackEntity>> = dao.observeNeverPlayedTracks()
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+
+    /** Who is behind the names on the songs. */
+    val artists: Flow<Artists> = dao.observeArtistNames().distinctUntilChanged()
+        .map { names -> Artists(names.associate { it.artist to it.songs }) }
+        .flowOn(Dispatchers.Default)
     val playlistSizes: Flow<List<PlaylistSize>> = dao.observePlaylistSizes()
 
     private val _replacedTracks = MutableSharedFlow<Map<String, String>>(extraBufferCapacity = 16)
@@ -791,14 +800,15 @@ class MusicRepository(
         val tracks = events.map { it.trackId }.distinct().chunked(MAX_SQL_IDS)
             .flatMap { dao.getTracksByIds(it) }
             .associateBy { it.id }
+        val artists = artists.first()
         if (api.isConfigured()) {
             val offsetMinutes = TimeZone.getDefault().getOffset(now) / 60_000
             val server = resultOf { api.stats(range, offsetMinutes) }.getOrNull()
             if (server != null) {
-                return PlayStats.merge(server, PlayStats.compute(range, events.filter { it.remoteTrackId == null }, tracks))
+                return PlayStats.merge(server, PlayStats.compute(range, events.filter { it.remoteTrackId == null }, tracks, artists))
             }
         }
-        return PlayStats.compute(range, events, tracks)
+        return PlayStats.compute(range, events, tracks, artists)
     }
 
     /** The row to play after the one of [track] could not be: without a file that turned out to be gone. */

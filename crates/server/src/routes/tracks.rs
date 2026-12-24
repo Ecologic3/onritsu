@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::artists::{Artists, may_be_several};
 use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_write_library};
 use crate::db::{Database, escape_like};
 use crate::library::{
@@ -19,6 +20,7 @@ use onritsu_core::{
 };
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::PoisonError;
 
@@ -35,6 +37,9 @@ pub struct TrackDto {
     pub channels: Option<i64>,
     pub title: String,
     pub artist: String,
+    /// Only there when it is more than one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<String>,
     pub album_artist: Option<String>,
     pub album: Option<String>,
     pub track_number: Option<i64>,
@@ -112,6 +117,7 @@ pub fn row_to_track_with_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDt
         channels: r.get(8)?,
         title: r.get(9)?,
         artist: r.get(10)?,
+        artists: Vec::new(),
         album_artist: r.get(11)?,
         album: r.get(12)?,
         track_number: r.get(13)?,
@@ -128,6 +134,21 @@ pub fn row_to_track_with_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDt
     })
 }
 
+/// Names the artists of songs that have more than one.
+pub fn add_artists(state: &AppState, user: &AuthUser, tracks: &mut [TrackDto]) -> rusqlite::Result<()> {
+    if !tracks.iter().any(|track| may_be_several(&track.artist)) {
+        return Ok(());
+    }
+    let library_ids = accessible_library_ids(&state.db, user)?;
+    let artists = state.db.with_conn(|c| Artists::of_libraries(c, &library_ids))?;
+    for track in tracks {
+        if artists.keys_of(&track.artist).len() > 1 {
+            track.artists = artists.names_of(&track.artist);
+        }
+    }
+    Ok(())
+}
+
 const TRACK_SELECT_USER: &str = "
     SELECT t.id, t.library_id, t.rel_path, t.file_size, t.format, t.duration_ms,
            t.bitrate_kbps, t.sample_rate, t.channels, t.title, t.artist, t.album_artist,
@@ -139,7 +160,7 @@ const TRACK_SELECT_USER: &str = "
     FROM tracks t
 ";
 
-fn in_clause(count: usize) -> String {
+pub fn in_clause(count: usize) -> String {
     vec!["?"; count].join(", ")
 }
 
@@ -186,8 +207,9 @@ pub async fn list_tracks(
             values.push(lib_id.into());
         }
         if let Some(artist) = query.artist.filter(|s| !s.is_empty()) {
-            clauses.push("t.artist = ?".to_string());
-            values.push(artist.into());
+            let names = Artists::of_libraries(c, &allowed_libs)?.names_with(&artist);
+            clauses.push(format!("t.artist IN ({})", in_clause(names.len())));
+            values.extend(names.into_iter().map(Into::into));
         }
         if let Some(album_artist) = query.album_artist.filter(|s| !s.is_empty()) {
             clauses.push("COALESCE(NULLIF(t.album_artist, ''), t.artist) = ?".to_string());
@@ -238,6 +260,7 @@ pub async fn list_tracks(
         let rows = stmt.query_map(params_from_iter(values), row_to_track_with_user)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     });
+    let res = res.and_then(|mut tracks| add_artists(&state, &user, &mut tracks).map(|()| tracks));
 
     match res {
         Ok(tracks) => (
@@ -282,13 +305,20 @@ pub async fn get_track(
                 )
                     .into_response();
             }
-            (StatusCode::OK, Json(track)).into_response()
+            track_response(&state, &user, track)
         }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "track_not_found" })),
         )
             .into_response(),
+        Err(err) => internal_error("track query", err),
+    }
+}
+
+fn track_response(state: &AppState, user: &AuthUser, mut track: TrackDto) -> Response {
+    match add_artists(state, user, std::slice::from_mut(&mut track)) {
+        Ok(()) => (StatusCode::OK, Json(track)).into_response(),
         Err(err) => internal_error("track query", err),
     }
 }
@@ -533,7 +563,7 @@ pub async fn patch_track(
             c.query_row(&sql, params![user.id, user.id, id], row_to_track_with_user)
         });
         return match current {
-            Ok(track) => (StatusCode::OK, Json(track)).into_response(),
+            Ok(track) => track_response(&state, &user, track),
             Err(err) => internal_error("track query", err),
         };
     }
@@ -541,11 +571,12 @@ pub async fn patch_track(
     let db = state.db.clone();
     let cache_dir = state.config.cache_dir();
     let library_id = target.library_id.clone();
-    let res = tokio::task::spawn_blocking(move || apply_tag_edit(&db, &cache_dir, &user.id, &id, &target, &update))
+    let user_id = user.id.clone();
+    let res = tokio::task::spawn_blocking(move || apply_tag_edit(&db, &cache_dir, &user_id, &id, &target, &update))
         .await;
 
     match res {
-        Ok(Ok(updated)) => (StatusCode::OK, Json(updated)).into_response(),
+        Ok(Ok(updated)) => track_response(&state, &user, updated),
         Ok(Err(err)) if is_file_changed(&err) => file_changed(&state, library_id),
         Ok(Err(err)) => tag_edit_error(&err),
         Err(err) => internal_error("tag edit", err),
@@ -713,6 +744,15 @@ const FIRST_COVER: &str = "json_group_array(id ORDER BY artist COLLATE NOCASE, C
     COALESCE(disc_number, 0), COALESCE(track_number, 0), title COLLATE NOCASE, id)
     FILTER (WHERE cover_hash IS NOT NULL) ->> 0";
 
+#[derive(Default)]
+struct ArtistSongs {
+    count: i64,
+    albums: HashSet<String>,
+    /// Covers of songs with other artists only count when there is no other.
+    own_cover: Option<(String, String)>,
+    shared_cover: Option<(String, String)>,
+}
+
 pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
@@ -727,33 +767,49 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
     }
 
     let res = state.db.with_conn(|c| {
+        let artists = Artists::of_libraries(c, &allowed_libs)?;
         let sql = format!(
-            "SELECT a.artist, a.track_count, a.album_count, a.cover_track_id, c.cover_hash
-             FROM (
-                 SELECT artist,
-                        COUNT(*) AS track_count,
-                        COUNT(DISTINCT NULLIF(album, '')) AS album_count,
-                        {FIRST_COVER} AS cover_track_id
-                 FROM tracks
-                 WHERE missing_since IS NULL AND library_id IN ({})
-                 GROUP BY artist
-             ) a
-             LEFT JOIN tracks c ON c.id = a.cover_track_id
-             ORDER BY a.artist COLLATE NOCASE ASC, a.artist ASC",
+            "SELECT artist, COALESCE(album, ''), id, cover_hash FROM tracks
+             WHERE missing_since IS NULL AND library_id IN ({})
+             ORDER BY artist COLLATE NOCASE, COALESCE(album, '') COLLATE NOCASE, COALESCE(disc_number, 0),
+                      COALESCE(track_number, 0), title COLLATE NOCASE, id",
             in_clause(allowed_libs.len())
         );
-        let values: Vec<rusqlite::types::Value> = allowed_libs.into_iter().map(Into::into).collect();
         let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), |r| {
-            Ok(ArtistSummary {
-                name: r.get(0)?,
-                track_count: r.get(1)?,
-                album_count: r.get(2)?,
-                cover_track_id: r.get(3)?,
-                cover_hash: r.get(4)?,
+        let mut rows = stmt.query(params_from_iter(&allowed_libs))?;
+        let mut found: HashMap<String, ArtistSongs> = HashMap::new();
+        while let Some(r) = rows.next()? {
+            let (name, album): (String, String) = (r.get(0)?, r.get(1)?);
+            let cover_hash: Option<String> = r.get(3)?;
+            let cover = Some(r.get::<_, String>(2)?).zip(cover_hash);
+            let keys = artists.keys_of(&name);
+            for key in keys {
+                let songs = found.entry(key.clone()).or_default();
+                songs.count += 1;
+                if !album.is_empty() {
+                    songs.albums.insert(album.clone());
+                }
+                let place = if keys.len() == 1 { &mut songs.own_cover } else { &mut songs.shared_cover };
+                if place.is_none() {
+                    place.clone_from(&cover);
+                }
+            }
+        }
+        let mut list: Vec<ArtistSummary> = found
+            .into_iter()
+            .map(|(key, songs)| {
+                let (cover_track_id, cover_hash) = songs.own_cover.or(songs.shared_cover).unzip();
+                ArtistSummary {
+                    name: artists.name_of(&key).to_string(),
+                    track_count: songs.count,
+                    album_count: songs.albums.len() as i64,
+                    cover_track_id,
+                    cover_hash,
+                }
             })
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .collect();
+        list.sort_by_cached_key(|artist| (artist.name.to_ascii_lowercase(), artist.name.clone()));
+        Ok(list)
     });
 
     match res {
@@ -900,6 +956,10 @@ pub async fn list_folders(
         let tracks = stmt
             .query_map(params_from_iter(values), row_to_track_with_user)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((folders, tracks))
+    });
+    let res = res.and_then(|(folders, mut tracks)| {
+        add_artists(&state, &user, &mut tracks)?;
         Ok((folders, tracks))
     });
 
@@ -1051,6 +1111,32 @@ mod tests {
             assert_eq!((status, &json["error"]), (StatusCode::NOT_FOUND, &json!(error)), "{method}");
         }
         assert_eq!(s.track_id("Gone/a.flac"), id);
+    }
+
+    #[tokio::test]
+    async fn a_song_with_several_artists_belongs_to_each() {
+        let s = server_with(&[("wav", "a.wav"), ("wav", "b.wav"), ("wav", "c.wav")]).await;
+        let set = |path: &str, artist: &str, album: &str, cover: &str| {
+            let sql = "UPDATE tracks SET artist = ?2, album = ?3, cover_hash = ?4 WHERE rel_path = ?1";
+            s.state.db.with_conn(|c| c.execute(sql, params![path, artist, album, cover])).unwrap();
+        };
+        set("a.wav", "Ado", "Kyogen", "own");
+        set("b.wav", "ADO", "Kyogen", "own");
+        set("c.wav", "A. Band & Ado", "Take Me", "both");
+
+        let artists = s.get("/artists").await["artists"].clone();
+        let rows: Vec<_> = artists.as_array().unwrap().iter().map(|a| (&a["name"], &a["track_count"], &a["album_count"], &a["cover_hash"])).collect();
+        assert_eq!(rows, [
+            (&json!("A. Band"), &json!(1), &json!(1), &json!("both")),
+            (&json!("Ado"), &json!(3), &json!(2), &json!("own")),
+        ]);
+        assert_eq!(paths(&s.get("/tracks?artist=ado").await).len(), 3);
+        assert_eq!(paths(&s.get("/tracks?artist=A.%20Band%20%26%20Ado").await), ["c.wav"]);
+        assert_eq!(paths(&s.get("/tracks?artist=Nobody").await), Vec::<String>::new());
+
+        let both = s.get(&format!("/tracks/{}", s.track_id("c.wav"))).await;
+        assert_eq!((&both["artist"], &both["artists"]), (&json!("A. Band & Ado"), &json!(["A. Band", "Ado"])));
+        assert_eq!(s.get(&format!("/tracks/{}", s.track_id("a.wav"))).await.get("artists"), None);
     }
 
     #[tokio::test]

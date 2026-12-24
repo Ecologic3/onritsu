@@ -3,6 +3,7 @@ package app.onritsu.android.ui
 import android.icu.text.Collator
 import android.icu.text.RuleBasedCollator
 import app.onritsu.android.data.AlbumGroup
+import app.onritsu.android.data.Artists
 import app.onritsu.android.data.api.SyncedLineDto
 import app.onritsu.android.data.db.TrackEntity
 import java.text.Normalizer
@@ -95,11 +96,15 @@ fun sizeText(bytes: Long): String {
     return if (megabytes < 1000L) "$megabytes MB" else String.format(Locale.US, "%.1f GB", bytes / 1e9)
 }
 
-fun groupArtists(tracks: List<TrackEntity>): List<ArtistGroup> =
-    tracks
-        .groupBy { it.artist }
-        .map { (name, list) -> ArtistGroup(name, list) }
+/** A song with several artists is in the group of each, behind the songs they made alone. */
+fun groupArtists(tracks: List<TrackEntity>): List<ArtistGroup> {
+    val artists = Artists.of(tracks)
+    return tracks
+        .flatMap { track -> artists.keysOf(track.artist).map { it to track } }
+        .groupBy({ it.first }, { it.second })
+        .map { (key, list) -> ArtistGroup(artists.nameOf(key), list.sortedBy { artists.keysOf(it.artist).size > 1 }) }
         .sortedBy { it.name.lowercase() }
+}
 
 fun filterArtists(groups: List<ArtistGroup>, filter: String): List<ArtistGroup> =
     textMatcher(filter)?.let { matches -> groups.filter { matches(it.name) } } ?: groups

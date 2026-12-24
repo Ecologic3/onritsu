@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::artists::Artists;
 use crate::auth::{AuthUser, accessible_library_ids, hash_token, track_accessible_with_conn};
 use crate::library::now_unix;
 use crate::routes::internal_error;
@@ -9,6 +10,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 const DAY_SECS: i64 = 86_400;
@@ -264,19 +266,24 @@ pub async fn get_stats(
         let mut ta_stmt = c.prepare(&format!(
             "SELECT t.artist, COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
              {source} AND pe.skipped = 0
-             GROUP BY t.artist
-             ORDER BY listened_ms DESC, plays DESC
-             LIMIT 12"
+             GROUP BY t.artist"
         ))?;
-        let top_artists: Vec<TopArtistStat> = ta_stmt
-            .query_map(params_from_iter(base_values.clone()), |r| {
-                Ok(TopArtistStat {
-                    artist: r.get(0)?,
-                    plays: r.get(1)?,
-                    listened_ms: r.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let artists = Artists::of_libraries(c, &allowed_libs)?;
+        let mut by_artist: HashMap<String, (i64, i64)> = HashMap::new();
+        let mut rows = ta_stmt.query(params_from_iter(base_values.clone()))?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(0)?;
+            for key in artists.keys_of(&name) {
+                let sum = by_artist.entry(key.clone()).or_default();
+                *sum = (sum.0 + r.get::<_, i64>(1)?, sum.1 + r.get::<_, i64>(2)?);
+            }
+        }
+        let mut top_artists: Vec<TopArtistStat> = by_artist
+            .into_iter()
+            .map(|(key, (plays, listened_ms))| TopArtistStat { artist: artists.name_of(&key).to_string(), plays, listened_ms })
+            .collect();
+        top_artists.sort_by(|a, b| (b.listened_ms, b.plays).cmp(&(a.listened_ms, a.plays)).then_with(|| a.artist.cmp(&b.artist)));
+        top_artists.truncate(12);
 
         let mut daily_stmt = c.prepare(&format!(
             "SELECT day, plays, listened_ms FROM (
@@ -590,6 +597,21 @@ mod tests {
         fn sql(&self, sql: &str, args: impl rusqlite::Params) {
             self.state.db.with_conn(|c| c.execute(sql, args)).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_play_counts_for_every_artist_of_the_song() {
+        let f = Fixture::new().await;
+        f.sql("UPDATE tracks SET artist = 'Ado' WHERE id = ?1", [&f.tracks[0]]);
+        f.sql("UPDATE tracks SET artist = 'Someone feat. Ado' WHERE id = ?1", [&f.tracks[1]]);
+        f.play(0, now_unix(), 100_000, false).await;
+        f.play(1, now_unix(), 200_000, false).await;
+        let stats = f.stats("range=week").await;
+        assert_eq!(stats["total_plays"], 2);
+        assert_eq!(stats["top_artists"], json!([
+            { "artist": "Ado", "plays": 2, "listened_ms": 300_000 },
+            { "artist": "Someone", "plays": 1, "listened_ms": 200_000 },
+        ]));
     }
 
     #[tokio::test]

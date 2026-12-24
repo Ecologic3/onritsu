@@ -85,8 +85,9 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 
 ### Tracks
 
-- `GET /tracks`: filters `library_id`, `artist`, `album`, `album_artist`, `no_album`, `folder`, `q`, `favorites`, and `limit`, `offset`
+- `GET /tracks`: filters `library_id`, `artist`, `album`, `album_artist`, `no_album`, `folder`, `q`, `favorites`, and `limit`, `offset`. `artist` finds every song the artist is on, whatever the case
 - `GET /artists`, `GET /albums`: with `cover_track_id` and the matching `cover_hash`
+- **Several artists:** `artist` is the name as it is in the file, such as "A, B & C". Songs with more than one artist also have `artists`, and `/artists`, the filter and the stats count them for each. Commas, `;`, "feat." and the like always separate. "A & B" only does when the library has songs of A or B alone, because it can be the name of one act. `crates/server/src/artists.rs` and `Artists.kt` do the same, `web/src/lib/artists.vectors.json` tests both
 - `GET /folders`
 - `GET /tracks/{id}`: 404 `track_not_found` for a deleted track, 404 `audio_file_missing` while only its file is gone
 - `DELETE /tracks/{id}`: deletes the file. 409 `file_changed` if the file is missing or is not the one in the database. The server then scans the library.

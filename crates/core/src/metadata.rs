@@ -252,7 +252,7 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
         .unwrap_or(fallback_title);
 
     let artist = tag
-        .and_then(|t| t.artist().map(|s| s.trim().to_string()))
+        .map(|t| t.get_strings(&ItemKey::TrackArtist).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
 
@@ -554,6 +554,7 @@ mod tests {
     use lofty::config::ParseOptions;
     use lofty::id3::v2::Id3v2Tag;
     use lofty::mpeg::MpegFile;
+    use lofty::tag::{ItemValue, TagItem};
     use tempfile::{TempDir, tempdir};
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
@@ -753,6 +754,22 @@ mod tests {
         let file = Probe::open(&path).unwrap().read().unwrap();
         let custom = ItemKey::Unknown("MYCUSTOM".into());
         assert_eq!(file.primary_tag().unwrap().get_string(&custom), Some("keepme"));
+    }
+
+    #[test]
+    fn several_artist_fields_are_read_as_one_name() {
+        let (_dir, path) = working_copy("tagged.flac");
+        let mut file = Probe::open(&path).unwrap().read().unwrap();
+        let tag = file.primary_tag_mut().unwrap();
+        tag.remove_key(&ItemKey::TrackArtist);
+        for artist in ["Tyler, The Creator", " ", "Kali Uchis"] {
+            tag.push(TagItem::new(ItemKey::TrackArtist, ItemValue::Text(artist.into())));
+        }
+        file.save_to_path(&path, WriteOptions::default()).unwrap();
+        assert_eq!(read_track_metadata(&path).unwrap().artist, "Tyler, The Creator, Kali Uchis");
+
+        write_track_tags(&path, &TagUpdate { artist: Some("One".into()), ..Default::default() }).unwrap();
+        assert_eq!(read_track_metadata(&path).unwrap().artist, "One");
     }
 
     #[test]
