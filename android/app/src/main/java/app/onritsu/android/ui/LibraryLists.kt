@@ -148,7 +148,7 @@ fun <T> List<T>.withMoved(from: Int, to: Int): List<T> {
 }
 
 fun countDownloadable(tracks: List<TrackEntity>): Int =
-    tracks.count { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+    tracks.count { it.isDownloadable }
 
 /** Index of the lyric line being sung at [positionMs], or -1 before the first one. */
 fun activeLyricIndex(lines: List<SyncedLineDto>, positionMs: Long): Int {

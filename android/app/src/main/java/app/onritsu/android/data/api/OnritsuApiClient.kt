@@ -33,6 +33,9 @@ class ApiHttpException(
     val body: String = "",
 ) : IOException(message)
 
+/** This app and the server are too far apart in age to work together. */
+class IncompatibleServerException(message: String) : Exception(message)
+
 /** Runs a blocking OkHttp call that is aborted when the calling coroutine is cancelled. */
 internal suspend fun <T> OkHttpClient.executeCancellable(request: Request, block: (Response) -> T): T =
     withContext(Dispatchers.IO) {
@@ -143,6 +146,13 @@ class OnritsuApiClient(
             .get()
             .build()
         return executeJson(req)
+    }
+
+    /** Throws an [IncompatibleServerException] when either side has to be updated first. */
+    suspend fun requireCompatible(serverUrl: String = baseUrl()) {
+        val server = health(serverUrl)
+        if (server.apiVersion < MIN_SERVER_API_VERSION) throw IncompatibleServerException("The server is too old for this app")
+        if (server.minAppApiVersion > API_VERSION) throw IncompatibleServerException("This app is too old for the server")
     }
 
     suspend fun login(serverUrl: String, username: String, password: String): LoginResponseDto {
@@ -507,6 +517,12 @@ class OnritsuApiClient(
     companion object {
         private const val NO_AUTH_HEADER = "X-Onritsu-No-Auth"
         const val PARTIAL_SUFFIX = ".tmp"
+
+        /** What this app was made for. Goes up together with API_VERSION of the server. */
+        const val API_VERSION = 1
+
+        /** The oldest server this app still works with. */
+        const val MIN_SERVER_API_VERSION = 1
 
         val json = Json {
             ignoreUnknownKeys = true

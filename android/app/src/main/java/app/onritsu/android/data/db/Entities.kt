@@ -55,11 +55,19 @@ data class TrackEntity(
     val loudnessFailures: Int = 0,
     /** The cover on the public internet, for services that cannot reach the server, such as Discord. */
     val publicCoverUrl: String? = null,
+    /** The row of the server that is shown in place of this on-device song, see [app.onritsu.android.data.Twins]. */
+    val twinId: String? = null,
+    /** Artist and title of this song when it got its [twinId]. */
+    val twinKey: String? = null,
 ) {
+    /** Songs of the server have a [localUri] when the same song is on this phone anyway. */
     val isAvailableOffline: Boolean
-        get() = source == "local" || !offlinePath.isNullOrBlank()
+        get() = source == "local" || !offlinePath.isNullOrBlank() || !localUri.isNullOrBlank()
 
-    /** A song of the server that is saved on this phone. */
+    val isDownloadable: Boolean
+        get() = remoteId != null && !isAvailableOffline
+
+    /** A song of the server that was saved on this phone by the app. */
     val isKeptFromServer: Boolean
         get() = remoteId != null && !offlinePath.isNullOrBlank()
 }

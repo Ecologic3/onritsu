@@ -12,23 +12,24 @@ const val MAX_SQL_IDS = 900
 
 @Dao
 interface OnritsuDao {
-    // Tracks. Every list leaves out rows whose file is currently missing.
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL ORDER BY artist COLLATE NOCASE ASC, COALESCE(album, '') COLLATE NOCASE ASC, COALESCE(discNumber, 0) ASC, COALESCE(trackNumber, 0) ASC, title COLLATE NOCASE ASC")
+    // Tracks. Every list leaves out rows whose file is currently missing, and songs of the phone
+    // that the server has too.
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL ORDER BY artist COLLATE NOCASE ASC, COALESCE(album, '') COLLATE NOCASE ASC, COALESCE(discNumber, 0) ASC, COALESCE(trackNumber, 0) ASC, title COLLATE NOCASE ASC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND (source = 'local' OR (offlinePath IS NOT NULL AND offlinePath != '')) ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL AND (source = 'local' OR localUri IS NOT NULL OR (offlinePath IS NOT NULL AND offlinePath != '')) ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC")
     fun observeOfflineTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND isFavorite = 1 ORDER BY favoritedAt DESC, title COLLATE NOCASE ASC, id ASC")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL AND isFavorite = 1 ORDER BY favoritedAt DESC, title COLLATE NOCASE ASC, id ASC")
     fun observeFavoriteTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount > 0 ORDER BY playCount DESC, title COLLATE NOCASE ASC LIMIT 50")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL AND playCount > 0 ORDER BY playCount DESC, title COLLATE NOCASE ASC LIMIT 50")
     fun observeMostPlayedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL ORDER BY createdAt DESC, title COLLATE NOCASE ASC LIMIT 50")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL ORDER BY createdAt DESC, title COLLATE NOCASE ASC LIMIT 50")
     fun observeRecentlyAddedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
+    @Query("SELECT * FROM tracks WHERE missingSince IS NULL AND twinId IS NULL AND playCount = 0 ORDER BY artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC LIMIT 200")
     fun observeNeverPlayedTracks(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
@@ -110,7 +111,7 @@ interface OnritsuDao {
     @Query("UPDATE tracks SET playCount = (SELECT COUNT(*) FROM play_events e WHERE e.trackId = tracks.id AND e.skipped = 0) WHERE source = 'local'")
     suspend fun recountLocalPlays()
 
-    @Query("SELECT * FROM tracks WHERE source = 'local' AND missingSince IS NULL AND loudnessFailures < :maxFailures ORDER BY playCount DESC, createdAt DESC")
+    @Query("SELECT * FROM tracks WHERE source = 'local' AND missingSince IS NULL AND twinId IS NULL AND loudnessFailures < :maxFailures ORDER BY playCount DESC, createdAt DESC")
     suspend fun getAnalyzableTracks(maxFailures: Int): List<TrackEntity>
 
     @Query("UPDATE tracks SET replayGainDb = :gainDb, loudnessFailures = 0 WHERE id = :trackId AND fileSize = :fileSize AND fileModifiedAt = :modifiedAt")
@@ -121,6 +122,37 @@ interface OnritsuDao {
 
     @Query("UPDATE tracks SET loudnessFailures = loudnessFailures + 1 WHERE id = :trackId")
     suspend fun addLoudnessFailure(trackId: String)
+
+    // Songs that are both on the phone and on the server
+    @Query("UPDATE tracks SET twinId = :twinId, twinKey = :twinKey WHERE id = :id")
+    suspend fun setTwin(id: String, twinId: String?, twinKey: String?)
+
+    @Query("UPDATE tracks SET localUri = :localUri, lyricsUri = :lyricsUri WHERE id = :id")
+    suspend fun setPhoneFile(id: String, localUri: String?, lyricsUri: String?)
+
+    /** Keeps the favorites of the hidden rows up to date, for the time after signing out. */
+    @Query(
+        """
+        UPDATE tracks SET
+            isFavorite = (SELECT t.isFavorite FROM tracks t WHERE t.id = tracks.twinId),
+            favoritedAt = (SELECT t.favoritedAt FROM tracks t WHERE t.id = tracks.twinId)
+        WHERE twinId IN (SELECT id FROM tracks)
+        """,
+    )
+    suspend fun copyFavoritesToTwins()
+
+    @Query("SELECT COUNT(*) FROM play_events WHERE trackId = :id AND remoteTrackId IS NULL AND skipped = 0")
+    suspend fun countOwnPlays(id: String): Int
+
+    /** Plays the server has never heard of are sent with the next sync. */
+    @Query("UPDATE play_events SET trackId = :twinId, remoteTrackId = :remoteId, synced = 0 WHERE trackId = :id AND remoteTrackId IS NULL")
+    suspend fun sendOwnPlays(id: String, twinId: String, remoteId: String)
+
+    @Query("UPDATE play_events SET trackId = :to WHERE trackId = :from")
+    suspend fun movePlays(from: String, to: String)
+
+    @Query("UPDATE tracks SET playCount = playCount + :plays WHERE id = :id")
+    suspend fun addPlays(id: String, plays: Int)
 
     // Playlists
     @Query("SELECT * FROM playlists ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
@@ -189,6 +221,9 @@ interface OnritsuDao {
         """,
     )
     fun observePlaylistSizes(): Flow<List<PlaylistSize>>
+
+    @Query("SELECT playlistId FROM playlist_tracks WHERE trackId = :trackId")
+    suspend fun getPlaylistsWith(trackId: String): List<String>
 
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
     suspend fun getPlaylistEntries(playlistId: String): List<PlaylistTrackEntity>

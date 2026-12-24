@@ -107,7 +107,7 @@ class MusicRepositoryTest : AndroidDataTest() {
         signIn()
         repository.enqueueDownloads(listOf(dao.getTrackById("remote_a")!!))
         idle(repository.downloads)
-        server.answer = { if (it.startsWith("POST /auth")) null else 401 to """{"error":"unauthorized"}""" }
+        server.answer = { if (it.startsWith("POST /auth") || it == "GET /health") null else 401 to """{"error":"unauthorized"}""" }
         assertTrue(repository.syncFromServer().isFailure)
         assertTrue(repository.sessionExpired.value)
         assertTrue(repository.toggleFavorite(dao.getTrackById("remote_b")!!).isSuccess)
@@ -192,7 +192,8 @@ class MusicRepositoryTest : AndroidDataTest() {
     fun aServerTagEditKeepsTheDownloadAndTheFavorite() = runBlocking {
         signIn()
         val track = dao.getTrackById("remote_a")!!
-        repository.downloadTrackOffline(track).getOrThrow()
+        repository.enqueueDownloads(listOf(track))
+        idle(repository.downloads)
         repository.toggleFavorite(track).getOrThrow()
         server.answer = {
             if (it == "PATCH /tracks/a") {

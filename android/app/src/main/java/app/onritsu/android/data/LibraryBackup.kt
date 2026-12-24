@@ -119,7 +119,7 @@ class LibraryBackup(
     private val dao = db.dao()
 
     suspend fun export(): BackupFile = db.withTransaction {
-        val rows = dao.getAllTracksWithMissing().associateBy { it.id }
+        val rows = dao.getAllTracksWithMissing().filter { it.twinId == null }.associateBy { it.id }
         val tracks = ArrayList<BackupTrack>()
         val indexById = HashMap<String, Int>()
         fun indexOf(trackId: String): Int = indexById.getOrPut(trackId) {
@@ -185,9 +185,10 @@ class LibraryBackup(
         val library = dao.getAllTracksWithMissing()
         val usedIds = library.mapTo(HashSet()) { it.id }
         val matcher = BackupTrackMatcher(library)
+        val twins = library.associate { it.id to it.twinId }
         val placeholders = ArrayList<TrackEntity>()
         val ids = backup.tracks.map { track ->
-            matcher.find(track)?.id
+            matcher.find(track)?.let { twins[it.id] ?: it.id }
                 // Server tracks come back with the next sync under the same id.
                 ?: track.remoteId?.let { "$REMOTE_ID_PREFIX$it" }
                 ?: placeholder(track, usedIds).also { placeholders += it }.id

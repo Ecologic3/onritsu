@@ -9,6 +9,7 @@ import app.onritsu.android.data.api.ImportM3u8ResponseDto
 import app.onritsu.android.data.api.ImporterJobDto
 import app.onritsu.android.data.api.ImporterSearchItemDto
 import app.onritsu.android.data.api.ImporterSummaryDto
+import app.onritsu.android.data.api.IncompatibleServerException
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.LoginResponseDto
 import app.onritsu.android.data.api.LyricsResponseDto
@@ -93,6 +94,7 @@ class MusicRepository(
     private val offline = OfflineStore(context, api, dao)
     private val playlistEdits = PlaylistEdits(db) { api.isConfigured() }
     private val sync = ServerSync(db, api, offline, playlistEdits, ::report)
+    private val twins = Twins(db, playlistEdits)
     private val backup = LibraryBackup(db, prefs, playlistEdits)
     private val lyrics = LyricsSource(context, dao, api, prefs)
     private val covers = CoverSearch(api.httpClient, dao)
@@ -180,6 +182,11 @@ class MusicRepository(
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
     val playlistSizes: Flow<List<PlaylistSize>> = dao.observePlaylistSizes()
 
+    private val _replacedTracks = MutableSharedFlow<Map<String, String>>(extraBufferCapacity = 16)
+
+    /** Rows that another one took the place of, by the id of the old one. */
+    val replacedTracks: SharedFlow<Map<String, String>> = _replacedTracks.asSharedFlow()
+
     private val _foldersWithoutAccess = MutableStateFlow<Set<String>>(emptySet())
 
     /** The addresses in [Prefs.localFolderUris] that Android no longer lets the app read. Follows every scan. */
@@ -216,7 +223,10 @@ class MusicRepository(
     fun isServerConnected(): Boolean = api.isConfigured()
 
     suspend fun loginServer(serverUrl: String, username: String, password: String): Result<String> =
-        resultOf { startSession(serverUrl, api.login(serverUrl, username, password)) }
+        resultOf {
+            api.requireCompatible(serverUrl)
+            startSession(serverUrl, api.login(serverUrl, username, password))
+        }
 
     suspend fun registerServer(
         serverUrl: String,
@@ -224,7 +234,10 @@ class MusicRepository(
         username: String,
         password: String,
     ): Result<String> =
-        resultOf { startSession(serverUrl, api.register(serverUrl, inviteCode, username, password)) }
+        resultOf {
+            api.requireCompatible(serverUrl)
+            startSession(serverUrl, api.register(serverUrl, inviteCode, username, password))
+        }
 
     /** Signs in again as the same user on the same server, keeping offline downloads. */
     suspend fun reconnectServer(password: String): Result<String> =
@@ -267,6 +280,7 @@ class MusicRepository(
         if (keepDownloads) {
             db.withTransaction {
                 dao.deleteRemoteTracksWithoutFile()
+                linkTwins()
                 dao.deleteRemotePlaylistsWithoutTracks()
                 dao.deleteOrphanPlaylistTracks()
                 dao.deleteOrphanPlaylistEdits()
@@ -274,8 +288,15 @@ class MusicRepository(
         } else {
             forgetServerPlaylists()
             dao.deleteAllRemoteTracks()
+            linkTwins()
             withContext(Dispatchers.IO) { offline.deleteAllFiles() }
         }
+    }
+
+    /** Runs after everything that changes which songs are on the phone or on the server. */
+    private suspend fun linkTwins() {
+        val replaced = twins.link()
+        if (replaced.isNotEmpty()) _replacedTracks.tryEmit(replaced)
     }
 
     /** Playlists that never reached the server were made on this device, so they stay. */
@@ -301,15 +322,19 @@ class MusicRepository(
             scanLocalLibrary()
             // Starting without a connection is normal, so only other problems are worth a message.
             syncFromServer().onFailure {
-                if (it is ApiHttpException && it.statusCode != 401) report("Sync failed: ${it.readableMessage()}")
+                val isUsual = it !is IncompatibleServerException && (it as? ApiHttpException)?.statusCode in setOf(null, 401)
+                if (!isUsual) report("Sync failed: ${it.readableMessage()}")
             }
         }
     }
 
     suspend fun scanLocalLibrary(): Int = toTheEnd {
         _foldersWithoutAccess.value = withContext(Dispatchers.IO) { scanner.withoutAccess(prefs.localFolderUris) }
-        resultOf { localLibrary.scan(prefs.localFolderUris) }
-            .onSuccess { loudness.start() }
+        resultOf { localLibrary.scan(prefs.localFolderUris).also { linkTwins() } }
+            .onSuccess {
+                pushAll()
+                loudness.start()
+            }
             .getOrElse {
                 report("Scan failed: ${it.readableMessage()}")
                 0
@@ -318,9 +343,18 @@ class MusicRepository(
 
     suspend fun syncFromServer(): Result<Int> = resultOf {
         if (!api.isConfigured()) return@resultOf 0
-        val outcome = toTheEnd { sync.sync() }
+        val outcome = toTheEnd {
+            // Also after a sync that broke off halfway.
+            try {
+                sync.sync()
+            } finally {
+                linkTwins()
+            }
+        }
         prefs.readOnlyLibraries = outcome.readOnlyLibraries
-        downloadQueue.enqueue((outcome.toRefresh + unfinishedDownloads()).map { DownloadItem(it) })
+        pushAll()
+        val outdated = dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) }
+        downloadQueue.enqueue((outdated + unfinishedDownloads()).map { DownloadItem(it) })
         outcome.trackCount
     }
 
@@ -328,7 +362,7 @@ class MusicRepository(
     private suspend fun unfinishedDownloads(): List<TrackEntity> {
         val wanted = wantedDownloads.all()
         val open = wanted.chunked(MAX_SQL_IDS).flatMap { dao.getTracksByIds(it) }
-            .filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+            .filter { it.isDownloadable }
         wantedDownloads.remove(wanted - open.mapTo(HashSet()) { it.id })
         return open
     }
@@ -336,6 +370,12 @@ class MusicRepository(
     /** Sends stored changes now. What cannot be sent stays stored for the next sync. */
     private fun pushInBackground(push: suspend () -> Unit) {
         if (api.isConfigured()) appScope.launch { resultOf { push() } }
+    }
+
+    private fun pushAll() = pushInBackground {
+        sync.pushFavorites()
+        sync.pushPlays()
+        sync.pushPlaylistEdits()
     }
 
     // On-device folders
@@ -406,11 +446,6 @@ class MusicRepository(
             val count = backup.import(LibraryBackup.decode(text))
             // Finds the files of songs the backup knew under another address.
             scanLocalLibrary()
-            pushInBackground {
-                sync.pushFavorites()
-                sync.pushPlays()
-                sync.pushPlaylistEdits()
-            }
             count
         }
     }
@@ -511,7 +546,7 @@ class MusicRepository(
 
     /** Downloads in app scope, so leaving the screen does not cancel the batch. */
     fun enqueueDownloads(tracks: List<TrackEntity>) {
-        val wanted = tracks.filter { it.remoteId != null && it.offlinePath.isNullOrBlank() }
+        val wanted = tracks.filter { it.isDownloadable }
         if (wanted.isEmpty()) return
         downloadsRequested.set(true)
         wantedDownloads.add(wanted.map { it.id })
@@ -524,9 +559,6 @@ class MusicRepository(
         downloadQueue.cancel()
     }
 
-    suspend fun downloadTrackOffline(track: TrackEntity): Result<File> =
-        resultOf { offline.download(track) }
-
     suspend fun removeOfflineCopy(track: TrackEntity) {
         wantedDownloads.remove(listOf(track.id))
         offline.remove(track)
@@ -535,15 +567,16 @@ class MusicRepository(
     // Favorites
 
     suspend fun toggleFavorite(track: TrackEntity): Result<Unit> = resultOf {
+        val row = findTrack(track.id) ?: throw UserMessageException("Song is no longer in the library")
         val next = !track.isFavorite
-        val changed = dao.setFavorite(
-            trackId = track.id,
+        dao.setFavorite(
+            trackId = row.id,
             favorite = next,
             favoritedAt = if (next) System.currentTimeMillis() else 0L,
-            pendingSync = track.remoteId != null,
+            pendingSync = row.remoteId != null,
         )
-        if (changed == 0) throw UserMessageException("Song is no longer in the library")
-        if (track.remoteId != null) pushInBackground { sync.pushFavorites() }
+        dao.copyFavoritesToTwins()
+        if (row.remoteId != null) pushInBackground { sync.pushFavorites() }
     }
 
     // Playlists. Changes apply here at once and are stored for the server until it has them.
@@ -610,7 +643,7 @@ class MusicRepository(
                 // Out of reach: match on this device and create the playlist later.
             }
         }
-        val library = (dao.getTracksBySource("remote") + dao.getTracksBySource("local"))
+        val library = dao.getTracksBySource("remote") + dao.getTracksBySource("local").filter { it.twinId == null }
         val match = withContext(Dispatchers.Default) { M3u8Matcher(library).match(content) }
         val created = createPlaylistOf(clean, match.trackIds)
         ImportM3u8ResponseDto(
@@ -683,20 +716,21 @@ class MusicRepository(
     ) {
         if (listenedMs < 8_000L) return
         db.withTransaction {
+            val row = findTrack(track.id) ?: track
             dao.insertPlayEvent(
                 PlayEventEntity(
                     id = UUID.randomUUID().toString(),
-                    trackId = track.id,
-                    remoteTrackId = track.remoteId,
+                    trackId = row.id,
+                    remoteTrackId = row.remoteId,
                     startedAt = startedAtSec,
                     listenedMs = listenedMs,
                     durationMs = durationMs,
                     completed = completed,
                     skipped = skipped,
-                    synced = track.remoteId == null,
+                    synced = row.remoteId == null,
                 ),
             )
-            if (!skipped) dao.incrementPlayCount(track.id)
+            if (!skipped) dao.incrementPlayCount(row.id)
         }
         pushInBackground { sync.pushPlays() }
     }
@@ -738,8 +772,18 @@ class MusicRepository(
         return PlayStats.compute(range, events, tracks)
     }
 
-    suspend fun findTrack(trackId: String): TrackEntity? =
-        (dao.getTrackById(trackId) ?: dao.getTrackById("$REMOTE_ID_PREFIX$trackId"))?.takeIf { it.missingSince == null }
+    /** The row to play after the one of [track] could not be: without a file that turned out to be gone. */
+    suspend fun withoutLostFile(track: TrackEntity, failed: Uri?): TrackEntity? {
+        val row = dao.getTrackById(track.id) ?: return null
+        if (row.remoteId == null || row.localUri == null || Uri.parse(row.localUri) != failed) return row
+        dao.setPhoneFile(row.id, null, null)
+        return dao.getTrackById(row.id)
+    }
+
+    suspend fun findTrack(trackId: String): TrackEntity? {
+        val row = dao.getTrackById(trackId) ?: dao.getTrackById("$REMOTE_ID_PREFIX$trackId") ?: return null
+        return (row.twinId?.let { dao.getTrackById(it) } ?: row).takeIf { it.missingSince == null }
+    }
 
     // Waveforms and lyrics
 

@@ -62,6 +62,9 @@ class FakeServer : Interceptor {
         val coverHash: String? = null,
         val playCount: Int = 0,
         val publicCoverUrl: String? = null,
+        val artist: String = "Artist",
+        val album: String? = null,
+        val durationMs: Long = 1000L,
     )
 
     class Playlist(var name: String, val tracks: MutableList<String> = mutableListOf())
@@ -74,6 +77,11 @@ class FakeServer : Interceptor {
     val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
     var token: String? = "token"
     var reachable = true
+    var apiVersion = OnritsuApiClient.API_VERSION
+    var minAppApiVersion = OnritsuApiClient.API_VERSION
+
+    /** The bodies of `POST /plays`. */
+    val plays: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     @Volatile
     var uploads = 0
@@ -123,6 +131,8 @@ class FakeServer : Interceptor {
             ?.split(',')?.map { it.trim('"') }?.filter { it.isNotEmpty() }.orEmpty()
         val name = Regex(""""name":"(.*?)"""").find(body)?.groupValues?.get(1).orEmpty()
         return when {
+            path == "/health" -> 200 to """{"status":"ok","name":"onritsu","version":"0","api_version":$apiVersion,
+                "min_app_api_version":$minAppApiVersion,"setup_required":false}"""
             path == "/auth/login" -> {
                 val user = Regex(""""username":"(.*?)"""").find(body)!!.groupValues[1]
                 200 to """{"user":{"id":"u","username":"$user","role":"admin"},"token":"ons_$user"}"""
@@ -147,7 +157,10 @@ class FakeServer : Interceptor {
             parts[0] == "tracks" && parts[2] == "file" ->
                 tracks[parts[1]]?.let { 200 to "x".repeat(it.size.toInt()) } ?: NOT_FOUND
             parts[0] == "tracks" && parts[2] == "cover" -> 200 to "cover-${tracks[parts[1]]?.coverHash}"
-            path == "/plays" -> 200 to "{}"
+            path == "/plays" -> {
+                plays += body
+                200 to "{}"
+            }
             path == "/playlists" && request.method == "GET" ->
                 200 to """{"playlists":[${playlists.keys.joinToString(",") { playlistJson(it) }}]}"""
             path == "/playlists" -> {
@@ -202,7 +215,8 @@ class FakeServer : Interceptor {
 
     private fun json(t: Track) =
         """{"id":"${t.id}","library_id":"lib","rel_path":"${t.id}.opus","file_size":${t.size},"format":"opus",
-        "duration_ms":1000,"title":"${t.title}","artist":"Artist","has_cover":${t.coverHash != null},
+        "duration_ms":${t.durationMs},"title":"${t.title}","artist":"${t.artist}",
+        "album":${t.album?.let { "\"$it\"" }},"has_cover":${t.coverHash != null},
         "cover_hash":${t.coverHash?.let { "\"$it\"" }},"public_cover_url":${t.publicCoverUrl?.let { "\"$it\"" }},"is_favorite":${t.id in favorites},"play_count":${t.playCount}}"""
 
     private companion object {

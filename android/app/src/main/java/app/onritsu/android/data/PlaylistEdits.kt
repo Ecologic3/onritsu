@@ -87,7 +87,8 @@ class PlaylistEdits(
         val playlist = requirePlaylist(playlistId)
         val entries = dao.getPlaylistEntries(playlist.id)
         val present = entries.mapTo(HashSet()) { it.trackId }
-        val added = trackIds.distinct().filter { it !in present }
+        val shownAs = trackIds.chunked(MAX_SQL_IDS).flatMap { dao.getTracksByIds(it) }.associate { it.id to it.twinId }
+        val added = trackIds.map { shownAs[it] ?: it }.distinct().filter { it !in present }
         if (added.isNotEmpty()) {
             val start = (entries.maxOfOrNull { it.position } ?: -1) + 1
             dao.upsertPlaylistTracks(
@@ -118,6 +119,23 @@ class PlaylistEdits(
         queue(playlist, PlaylistEditKind.REORDER, remoteTrackIds = serverIds(order))
     }
 
+    /** Puts [newId] in the place of [oldId] in every playlist, because both are the same song. */
+    suspend fun replaceTrack(oldId: String, newId: String) = db.withTransaction {
+        for (playlistId in dao.getPlaylistsWith(oldId)) {
+            val playlist = dao.getPlaylistById(playlistId) ?: continue
+            val entries = dao.getPlaylistEntries(playlistId)
+            val isNew = entries.none { it.trackId == newId }
+            val renamed = entries.mapNotNull {
+                if (it.trackId != oldId) it else it.copy(trackId = newId).takeIf { isNew }
+            }
+            replaceEntries(playlistId, renamed, renamed.map { it.trackId }, force = true)
+            val onServer = serverIds(listOf(newId))
+            if (!isNew || onServer.isEmpty()) continue
+            queue(playlist, PlaylistEditKind.ADD, remoteTrackIds = onServer)
+            queue(playlist, PlaylistEditKind.REORDER, remoteTrackIds = serverIds(renamed.map { it.trackId }))
+        }
+    }
+
     /** Orders the playlists. The server gets the order as it is by the time the change is sent. */
     suspend fun orderPlaylists(orderedIds: List<String>) = db.withTransaction {
         saveOrder(mergePlaylistOrder(dao.getPlaylists().map { it.id }, orderedIds) { true })
@@ -139,8 +157,13 @@ class PlaylistEdits(
         if (playlist.remoteId != null) queue(playlist, PlaylistEditKind.DELETE)
     }
 
-    suspend fun replaceEntries(playlistId: String, current: List<PlaylistTrackEntity>, order: List<String>) {
-        if (current.map { it.trackId } == order) return
+    suspend fun replaceEntries(
+        playlistId: String,
+        current: List<PlaylistTrackEntity>,
+        order: List<String>,
+        force: Boolean = false,
+    ) {
+        if (!force && current.map { it.trackId } == order) return
         val addedAt = current.associate { it.trackId to it.addedAt }
         dao.clearPlaylistTracks(playlistId)
         if (order.isNotEmpty()) {

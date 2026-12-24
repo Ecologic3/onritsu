@@ -23,6 +23,7 @@ import androidx.media3.session.SessionToken
 import app.onritsu.android.data.AudioMath
 import app.onritsu.android.data.MusicRepository
 import app.onritsu.android.data.api.LyricsResponseDto
+import app.onritsu.android.data.db.MAX_SQL_IDS
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.rpc.DiscordPresence
 import app.onritsu.android.widget.OnritsuWidgetUpdater
@@ -214,6 +215,7 @@ class PlaybackManager(
                 }
             }
         }
+        scope.launch { repository.replacedTracks.collect { replaceTracks(it) } }
         scope.launch {
             nowPlaying.filterNotNull().collect {
                 repository.reportNowPlaying(it.track, it.positionMs, it.speed, it.playing)
@@ -451,7 +453,10 @@ class PlaybackManager(
         } else {
             (dao.getTracksBySource("local") + dao.getTracksBySource("remote")).associateBy { it.id }
         }
-        val restored = PlayQueue.restore(saved.trackIds.map { byId[it] }, index, saved.sourceOrder, saved.played)
+        val twins = byId.values.mapNotNull { it.twinId }.distinct().chunked(MAX_SQL_IDS)
+            .flatMap { dao.getTracksByIds(it) }.associateBy { it.id }
+        val tracks = saved.trackIds.map { id -> byId[id]?.let { twins[it.twinId] ?: it } }
+        val restored = PlayQueue.restore(tracks, index, saved.sourceOrder, saved.played)
         if (queue.entries.isNotEmpty()) return
         val current = restored.current
         if (current == null) {
@@ -473,6 +478,20 @@ class PlaybackManager(
         )
         savePosition()
         loadDetails()
+    }
+
+    /** The same songs under another row, because they were found on the server or left it. */
+    private suspend fun replaceTracks(replaced: Map<String, String>) {
+        restoreJob.join()
+        val rows = queue.entries.mapNotNull { replaced[it.track.id] }.distinct().chunked(MAX_SQL_IDS)
+            .flatMap { repository.dao.getTracksByIds(it) }.associateBy { it.id }
+        if (rows.isEmpty()) return
+        val current = queue.current?.track?.id
+        setQueue(queue.withTracks { rows[replaced[it.id]] ?: it })
+        heardEntry = heardEntry?.let { entry -> entry.copy(track = rows[replaced[entry.track.id]] ?: entry.track) }
+        if (queue.current?.track?.id == current) return
+        if (detailsTrackId == current) detailsTrackId = queue.current?.track?.id
+        publishPresence()
     }
 
     private fun savePosition() {
@@ -783,7 +802,7 @@ class PlaybackManager(
     private suspend fun replaceMovedSource(player: ExoPlayer, entry: QueueEntry): Boolean {
         val failedUri = player.currentMediaItem?.localConfiguration?.uri?.buildUpon()?.fragment(null)?.build()
         val item = withContext(Dispatchers.IO) {
-            repository.dao.getTrackById(entry.track.id)?.let { buildMediaItem(it) }
+            repository.withoutLostFile(entry.track, failedUri)?.let { buildMediaItem(it) }
         } ?: return false
         if (item.localConfiguration?.uri == failedUri || !isLoaded || queue.current?.uid != entry.uid) return false
         reloadCurrent(player, item, player.currentPosition)
@@ -879,8 +898,9 @@ class PlaybackManager(
         releaseController()
     }
 
+    /** Songs that are on this phone anyway go on. */
     fun clearRemotePlayback() {
-        if (queue.entries.any { it.track.source == "remote" }) clearQueue()
+        if (queue.entries.any { it.track.source == "remote" && it.track.localUri.isNullOrBlank() }) clearQueue()
     }
 
     fun enqueue(tracks: List<TrackEntity>) = insert(tracks) { queue.append(it) }

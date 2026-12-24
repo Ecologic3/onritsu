@@ -8,8 +8,9 @@ data class HealthDto(
     val status: String,
     val name: String,
     val version: String,
+    @SerialName("api_version") val apiVersion: Int = 0,
+    @SerialName("min_app_api_version") val minAppApiVersion: Int = 0,
     @SerialName("setup_required") val setupRequired: Boolean = false,
-    @SerialName("track_count") val trackCount: Long = 0,
 )
 
 @Serializable

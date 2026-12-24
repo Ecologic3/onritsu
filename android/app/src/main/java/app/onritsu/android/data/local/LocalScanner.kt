@@ -301,7 +301,8 @@ class LocalScanner(private val context: Context) : LocalFileReader {
                 title = known?.title ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: fallbackTitle,
                 artist = known?.artist ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: UNKNOWN_ARTIST,
                 albumArtist = known?.albumArtist ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
-                album = known?.album ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                // Android names the folder when the file has no album.
+                album = known?.album?.takeIf { it != file.folderName } ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_ALBUM),
                 trackNumber = known?.trackNumber
                     ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).leadingNumber(),
                 discNumber = known?.discNumber

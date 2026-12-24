@@ -46,6 +46,8 @@ class ServerSyncTest : AndroidDataTest() {
         }
     }
 
+    private suspend fun outdated() = dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) }
+
     private suspend fun entries(playlistId: String) = dao.getPlaylistEntries(playlistId).map { it.trackId }
 
     private suspend fun serverPlaylist(vararg tracks: String): PlaylistEntity {
@@ -183,7 +185,8 @@ class ServerSyncTest : AndroidDataTest() {
         sync.sync()
         offline.download(dao.getTrackById("remote_a")!!)
         server.tracks["a"] = server.tracks["a"]!!.copy(publicCoverUrl = "https://covers.example.com/a.jpg")
-        assertEquals(emptyList<Any>(), sync.sync().toRefresh)
+        sync.sync()
+        assertEquals(emptyList<Any>(), outdated())
         assertEquals("https://covers.example.com/a.jpg", dao.getTrackById("remote_a")!!.publicCoverUrl)
     }
 
@@ -192,19 +195,21 @@ class ServerSyncTest : AndroidDataTest() {
         server.tracks["a"] = FakeServer.Track("a", size = 100L, coverHash = "old")
         sync.sync()
         offline.download(dao.getTrackById("remote_a")!!)
-        assertEquals(emptyList<Any>(), sync.sync().toRefresh)
+        sync.sync()
+        assertEquals(emptyList<Any>(), outdated())
         val oldCover = File(dao.getTrackById("remote_a")!!.coverPath!!)
 
         server.tracks["a"] = FakeServer.Track("a", size = 150L, coverHash = "new")
-        val outdated = sync.sync().toRefresh
-        assertEquals(listOf("remote_a"), outdated.map { it.id })
-        offline.download(outdated.single())
+        sync.sync()
+        assertEquals(listOf("remote_a"), outdated().map { it.id })
+        offline.download(outdated().single())
 
         val row = dao.getTrackById("remote_a")!!
         assertEquals(150L, File(row.offlinePath!!).length())
         assertEquals("cover-new", File(row.coverPath!!).readText())
         assertFalse(oldCover.exists())
-        assertEquals(emptyList<Any>(), sync.sync().toRefresh)
+        sync.sync()
+        assertEquals(emptyList<Any>(), outdated())
     }
 
     @Test

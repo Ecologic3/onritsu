@@ -17,13 +17,11 @@ class OfflineStore(
     private val startedAt = System.currentTimeMillis()
 
     /** Downloads whatever part of the offline copy is missing or outdated. */
-    suspend fun download(requested: TrackEntity): File {
+    suspend fun download(requested: TrackEntity) {
         val track = dao.getTrackById(requested.id) ?: throw UserMessageException("Song is no longer on the server")
         val remoteId = track.remoteId ?: throw UserMessageException("Song is already on this phone")
         val current = track.offlinePath?.let { File(it) }
-        val audio = if (current != null && isAudioCurrent(track)) {
-            current
-        } else {
+        if (!hasCurrentAudio(track)) {
             val dest = File(audioDir, "$remoteId.${track.format.ifBlank { "opus" }}")
             api.downloadFile(api.fileUrl(remoteId), dest) { length ->
                 val needed = if (length > 0L) length else track.fileSize
@@ -35,13 +33,11 @@ class OfflineStore(
                 throw UserMessageException("Song is no longer on the server")
             }
             if (current != null && current != dest) current.delete()
-            dest
         }
         if (track.hasCover && !isCoverCurrent(track)) {
             // A missing cover must not turn a finished download into a failure.
             resultOf { downloadCover(track, remoteId) }
         }
-        return audio
     }
 
     private suspend fun downloadCover(track: TrackEntity, remoteId: String) {
@@ -105,15 +101,19 @@ class OfflineStore(
             return (track.offlineServerSize ?: file.length()) == track.fileSize
         }
 
+        /** The file the user put on this phone is as good as a copy of the server's. */
+        private fun hasCurrentAudio(track: TrackEntity): Boolean =
+            if (track.offlinePath.isNullOrBlank()) !track.localUri.isNullOrBlank() else isAudioCurrent(track)
+
         fun isCoverCurrent(track: TrackEntity): Boolean {
             val file = track.coverPath?.let { File(it) } ?: return false
             return file.isFile && file.name == coverFileName(track.remoteId.orEmpty(), track.coverHash)
         }
 
-        /** True for a saved track whose audio or cover changed on the server. */
+        /** True for a song on this phone whose audio or cover changed on the server. */
         fun needsRefresh(track: TrackEntity): Boolean {
-            if (track.offlinePath.isNullOrBlank()) return false
-            return !isAudioCurrent(track) || (track.hasCover && !isCoverCurrent(track))
+            if (track.remoteId == null || !track.isAvailableOffline) return false
+            return !hasCurrentAudio(track) || (track.hasCover && !isCoverCurrent(track))
         }
     }
 }

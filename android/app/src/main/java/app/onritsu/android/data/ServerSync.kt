@@ -97,8 +97,6 @@ class ServerSync(
 
     data class Outcome(
         val trackCount: Int,
-        /** Saved tracks whose file or cover changed on the server. */
-        val toRefresh: List<TrackEntity>,
         /** Libraries this user cannot change. */
         val readOnlyLibraries: Set<String>,
     )
@@ -135,6 +133,7 @@ class ServerSync(
     }
 
     suspend fun sync(): Outcome = inSession {
+        api.requireCompatible()
         beforeSync { pushPlaysLocked() }
         beforeSync { pushFavoritesLocked() }
         beforeSync { pushPlaylistEditsLocked() }
@@ -143,12 +142,12 @@ class ServerSync(
         val unavailable = libraries.filter { !it.available }.map { it.id }.toSet()
         val tracks = fetchAllTracks()
         val favorites = resultOf { api.favoriteTrackIds() }.getOrDefault(emptyList())
-        val toRefresh = applyTracks(tracks, favorites, unavailable)
+        applyTracks(tracks, favorites, unavailable)
 
         val playlists = api.playlists().playlists
         val details = playlists.mapNotNull { p -> resultOf { api.getPlaylist(p.id) }.getOrNull() }
         applyPlaylists(playlists, details)
-        Outcome(tracks.size, toRefresh, libraries.filter { !it.canWrite }.map { it.id }.toSet())
+        Outcome(tracks.size, libraries.filter { !it.canWrite }.map { it.id }.toSet())
     }
 
     // Started in the background, so the user may have signed out by now.
@@ -199,7 +198,7 @@ class ServerSync(
         dtos: List<RemoteTrackDto>,
         favoritesNewestFirst: List<String>,
         unavailableLibraries: Set<String>,
-    ): List<TrackEntity> {
+    ) {
         val gone = findRemovedTracks(dtos, unavailableLibraries)
         val removed = ArrayList<TrackEntity>()
         val lostCovers = ArrayList<String>()
@@ -245,7 +244,6 @@ class ServerSync(
         // Files go last: a failed transaction must not leave rows without their files.
         removed.forEach { offline.deleteFiles(it) }
         lostCovers.forEach { offline.deleteCover(it) }
-        return dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) }
     }
 
     /**

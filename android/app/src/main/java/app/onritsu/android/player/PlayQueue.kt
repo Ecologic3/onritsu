@@ -162,6 +162,9 @@ data class PlayQueue(
     fun withTrack(uid: Long, track: TrackEntity): PlayQueue =
         copy(entries = entries.map { if (it.uid == uid) it.copy(track = track) else it })
 
+    fun withTracks(change: (TrackEntity) -> TrackEntity): PlayQueue =
+        copy(entries = entries.map { it.copy(track = change(it.track)) })
+
     /** Index after the current one, wrapping to the first with [wrap], or null at the end. */
     fun nextIndex(wrap: Boolean): Int? = when {
         currentIndex < entries.lastIndex -> currentIndex + 1

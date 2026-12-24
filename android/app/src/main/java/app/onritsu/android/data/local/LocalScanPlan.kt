@@ -33,6 +33,7 @@ data class LocalFile(
     val mediaStoreTags: MediaStoreTags? = null,
 ) {
     val name: String get() = relPath.substringAfterLast('/')
+    val folderName: String get() = relPath.substringBeforeLast('/', "").substringAfterLast('/')
     val extension: String get() = name.substringAfterLast('.', "").lowercase()
 }
 

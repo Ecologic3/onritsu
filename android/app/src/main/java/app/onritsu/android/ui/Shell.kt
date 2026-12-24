@@ -37,8 +37,6 @@ internal class Shell(
     /** Actions for one song. [own] are those of the list it is in. */
     fun songMenu(track: TrackEntity, own: List<MenuEntry> = emptyList()): ActionMenu {
         val tracks = listOf(track)
-        val isRemote = track.source == "remote"
-        val isKept = !track.offlinePath.isNullOrBlank()
         return ActionMenu(
             "${track.artist} - ${track.title}",
             listOfNotNull(
@@ -51,9 +49,9 @@ internal class Shell(
                     active = track.isFavorite,
                 ) { model.toggleFavorite(track) },
                 MenuEntry(Glyph.PHONE, "Keep on phone") { model.repository.enqueueDownloads(tracks) }
-                    .takeIf { isRemote && !isKept && model.serverConnected },
+                    .takeIf { track.isDownloadable && model.serverConnected },
                 MenuEntry(Glyph.PHONE, "Remove from phone", active = true) { model.removeOfflineCopy(track) }
-                    .takeIf { isRemote && isKept },
+                    .takeIf { track.isKeptFromServer },
             ),
             listOfNotNull(
                 MenuEntry(Glyph.ARTIST, "Go to artist") { open(Page.Artist(track.artist)) },

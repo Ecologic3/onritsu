@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LyricsCacheEntity::class,
         CoverCacheEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class OnritsuDatabase : RoomDatabase() {
@@ -80,6 +80,18 @@ abstract class OnritsuDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN twinId TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN twinKey TEXT")
+                // Android names the folder when a file has no album, so these are read once more.
+                db.execSQL(
+                    "UPDATE tracks SET fileModifiedAt = 0 WHERE source = 'local' AND " +
+                        "localUri LIKE 'content://media/%' AND instr('/' || relPath, '/' || album || '/') > 0",
+                )
+            }
+        }
+
         fun get(context: Context): OnritsuDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -87,7 +99,7 @@ abstract class OnritsuDatabase : RoomDatabase() {
                     OnritsuDatabase::class.java,
                     "onritsu_android.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }
