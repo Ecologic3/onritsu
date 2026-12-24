@@ -203,6 +203,7 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        make_private(path)?;
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -253,6 +254,30 @@ impl Database {
     pub fn track_count(&self) -> rusqlite::Result<i64> {
         self.with_conn(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing_since IS NULL", [], |r| r.get(0)))
     }
+}
+
+/// Password hashes and importer secrets are nobody else's business. SQLite gives the `-wal` and
+/// `-shm` files the mode of the database when it creates them.
+#[cfg(unix)]
+fn make_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::File::options().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let private = std::fs::Permissions::from_mode(0o600);
+        if let Err(err) = std::fs::set_permissions(&file, private)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("Could not restrict access to '{}': {err}", Path::new(&file).display());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_private(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
@@ -384,5 +409,25 @@ mod tests {
             .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get(0)))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_server_can_read_the_database() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("onritsu.db");
+        let files = ["onritsu.db", "onritsu.db-wal", "onritsu.db-shm"].map(|name| dir.path().join(name));
+        let modes = || files.each_ref().map(|f| std::fs::metadata(f).unwrap().permissions().mode() & 0o777);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(modes(), [0o600; 3]);
+
+        // Made by an older version and still open, so that the other two exist.
+        for file in &files {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let again = Database::open(&path).unwrap();
+        assert_eq!(modes(), [0o600; 3]);
+        assert_eq!(again.schema_version().unwrap(), db.schema_version().unwrap());
     }
 }

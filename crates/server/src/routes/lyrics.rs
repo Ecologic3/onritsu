@@ -1,12 +1,13 @@
 use crate::AppState;
 use crate::auth::{AuthUser, user_can_access_library};
 use crate::library::now_unix;
-use crate::routes::internal_error;
+use crate::routes::{internal_error, remote_json};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use encoding_rs::{Encoding, WINDOWS_1250, WINDOWS_1252};
+use reqwest::redirect::Policy;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -21,6 +22,11 @@ const ERROR_TTL_SECS: i64 = 60;
 /// How far the length of an LRCLIB search hit may be off.
 const DURATION_TOLERANCE_MS: f64 = 3000.0;
 const MAX_SIDECAR_BYTES: u64 = 1024 * 1024;
+/// A small file can repeat a long line thousands of times. The limits and the reading of a line are
+/// the same as in `LrcParser` on Android.
+const MAX_STAMPS_PER_LINE: usize = 50;
+const MAX_LINES: usize = 5000;
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 pub struct LyricsQuery {
@@ -108,73 +114,92 @@ async fn read_sidecar(path: &std::path::Path) -> Option<String> {
 ///
 /// `[offset:500]` shows all lines half a second earlier. Word stamps (`<mm:ss.xx>`) are left out.
 pub fn parse_lrc(raw: &str) -> Vec<SyncedLine> {
-    let mut out = Vec::new();
+    let mut out: Vec<SyncedLine> = Vec::new();
+    let mut text_bytes = 0;
     let mut offset = 0.0;
-    for line in raw.lines() {
+    for line in raw.split(['\n', '\r']) {
         let mut rest = line.trim();
+        if let Some(secs) = parse_lrc_offset(rest) {
+            offset = secs;
+        }
         let mut stamps = Vec::new();
-        while let Some(after_open) = rest.strip_prefix('[') {
-            let Some(close) = after_open.find(']') else {
-                break;
-            };
-            let tag = &after_open[..close];
-            if let Some(secs) = parse_lrc_timestamp(tag) {
+        while let Some((secs, after)) = split_stamp(rest, '[', ']') {
+            if stamps.len() < MAX_STAMPS_PER_LINE {
                 stamps.push(secs);
-                rest = &after_open[close + 1..];
-            } else {
-                if let Some(ms) = tag.strip_prefix("offset:").and_then(|v| v.trim().parse::<i64>().ok()) {
-                    offset = ms as f64 / 1000.0;
-                }
-                break;
             }
+            rest = after;
         }
-        if !stamps.is_empty() {
-            let text = without_word_stamps(rest);
-            for t in stamps {
-                out.push(SyncedLine {
-                    t,
-                    text: text.clone(),
-                });
+        if stamps.is_empty() {
+            continue;
+        }
+        let text = without_word_stamps(rest);
+        for t in stamps {
+            text_bytes += text.len();
+            if out.len() == MAX_LINES || text_bytes > MAX_TEXT_BYTES {
+                return in_order(out, offset);
             }
+            out.push(SyncedLine {
+                t,
+                text: text.clone(),
+            });
         }
     }
-    for line in &mut out {
-        line.t = f64::max(line.t - offset, 0.0);
-    }
-    out.sort_by(|a, b| a.t.total_cmp(&b.t));
-    out
+    in_order(out, offset)
 }
 
+fn in_order(mut lines: Vec<SyncedLine>, offset: f64) -> Vec<SyncedLine> {
+    for line in &mut lines {
+        line.t = f64::max(line.t - offset, 0.0);
+    }
+    lines.sort_by(|a, b| a.t.total_cmp(&b.t));
+    lines
+}
+
+/// Seconds of an `[offset:500]` tag.
+fn parse_lrc_offset(line: &str) -> Option<f64> {
+    let (name, value) = line.strip_prefix('[')?.split_once(']')?.0.split_once(':')?;
+    let ms: i32 = value.trim().parse().ok()?;
+    name.trim().eq_ignore_ascii_case("offset").then_some(f64::from(ms) / 1000.0)
+}
+
+/// Text without the times that the enhanced format has in front of every word.
 fn without_word_stamps(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
+    let mut found = false;
     while let Some(open) = rest.find('<') {
-        let stamp = rest[open + 1..].find('>').map(|len| open + 1 + len);
-        let end = match stamp {
-            Some(close) if parse_lrc_timestamp(&rest[open + 1..close]).is_some() => {
-                out.push_str(&rest[..open]);
-                close + 1
-            }
-            _ => {
-                out.push_str(&rest[..=open]);
-                open + 1
-            }
-        };
-        rest = &rest[end..];
+        out.push_str(&rest[..open]);
+        rest = &rest[open..];
+        if let Some((_, after)) = split_stamp(rest, '<', '>') {
+            rest = after;
+            found = true;
+        } else {
+            out.push('<');
+            rest = &rest[1..];
+        }
+    }
+    if !found {
+        return text.trim().to_string();
     }
     out.push_str(rest);
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
-    let (m_str, s_str) = tag.split_once(':')?;
-    let mins: f64 = m_str.trim().parse().ok()?;
-    let secs: f64 = s_str.trim().parse().ok()?;
-    if mins.is_finite() && secs.is_finite() && mins >= 0.0 && secs >= 0.0 {
-        Some((mins * 60.0 + secs * 100.0 / 100.0).max(0.0))
-    } else {
-        None
+/// Reads a time like `[mm:ss.xx]` at the start of `text`. Returns its seconds and the text after it.
+fn split_stamp(text: &str, open: char, close: char) -> Option<(f64, &str)> {
+    let inner = text.strip_prefix(open)?;
+    // Ends at the first character no time has, so a text full of `<` is not searched again and again.
+    let len = inner.find(|c: char| !(c.is_ascii_digit() || c.is_whitespace() || c == ':' || c == '.'))?;
+    let after = inner[len..].strip_prefix(close)?;
+    let (mins, secs) = inner[..len].split_once(':')?;
+    let (mins, secs) = (mins.trim(), secs.trim());
+    let (whole, fraction) = secs.split_once('.').unwrap_or((secs, "0"));
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if ![mins, whole, fraction].into_iter().all(is_number) {
+        return None;
     }
+    let time = mins.parse::<f64>().ok()? * 60.0 + secs.parse::<f64>().ok()?;
+    time.is_finite().then_some((time, after))
 }
 
 struct TrackLyricsMeta {
@@ -428,13 +453,14 @@ impl LrclibHit {
 }
 
 /// `Ok(None)` means LRCLIB answered and has nothing. `Err` means it could not be asked.
-async fn fetch_lrclib(base_url: &str, meta: &TrackLyricsMeta) -> reqwest::Result<Option<LyricsResponse>> {
+async fn fetch_lrclib(base_url: &str, meta: &TrackLyricsMeta) -> anyhow::Result<Option<LyricsResponse>> {
     let client = reqwest::Client::builder()
         .user_agent(format!(
             "Onritsu/{} (https://github.com/Ecologic3/onritsu)",
             env!("CARGO_PKG_VERSION")
         ))
         .timeout(std::time::Duration::from_secs(8))
+        .redirect(Policy::none())
         .build()?;
 
     let title: String = meta.title.nfc().collect();
@@ -458,22 +484,21 @@ async fn fetch_lrclib(base_url: &str, meta: &TrackLyricsMeta) -> reqwest::Result
         .await?;
     // 404 is the normal "no exact match", and the search may still know the song.
     if res.status() != StatusCode::NOT_FOUND {
-        let hit = hit_to_response(res.error_for_status()?.json::<LrclibHit>().await?);
+        let hit = hit_to_response(remote_json::<LrclibHit>(res.error_for_status()?).await?);
         if hit.found {
             return Ok(Some(hit));
         }
     }
 
     // Fallback search when exact metadata/duration didn't match.
-    let hits = client
+    let res = client
         .get(format!("{base_url}/api/search"))
         .query(&[("track_name", title), ("artist_name", artist)])
         .send()
         .await?
-        .error_for_status()?
-        .json::<Vec<LrclibHit>>()
-        .await?;
-    let best = hits
+        .error_for_status()?;
+    let best = remote_json::<Vec<LrclibHit>>(res)
+        .await?
         .into_iter()
         .filter_map(|hit| Some((hit.synced_lyrics.is_none(), hit.distance_ms(meta)?, hit)))
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
@@ -730,5 +755,70 @@ mod tests {
         f.sql("UPDATE tracks SET missing_since = 1");
         let res = find_lyrics(&f.state, &f.user, &f.track_id, None).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn a_small_file_cannot_become_a_huge_answer() {
+        let count = |raw: &str| parse_lrc(raw).len();
+        assert_eq!(count(&format!("{}la", "[00:01.00]".repeat(3000))), MAX_STAMPS_PER_LINE);
+        assert_eq!(count(&"[00:01.00]\n".repeat(MAX_LINES + 5)), MAX_LINES);
+        // Two bytes a letter, 40 000 bytes a line. The 26 lines that fit are kept.
+        let long = format!("{}{}\n", "[00:01.00]".repeat(20), "č".repeat(20_000)).repeat(20);
+        assert_eq!(count(&long), MAX_TEXT_BYTES / 40_000);
+
+        let started = std::time::Instant::now();
+        let open = format!("[00:01.00]{}", "<".repeat(1_000_000));
+        assert_eq!(parse_lrc(&open)[0].text.len(), 1_000_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// The cases of `LyricsTest` on Android and a few more, so that a file reads the same on both
+    /// sides.
+    #[test]
+    fn reads_lines_like_the_android_app() {
+        let read = |raw: &str| -> Vec<(f64, String)> { parse_lrc(raw).into_iter().map(|l| (l.t, l.text)).collect() };
+        let line = |t: f64, text: &str| (t, text.to_string());
+        assert_eq!(read("[ 1 : 02.5 ]a\r[00:01]b"), [line(1.0, "b"), line(62.5, "a")]);
+        assert_eq!(read("[ OFFSET : +500 ]\n[00:01.00]a"), [line(0.5, "a")]);
+        // Spaces only change together with word stamps.
+        assert_eq!(read("[00:01.00] a  b "), [line(1.0, "a  b")]);
+        assert_eq!(read("[00:01.00]< 00:01 > a  <00:02.5>b"), [line(1.0, "a b")]);
+        assert_eq!(read("[00:01.00]<3 <1:x> <00:01.>"), [line(1.0, "<3 <1:x> <00:01.>")]);
+        let words = "[00:12.00]<00:12.00> When <00:12.50> the  <00:13> sun\n[00:15.00]Hel<00:15.20>lo\n[00:16.00]I <3  you";
+        assert_eq!(read(words), [line(12.0, "When the sun"), line(15.0, "Hello"), line(16.0, "I <3  you")]);
+        assert_eq!(
+            read("[ar:Artist]\n[00:12.50][01:02]Chorus [00:99.00] text\n[00:01.250] First\nplain"),
+            [line(1.25, "First"), line(12.5, "Chorus [00:99.00] text"), line(62.0, "Chorus [00:99.00] text")]
+        );
+        for (offset, times) in [("[offset:-1500]", [1.7, 11.5]), ("[offset:soon]", [0.2, 10.0])] {
+            let lines = parse_lrc(&format!("[00:00.20]a\n{offset}\n[00:10.00]b"));
+            assert_eq!([lines[0].t, lines[1].t], times);
+        }
+        let (fifty, long) = ("[00:01.00]".repeat(50), "ž".repeat(50_000));
+        let lines = read(&format!("[00:00.50]first\n{fifty}{long}\n[00:02.00]last"));
+        assert_eq!(lines.len(), 11, "nothing after the line that did not fit");
+        assert!(lines[1..].iter().all(|(_, text)| *text == long));
+        for no_time in ["[1e1:00]a", "[-1:00]a", "[00:12:50]a", "[00:]a", "a[00:01]", "[00:01"] {
+            assert!(read(no_time).is_empty(), "{no_time}");
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_and_endless_answers_of_lrclib_are_failed_lookups() {
+        let hits = Arc::new(Mutex::new(Some(serde_json::json!([hit("Song", "Artist", 200.0, "la")]))));
+        let (elsewhere, searches) = fake_lrclib(hits.clone()).await;
+        let to = format!("{elsewhere}/api/search");
+        let app = Router::new()
+            .route("/api/get", get(|| async { StatusCode::NOT_FOUND }))
+            .route("/api/search", get(move || async move { axum::response::Redirect::temporary(&to) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirecting = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        assert_eq!(Fixture::new().lyrics(Some(&redirecting)).await["source"], LRCLIB_ERROR_SOURCE);
+        assert_eq!(searches.load(Ordering::SeqCst), 0);
+
+        let endless = "x".repeat(crate::routes::MAX_REMOTE_JSON_BYTES);
+        *hits.lock().unwrap() = Some(serde_json::json!([hit("Song", "Artist", 200.0, &endless)]));
+        assert_eq!(Fixture::new().lyrics(Some(&elsewhere)).await["source"], LRCLIB_ERROR_SOURCE);
     }
 }

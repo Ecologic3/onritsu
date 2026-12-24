@@ -1,5 +1,6 @@
 use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn};
+use crate::db::Database;
 use crate::library::now_unix;
 use crate::routes::internal_error;
 use crate::routes::tracks::{TrackDto, row_to_track_with_user};
@@ -582,6 +583,10 @@ fn entry_paths(raw: &str) -> Vec<Vec<String>> {
     forms
 }
 
+/// Longer names are cut. Every separator in them is one more way to read the whole name.
+const MAX_EXTINF_CHARS: usize = 500;
+const MAX_EXTINF_SEPARATORS: usize = 8;
+
 /// What an `#EXTINF` line says about the entry below it.
 struct ExtInf {
     duration_ms: i64,
@@ -608,7 +613,7 @@ fn parse_extinf(line: &str) -> Option<ExtInf> {
         .unwrap_or(0.0);
     Some(ExtInf {
         duration_ms: (secs * 1000.0).max(0.0) as i64,
-        display: rest[comma + 1..].trim().to_string(),
+        display: rest[comma + 1..].trim().chars().take(MAX_EXTINF_CHARS).collect(),
     })
 }
 
@@ -617,6 +622,7 @@ impl ExtInf {
     fn names(&self) -> Vec<(String, String)> {
         self.display
             .match_indices(" - ")
+            .take(MAX_EXTINF_SEPARATORS)
             .map(|(at, sep)| (tag_key(&self.display[..at]), tag_key(&self.display[at + sep.len()..])))
             .filter(|(artist, title)| !artist.is_empty() && !title.is_empty())
             .collect()
@@ -837,51 +843,72 @@ fn path_fit(path: &[String], folded: &[String], track: &M3uTrack) -> PathFit {
     }
 }
 
+/// Creates a playlist from an `.m3u8` file. Returns its id, how many songs it has and the entries
+/// without a song. A long file takes a while to match, so that happens without the database.
+fn import_entries(
+    db: &Database,
+    user_id: &str,
+    name: &str,
+    content: &str,
+) -> rusqlite::Result<(String, usize, Vec<String>)> {
+    let matcher = db.with_conn(|c| M3uMatcher::load(c, user_id))?;
+    let mut seen = HashSet::new();
+    let mut matched: Vec<String> = Vec::new();
+    let mut unmatched: Vec<String> = Vec::new();
+    let mut extinf = None;
+    for line in content.trim_start_matches('\u{feff}').split(['\n', '\r']) {
+        let entry = line.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.starts_with('#') {
+            extinf = parse_extinf(entry).or(extinf);
+            continue;
+        }
+        match matcher.find(entry, extinf.take().as_ref()) {
+            Some(id) if seen.insert(id.to_string()) => matched.push(id.to_string()),
+            Some(_) => {}
+            None => unmatched.push(entry.to_string()),
+        }
+    }
+
+    let pl_id = Uuid::now_v7().to_string();
+    let now = now_unix();
+    db.with_tx(|tx| {
+        // A scan may have removed songs meanwhile.
+        let mut found = Vec::with_capacity(matched.len());
+        for id in matched {
+            if track_visible_with_conn(tx, user_id, &id)? {
+                found.push(id);
+            }
+        }
+        insert_playlist(tx, &pl_id, user_id, name, now)?;
+        write_playlist_entries(tx, &pl_id, &[], &found, now)?;
+        Ok((pl_id, found.len(), unmatched))
+    })
+}
+
 pub async fn import_m3u8(
     State(state): State<AppState>,
     user: AuthUser,
     Json(body): Json<ImportM3u8Request>,
 ) -> impl IntoResponse {
-    let name = body.name.trim();
-    if name.is_empty() {
+    let name = body.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 120 {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "playlist name required" })),
+            Json(serde_json::json!({ "error": "playlist name must be 1 to 120 characters" })),
         )
             .into_response();
     }
 
-    let pl_id = Uuid::now_v7().to_string();
-    let now = now_unix();
-    let res = state.db.with_tx(|tx| {
-        let matcher = M3uMatcher::load(tx, &user.id)?;
-        let mut seen = HashSet::new();
-        let mut matched: Vec<String> = Vec::new();
-        let mut unmatched: Vec<&str> = Vec::new();
-        let mut extinf = None;
-        for line in body.content.trim_start_matches('\u{feff}').split(['\n', '\r']) {
-            let entry = line.trim();
-            if entry.is_empty() {
-                continue;
-            }
-            if entry.starts_with('#') {
-                extinf = parse_extinf(entry).or(extinf);
-                continue;
-            }
-            match matcher.find(entry, extinf.take().as_ref()) {
-                Some(id) if seen.insert(id.to_string()) => matched.push(id.to_string()),
-                Some(_) => {}
-                None => unmatched.push(entry),
-            }
-        }
-
-        insert_playlist(tx, &pl_id, &user.id, name, now)?;
-        write_playlist_entries(tx, &pl_id, &[], &matched, now)?;
-        Ok((matched.len(), unmatched))
-    });
+    let res = tokio::task::spawn_blocking(move || {
+        import_entries(&state.db, &user.id, &name, &body.content).map(|imported| (name, imported))
+    })
+    .await;
 
     match res {
-        Ok((matched, mut unmatched)) => {
+        Ok(Ok((name, (pl_id, matched, mut unmatched)))) => {
             let unmatched_count = unmatched.len();
             unmatched.truncate(MAX_UNMATCHED_LISTED);
             (
@@ -896,6 +923,7 @@ pub async fn import_m3u8(
             )
                 .into_response()
         }
+        Ok(Err(err)) => internal_error("import_m3u8", err),
         Err(err) => internal_error("import_m3u8", err),
     }
 }
@@ -1475,5 +1503,28 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0);
         assert!(f.music.path().join("a.wav").is_file());
+    }
+
+    #[test]
+    fn a_long_extinf_line_is_read_in_few_ways() {
+        let info = parse_extinf(&format!("#EXTINF:1,{}", "a - ".repeat(100_000))).unwrap();
+        assert_eq!(info.display.chars().count(), MAX_EXTINF_CHARS);
+        assert_eq!(info.names().len(), MAX_EXTINF_SEPARATORS);
+        // Real names, with a dash in both of them.
+        let info = parse_extinf("#EXTINF:1,Jay - Z - Dirt - Live").unwrap();
+        assert!(info.names().contains(&("jayz".to_string(), "dirtlive".to_string())));
+    }
+
+    #[tokio::test]
+    async fn imported_playlists_need_a_usable_name() {
+        let f = Fixture::new(&["a.wav"]).await;
+        for (name, status) in [
+            (" ".to_string(), StatusCode::BAD_REQUEST),
+            ("x".repeat(121), StatusCode::BAD_REQUEST),
+            (format!(" {} ", "č".repeat(120)), StatusCode::CREATED),
+        ] {
+            let body = json!({ "name": name, "content": "a.wav" });
+            assert_eq!(f.call("POST", "/playlists/import-m3u8", body).await.0, status, "{name}");
+        }
     }
 }

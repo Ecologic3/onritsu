@@ -1,6 +1,7 @@
 use crate::metadata::MetadataError;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -8,6 +9,22 @@ use std::time::{Duration, Instant};
 
 const FFPROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
+/// Demuxers of everything a scan accepts. The tag library goes by content when the extension is
+/// wrong, so an AIFF named `.wav` counts too.
+const INPUT_FORMATS: &str = "matroska,webm,ogg,mp3,flac,wav,aac,mov,aiff,ape,mpc,mpc8,wv";
+
+/// The arguments that open `path` in `ffmpeg` and `ffprobe`. Every call must use them: both go by
+/// content, and a DASH manifest or a playlist named `.webm` would open any other file it lists.
+pub fn ffmpeg_input(path: &Path) -> [&OsStr; 6] {
+    [
+        OsStr::new("-format_whitelist"),
+        OsStr::new(INPUT_FORMATS),
+        OsStr::new("-protocol_whitelist"),
+        OsStr::new("file"),
+        OsStr::new("-i"),
+        path.as_os_str(),
+    ]
+}
 
 /// What `ffprobe` reports about containers the tag library cannot read (WebM, FLAC in Ogg).
 #[derive(Debug)]
@@ -61,8 +78,7 @@ fn run_ffprobe(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut child = Command::new("ffprobe")
         .args(["-v", "error", "-of", "json", "-show_entries"])
         .arg("format=duration,bit_rate:format_tags:stream=codec_type,sample_rate,channels:stream_tags:stream_disposition=attached_pic")
-        .arg("-i")
-        .arg(path)
+        .args(ffmpeg_input(path))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -144,4 +160,49 @@ pub fn probe_media(path: &Path) -> Result<ProbedMedia, MetadataError> {
         channels: audio.and_then(|s| s.channels),
         tags,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fixtures() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    #[test]
+    fn every_accepted_container_can_be_opened() {
+        for entry in fs::read_dir(fixtures()).unwrap() {
+            let path = entry.unwrap().path();
+            let probed = probe_media(&path);
+            assert!(probed.is_ok_and(|p| p.has_audio), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn lists_of_other_files_are_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = fixtures().join("fragmented.m4a");
+        let song = song.display();
+        let dash = format!(
+            r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"
+     type="static" mediaPresentationDuration="PT1S" minBufferTime="PT1S"><Period>
+<AdaptationSet mimeType="audio/mp4" contentType="audio"><Representation id="1" bandwidth="64000"
+     codecs="mp4a.40.2"><BaseURL>{song}</BaseURL></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let hls = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1,\n{song}\n#EXT-X-ENDLIST\n"
+        );
+        let concat = format!("ffconcat version 1.0\nfile '{song}'\n");
+        for content in [dash, hls, concat] {
+            for name in ["list.webm", "list.ogg", "list.wav", "list.mp4"] {
+                let path = dir.path().join(name);
+                fs::write(&path, &content).unwrap();
+                assert!(probe_media(&path).is_err(), "{name}: {content}");
+                assert!(crate::read_track_metadata(&path).is_err(), "{name}: {content}");
+            }
+        }
+    }
 }

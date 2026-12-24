@@ -17,6 +17,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 #[derive(RustEmbed)]
 #[folder = "../../web/dist"]
@@ -58,6 +59,21 @@ pub fn internal_error(context: &str, err: impl std::fmt::Display) -> Response {
         Json(serde_json::json!({ "error": "internal_error" })),
     )
         .into_response()
+}
+
+/// Longest JSON answer read from importers and LRCLIB.
+const MAX_REMOTE_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+/// Reads the JSON answer of another service, which may be broken or hostile.
+async fn remote_json<T: DeserializeOwned>(mut res: reqwest::Response) -> anyhow::Result<T> {
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        if body.len() + chunk.len() > MAX_REMOTE_JSON_BYTES {
+            anyhow::bail!("answer is longer than {MAX_REMOTE_JSON_BYTES} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&body)?)
 }
 
 async fn security_headers_middleware(req: Request, next: Next) -> Response {

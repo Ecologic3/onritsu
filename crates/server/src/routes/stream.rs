@@ -3,14 +3,14 @@ use crate::analysis::{
     AnalysisError, WAVEFORM_BUCKETS, blob_to_peaks, compute_waveform_ffmpeg, is_stopping,
 };
 use crate::auth::{AuthUser, user_can_access_library};
-use crate::library::{load_cover_bytes, now_unix};
+use crate::library::{load_cover_bytes, now_unix, thumb_size};
 use crate::routes::internal_error;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use onritsu_core::AudioFormat;
+use onritsu_core::{AudioFormat, ffmpeg_input};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -552,8 +552,8 @@ async fn encode_opus(
     }
 
     let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-v", "error", "-abort_on", "empty_output", "-y", "-i"])
-        .arg(&spec.src)
+    cmd.args(["-nostdin", "-v", "error", "-abort_on", "empty_output", "-y"])
+        .args(ffmpeg_input(&spec.src))
         .args(["-map", "0:a:0", "-vn", "-c:a", "libopus", "-b:a"])
         .arg(format!("{}k", spec.kbps));
     if spec.kbps >= 128 {
@@ -863,7 +863,7 @@ pub async fn get_track_cover(
     let etag = format!(
         "\"{}-{}\"",
         cover_hash,
-        size.map(|s| s.clamp(64, 1024)).unwrap_or(0)
+        size.map(thumb_size).unwrap_or(0)
     );
     let cache_control = if query.v.as_deref() == Some(cover_hash.as_str()) {
         "private, max-age=31536000, immutable"
@@ -1276,6 +1276,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_accepted_container_can_be_transcoded_but_no_list_of_files() {
+        let f = Fixture::new().await;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures");
+        let (progress, _) = watch::channel(TranscodeProgress {
+            state: TranscodeState::Running,
+            started: None,
+            written: 0,
+        });
+        for entry in std::fs::read_dir(&fixtures).unwrap() {
+            let src = entry.unwrap().path();
+            let spec = TranscodeSpec { src, ..f.spec("t") };
+            assert!(encode_opus(&spec, &progress).await.is_ok(), "{}", spec.src.display());
+        }
+
+        let song = fixtures.join("tagged.mp3");
+        std::fs::write(f.music.path().join("list.webm"), format!("ffconcat version 1.0\nfile '{}'\n", song.display()))
+            .unwrap();
+        assert!(encode_opus(&f.spec("list.webm"), &progress).await.is_err());
+    }
+
+    #[tokio::test]
     async fn never_transcodes_to_more_than_the_source_has() {
         let f = Fixture::new().await;
         f.add_tone("t.mp3", "mp3", 128, &["-b:a", "128k"]);
@@ -1404,6 +1425,26 @@ mod tests {
             let res = f.get(uri, &[(header::IF_NONE_MATCH, &etag)]).await;
             assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
             assert_eq!(head(&res, &header::CACHE_CONTROL), cache);
+        }
+    }
+
+    #[tokio::test]
+    async fn sizes_that_give_the_same_cover_share_its_etag() {
+        let f = Fixture::new().await;
+        f.add("a.wav", &minimal_wav_bytes(), "wav", None, 100);
+        f.sql("UPDATE tracks SET cover_hash = 'abc'", []);
+        let covers = f.data.path().join("cache/covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        std::fs::write(covers.join("abc.orig"), b"\x89PNG\r\n\x1a\n").unwrap();
+        for (size, etag) in [(1, 128), (128, 128), (300, 512), (512, 512), (9999, 1024)] {
+            let res = f.get(&format!("a.wav/cover?size={size}"), &[]).await;
+            assert_eq!(head(&res, &header::ETAG), format!("\"abc-{etag}\""));
+        }
+
+        // Too many pixels, from before there was a limit.
+        std::fs::write(covers.join("abc.orig"), crate::tests::huge_png_bytes()).unwrap();
+        for uri in ["a.wav/cover", "a.wav/cover?size=128"] {
+            assert_eq!(f.get(uri, &[]).await.status(), StatusCode::NOT_FOUND);
         }
     }
 

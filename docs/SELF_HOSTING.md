@@ -28,7 +28,7 @@ mkdir -p data
 docker compose up -d
 ```
 
-Open `http://<your-server>:8080` and create the owner account.
+Open `http://<your-server>:8080` and create the owner account. Do this before the port can be reached from the internet: until the owner exists, whoever opens the page first can become the owner.
 
 To build the image yourself, use `docker/docker-compose.yml`. It takes `MUSIC_DIR`, `DATA_DIR`, `PUID` and `PGID` from the environment:
 
@@ -84,7 +84,7 @@ Use HTTPS as soon as the server is reachable from outside the machine. Browsers 
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     client_max_body_size 256M;
@@ -99,6 +99,8 @@ music.example.com {
     reverse_proxy 127.0.0.1:8080
 }
 ```
+
+If changes in the browser fail with "Not allowed from this address", the proxy replaces the `Host` header. Pass it on as above, send `X-Forwarded-Host`, or set `ONRITSU_PUBLIC_URL` to the address in the browser.
 
 ### Trusted proxies
 
@@ -126,7 +128,7 @@ Onritsu for Android accepts certificates from authorities you installed on the p
 | `ONRITSU_BIND` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address and port |
 | `ONRITSU_DATA_DIR` | `./data` (`/data` in Docker) | Database (`onritsu.db`), cover cache and transcode cache |
 | `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup. See [Music Folders](#music-folders) before you change it |
-| `ONRITSU_PUBLIC_URL` | *(the listen address, or the address in the browser when listening on `0.0.0.0`)* | Base URL that importers use to send files back |
+| `ONRITSU_PUBLIC_URL` | *(the listen address, or the address in the browser when listening on `0.0.0.0`)* | Base URL that importers use to send files back. Also accepted as the address of the web app |
 | `ONRITSU_TRUSTED_PROXIES` | loopback | Comma-separated IP addresses or CIDR ranges whose `X-Forwarded-For` is believed |
 | `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | Size limit of the transcode cache in MiB, at least `64` |
 | `RUST_LOG` | `info` | Log level (`error`, `warn`, `info`, `debug`) |
@@ -153,7 +155,7 @@ In Docker, start the container after the disk is mounted. Docker otherwise mount
 
 ## Backups
 
-The database holds accounts, playlists, favorites, plays and settings. It is open while the server runs, so use SQLite's backup command (package `sqlite3`) instead of copying the file:
+The database holds accounts, playlists, favorites, plays and settings. It is open while the server runs, so use SQLite's backup command (package `sqlite3`) instead of copying the file. Only the account the server runs as can read it, so make the backup as that account or as root:
 
 ```bash
 sqlite3 ./data/onritsu.db ".backup './onritsu-$(date +%F).db'"

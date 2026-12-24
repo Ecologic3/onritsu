@@ -1,11 +1,13 @@
 use crate::AppState;
+use crate::config::Config;
 use crate::db::Database;
 use crate::library::now_unix;
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, RawPathParams};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rand::RngCore;
@@ -83,6 +85,12 @@ impl FromRequestParts<AppState> for AuthUser {
             status: StatusCode::UNAUTHORIZED,
             message: "unauthorized",
         })?;
+        if from_cookie && !parts.method.is_safe() && is_foreign_origin(&parts.headers, &state.config) {
+            return Err(AuthError {
+                status: StatusCode::FORBIDDEN,
+                message: "foreign_origin",
+            });
+        }
 
         let token_hash = hash_token(&token);
         let now = now_unix();
@@ -309,6 +317,56 @@ fn parse_forwarded_hop(raw: &str) -> Option<IpAddr> {
         .or_else(|_| raw.parse::<SocketAddr>().map(|a| a.ip()))
         .ok()
         .map(|ip| ip.to_canonical())
+}
+
+/// Whether a page of another origin made the request. The cookie is `SameSite`, so browsers keep it
+/// from other sites, but not from other ports of this host and sibling domains.
+///
+/// In doubt the answer is no: refusing a write of the web app itself would be worse.
+fn is_foreign_origin(headers: &HeaderMap, config: &Config) -> bool {
+    let header = |name: &str| headers.get(name).map(|v| v.to_str().unwrap_or_default());
+    // Everything but a browser leaves it out.
+    let Some(origin) = header("origin") else {
+        return false;
+    };
+    // Sent over HTTPS and to localhost. The browser compared the addresses it sees, whatever a proxy
+    // makes of them.
+    if let Some(site) = header("sec-fetch-site") {
+        return !matches!(site, "same-origin" | "none");
+    }
+
+    let Some((scheme, address)) = origin.split_once("://") else {
+        return true;
+    };
+    let Ok(page) = address.parse::<Authority>() else {
+        return true;
+    };
+    let page_port = page.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+    // Some proxies pass the name on without the port.
+    let is_page = |own: &Authority| {
+        own.host().eq_ignore_ascii_case(page.host()) && own.port_u16().is_none_or(|port| port == page_port)
+    };
+
+    let host = header("host").and_then(|host| host.trim().parse::<Authority>().ok());
+    // A page cannot add this header to a request for another origin, so it needs no trusted proxy.
+    let forwarded = header("x-forwarded-host")
+        .and_then(|hosts| hosts.split(',').next())
+        .and_then(|host| host.trim().parse::<Authority>().ok());
+    let public = config
+        .public_url
+        .as_deref()
+        .and_then(|url| url.parse::<Uri>().ok())
+        .and_then(|url| url.authority().cloned());
+    if [&host, &forwarded, &public].into_iter().flatten().any(is_page) {
+        return false;
+    }
+    // A proxy without settings puts the address it forwards to here, like 127.0.0.1 or a container
+    // name. No page elsewhere shares a site with those, so it would have come without the cookie.
+    let replaced = |host: &Authority| {
+        let name = host.host().trim_matches(['[', ']']);
+        (name.parse::<IpAddr>().is_ok() || !name.contains('.')) && !host.host().eq_ignore_ascii_case(page.host())
+    };
+    forwarded.is_some() || !host.as_ref().is_some_and(replaced)
 }
 
 fn extract_token(parts: &Parts) -> Option<(String, bool)> {
@@ -831,8 +889,11 @@ mod tests {
     use super::*;
     use crate::build_app;
     use crate::tests::{json_body, send, setup_owner_bearer, test_state};
+    use axum::Router;
+    use axum::body::Body;
     use axum::http::Request;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
 
     const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
     const ATTACKER: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
@@ -1214,5 +1275,139 @@ mod tests {
         let (_, unused) = create_importer_callback_token(&state.db, &user_id, "mine", 60).unwrap();
         set_session_times(&state.db, &unused, now - 600, Some(now - 1));
         assert_eq!(state.db.with_conn(|c| delete_expired_sessions(c, now_unix())).unwrap(), 1);
+    }
+
+    /// Sends a write, or a read, with the session cookie or an API key from the given address.
+    async fn request(app: &Router, method: &str, peer: &str, headers: &[(&str, &str)]) -> Response {
+        let peer: SocketAddr = format!("{peer}:40000").parse().unwrap();
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/api/v1/playlists")
+            .extension(ConnectInfo(peer))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        app.clone().oneshot(req.body(Body::from(r#"{"name":"x"}"#)).unwrap()).await.unwrap()
+    }
+
+    const LAN: &str = "192.168.1.10";
+    /// A reverse proxy in another container is not in the default `ONRITSU_TRUSTED_PROXIES`.
+    const CONTAINER: &str = "172.18.0.2";
+    const LOCAL: &str = "127.0.0.1";
+
+    #[tokio::test]
+    async fn the_web_app_can_write_in_every_usual_setup() {
+        let (_dir, mut state) = test_state();
+        state.config.public_url = Some("https://public.example.com/music".into());
+        let app = build_app(state);
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let cookie = format!("{SESSION_COOKIE_NAME}={token}");
+        for (what, peer, headers) in [
+            ("LAN address with port", LAN, vec![("host", "192.168.1.5:8080"), ("origin", "http://192.168.1.5:8080")]),
+            ("IPv6 with port", LAN, vec![("host", "[fd00::1]:8080"), ("origin", "http://[fd00::1]:8080")]),
+            ("name on port 80", LAN, vec![("host", "Music.lan"), ("origin", "http://music.lan")]),
+            ("port written out", LAN, vec![("host", "music.lan:443"), ("origin", "https://music.lan")]),
+            ("no browser", LAN, vec![("host", "192.168.1.5:8080")]),
+            ("proxy drops the port", LOCAL, vec![("host", "music.lan"), ("origin", "http://music.lan:8081")]),
+            (
+                "container proxy drops the port",
+                CONTAINER,
+                vec![("host", "music.example.com"), ("origin", "https://music.example.com:8443")],
+            ),
+            (
+                "proxy tells the host",
+                LOCAL,
+                vec![("host", "127.0.0.1:8080"), ("x-forwarded-host", "music.lan"), ("origin", "http://music.lan")],
+            ),
+            (
+                "container proxies tell the host",
+                CONTAINER,
+                vec![
+                    ("host", "server.lan:8080"),
+                    ("x-forwarded-host", "music.lan:8081, inner"),
+                    ("origin", "http://music.lan:8081"),
+                ],
+            ),
+            ("nginx without settings", LOCAL, vec![("host", "127.0.0.1:8080"), ("origin", "http://music.lan")]),
+            ("the same in a container", CONTAINER, vec![("host", "onritsu:8080"), ("origin", "http://music.lan")]),
+            (
+                "vite",
+                LOCAL,
+                vec![
+                    ("host", "127.0.0.1:8080"),
+                    ("origin", "http://localhost:5173"),
+                    ("sec-fetch-site", "same-origin"),
+                ],
+            ),
+            (
+                "proxy renames the host, HTTPS",
+                CONTAINER,
+                vec![
+                    ("host", "server.lan:8080"),
+                    ("origin", "https://music.lan"),
+                    ("sec-fetch-site", "same-origin"),
+                ],
+            ),
+            (
+                "proxy renames the host, public URL",
+                CONTAINER,
+                vec![("host", "server.example.com:8080"), ("origin", "https://public.example.com")],
+            ),
+            (
+                "started by the user",
+                LAN,
+                vec![("host", "music.lan:8080"), ("origin", "null"), ("sec-fetch-site", "none")],
+            ),
+        ] {
+            let headers = [headers, vec![("cookie", cookie.as_str())]].concat();
+            assert_eq!(request(&app, "POST", peer, &headers).await.status(), StatusCode::CREATED, "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pages_of_other_origins_cannot_write_with_the_cookie() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let cookie = format!("{SESSION_COOKIE_NAME}={token}");
+        let address = ("host", "192.168.1.5:8080");
+        let name = ("host", "music.example.com");
+        for headers in [
+            vec![address, ("origin", "http://192.168.1.5:9000")],
+            vec![address, ("origin", "null")],
+            vec![address, ("origin", "https://evil.example"), ("sec-fetch-site", "cross-site")],
+            vec![name, ("origin", "http://other.example.com")],
+            vec![name, ("origin", "https://music.example.com:9000"), ("sec-fetch-site", "same-site")],
+            vec![address, ("x-forwarded-host", "music.lan"), ("origin", "http://other.lan")],
+        ] {
+            let with_cookie = [headers.clone(), vec![("cookie", cookie.as_str())]].concat();
+            let res = request(&app, "POST", LAN, &with_cookie).await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{headers:?}");
+            assert_eq!(json_body(res).await["error"], "foreign_origin");
+            assert_eq!(request(&app, "GET", LAN, &with_cookie).await.status(), StatusCode::OK);
+
+            // Apps and scripts send no cookie, and no page can know their token.
+            let bearer = format!("Bearer {token}");
+            let with_token = [headers, vec![("authorization", bearer.as_str())]].concat();
+            assert_eq!(request(&app, "POST", LAN, &with_token).await.status(), StatusCode::CREATED);
+        }
+    }
+
+    #[tokio::test]
+    async fn api_keys_and_the_android_app_write_without_an_origin() {
+        let (_dir, state) = test_state();
+        let app = build_app(state);
+        let token = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let body = serde_json::json!({ "label": "script" });
+        let key = send(&app, "POST", "/api/v1/auth/api-keys", Some(&token), None, Some(body)).await;
+        let key = json_body(key).await["token"].as_str().unwrap().to_string();
+        for token in [token, key] {
+            let bearer = format!("Bearer {token}");
+            for host in ["192.168.1.5:8080", "music.lan"] {
+                let headers = [("host", host), ("authorization", bearer.as_str())];
+                assert_eq!(request(&app, "POST", LAN, &headers).await.status(), StatusCode::CREATED);
+            }
+        }
     }
 }

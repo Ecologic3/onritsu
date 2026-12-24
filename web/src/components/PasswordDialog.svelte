@@ -20,8 +20,8 @@
     busy = true;
     error = null;
     try {
-      await api.changePassword(current, next, true);
-      ui.say('Password changed');
+      const { revoked_api_keys: keys } = await api.changePassword(current, next, true);
+      ui.say(keys ? `Password changed, ${keys} API ${keys === 1 ? 'key' : 'keys'} deleted` : 'Password changed');
       onClose();
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed changing the password';

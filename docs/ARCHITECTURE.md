@@ -59,6 +59,8 @@ Errors are JSON, `{"error": "<code>"}`, with extra fields where listed below. A 
 | 429 | Login locked, with `retry_after_secs` |
 | 500 | `internal_error`. Details are only in the server log. |
 
+Changes sent with the session cookie from a page of another origin are 403 `foreign_origin`. Requests with a Bearer token or without `Origin` are not checked.
+
 ### System and accounts
 
 - `GET /health`: `status`, `name`, `version`, `setup_required`. No library data.
@@ -66,7 +68,7 @@ Errors are JSON, `{"error": "<code>"}`, with extra fields where listed below. A 
 - `GET /setup/status`, `POST /setup`: first owner account and library, only while no user exists
 - `POST /auth/login`: `{username, password, mode: "cookie"|"bearer"}`. Failed attempts lock the pair of username and client address, not the username alone.
 - `POST /auth/logout`, `GET /auth/me`, `POST /auth/register` (invite code)
-- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`
+- `POST /auth/change-password`: a wrong current password is 403 `invalid_current_password`. Otherwise 200 with `revoked_api_keys`: all API keys with the scope `full` are deleted, `now_playing` keys and upload tokens of importers stay.
 - `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}`: `scope` is `full` (default) or `now_playing`, which can only call `GET /now-playing`
 - `GET/POST /admin/invites`, `DELETE /admin/invites/{id}`
 - `GET /admin/users`, `PATCH/DELETE /admin/users/{id}`
@@ -91,24 +93,24 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `PATCH /tracks/{id}`: writes tags and cover into the file. A field that is absent or null stays as it is. `clear_fields` empties any of `album`, `album_artist`, `genre`, `year`, `track_number`, `disc_number`. Body limit 12 MiB. A WebP cover is stored as JPEG in MP4 files. Errors: 400 `invalid_clear_field`, `invalid_year` (1000 to 9999), 409 `audio_file_read_only`, `file_changed` (missing, not the file in the database, or changed by another program in the last 3 seconds; the server then scans the library), 422 `tags_not_supported_for_format` (WebM), `fragmented_mp4`, `mdta_tags` (QuickTime tags), `cover_not_supported_for_format`, `tags_not_writable` (for example FLAC in Ogg).
 - `GET /tracks/{id}/stream?quality=original|high|medium|low`: original file with HTTP ranges, or Opus in WebM. A transcode that takes longer than about 4 seconds is sent while it is written, as 200 with `Accept-Ranges: none`. A request for any other range waits for the finished file, so `Range: bytes=0-0` tells a client when it can seek. 500 `transcode_failed` if there is no playable fallback.
 - `GET /tracks/{id}/file`: original file for offline copies
-- `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated
+- `GET /tracks/{id}/cover?size=512&v=<cover_hash>`: with the current hash in `v` the reply can be cached forever, otherwise it has an ETag and must be revalidated. `size` is rounded up to 128, 256, 512 or 1024. A cover over 40 megapixels counts as no cover, as a new cover it is 400 `cover_too_large`.
 - `GET /tracks/{id}/waveform`: 120 values from 0 to 1. 404 `waveform_unavailable` if the file has none, 503 `waveform_busy` with `Retry-After` while other files are analyzed.
-- `GET /tracks/{id}/lyrics?allow_lrclib=true|false`: local `.lrc` or `.txt`, then LRCLIB if the client allows it. A positive `[offset:ms]` shows the lines earlier, time stamps of single words are left out.
+- `GET /tracks/{id}/lyrics?allow_lrclib=true|false`: local `.lrc` or `.txt`, then LRCLIB if the client allows it. A positive `[offset:ms]` shows the lines earlier, time stamps of single words are left out. At most 50 time stamps per line, 5000 lines and 1 MB of text, the same on Android.
 
 ### Playlists, stats and presence
 
 - `GET/POST /playlists`, `PUT /playlists/order`, `GET/PATCH/DELETE /playlists/{id}`
 - `PUT/POST/DELETE /playlists/{id}/tracks`: PUT and POST skip unknown or inaccessible tracks and list them in `skipped`
-- `POST /playlists/import-m3u8`: `matched`, `unmatched` and up to 200 `unmatched_entries`
+- `POST /playlists/import-m3u8`: `matched`, `unmatched` and up to 200 `unmatched_entries`. `name` has 1 to 120 characters.
 - `GET /smart-playlists`, `GET /smart-playlists/{kind}`: `most-played`, `recently-added`, `never-played`, `favorites`
 - `POST/DELETE /favorites/{track_id}`
-- `POST /plays`: batches, safe to send twice. Both apps send a play when it lasted at least 8 seconds of real time. `completed` means the song ran to its end, also when it fades into the next one. `skipped` means another song was started before that. Closing the player, the page or the app is neither.
+- `POST /plays`: batches, safe to send twice. Both apps send a play when it lasted at least 8 seconds of real time. `completed` means the song ran to its end, also when it fades into the next one. `skipped` means another song was started before that. Closing the player, the page or the app is neither. `source` is cut to 64 characters.
 - `GET /stats?range=week|month|year|all&tz_offset_minutes=60`: daily buckets use the given offset, in minutes east of UTC. Skipped plays do not count as plays and are returned as `skipped_plays`.
 - `GET /stats/tracks/{id}`
 - `GET/POST /now-playing`: includes `public_cover_url`. `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
 
-- `GET/POST /importers`, `DELETE /importers/{id}` (adding and removing: admins): `name`, `base_url`, `shared_secret`, `enabled`
-- `GET /importers/{id}/capabilities`, `/importers/{id}/search?q=`, `/importers/{id}/jobs`, `POST /importers/{id}/import` with `library_id` and `id` or `url`. 502 if the importer does not answer, 403 `cannot_write_to_library`.
+- `GET/POST /importers`, `DELETE /importers/{id}` (adding and removing: admins): `name`, `base_url`, `shared_secret`, `enabled`. `base_url` is empty for members.
+- `GET /importers/{id}/capabilities`, `/importers/{id}/search?q=`, `/importers/{id}/jobs`, `POST /importers/{id}/import` with `library_id` and `id` or `url`. 502 if the importer does not answer, 403 `cannot_write_to_library`. Redirects are not followed, an answer may be 2 MiB.
 
 ### HTTP Sidecar Importer protocol
 
@@ -122,6 +124,7 @@ The importer sends finished files back to the upload endpoint with a callback to
 
 - **Even volume (EBU R128):** `ffmpeg -af ebur128=peak=true`, once per file version. Target -14 LUFS, boost at most +10 dB and never above -1 dBTP.
 - **Waveforms:** mono PCM from `ffmpeg`, reduced to 120 RMS peaks (120 bytes per track).
+- **Input:** every `ffmpeg` and `ffprobe` call takes its file from `onritsu_core::ffmpeg_input`, which allows only the accepted formats and local files. Without it a crafted upload could make them open other files.
 - **Failed analysis** is recorded with its time and tried again later, not stored as a result.
 - **Transcoding:** Opus at 192k (`high`), 128k (`medium`) or 64k (`low`), cached in `<data_dir>/cache/transcodes/` with a size limit. Sources that are already at or below the target bitrate are sent as they are.
 

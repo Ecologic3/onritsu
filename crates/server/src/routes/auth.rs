@@ -792,15 +792,22 @@ pub async fn post_change_password(
         )?;
         if body.revoke_other_sessions {
             c.execute(
-                "DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?2 AND kind != 'api_key'",
+                "DELETE FROM sessions
+                 WHERE user_id = ?1 AND token_hash != ?2 AND kind != 'api_key' AND scope = 'full'",
                 params![user.id, user.session_hash],
             )?;
         }
-        Ok(())
+        // Whoever knew the old password could have made a key with all rights.
+        c.execute(
+            "DELETE FROM sessions WHERE user_id = ?1 AND kind = 'api_key' AND scope = 'full'",
+            params![user.id],
+        )
     });
 
     match res {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(revoked) => {
+            (StatusCode::OK, Json(serde_json::json!({ "revoked_api_keys": revoked }))).into_response()
+        }
         Err(err) => internal_error("post_change_password", err),
     }
 }
@@ -881,6 +888,10 @@ pub async fn patch_admin_user(
             if disabled {
                 c.execute("DELETE FROM sessions WHERE user_id = ?1", params![target_id])?;
             }
+        }
+        if body.disabled == Some(true) || next_role == Some("member") {
+            // Open invites would still make members and admins on behalf of this account.
+            c.execute("DELETE FROM invites WHERE created_by = ?1", params![target_id])?;
         }
         c.query_row(
             "SELECT id, username, role, created_at, disabled_at FROM users WHERE id = ?1",
@@ -1069,7 +1080,7 @@ mod tests {
             assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
             assert!(json_body(res).await["retry_after_secs"].as_i64().unwrap() > 200);
         }
-        assert_eq!(change("192.168.1.10", "supersecret123").await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(change("192.168.1.10", "supersecret123").await.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1208,5 +1219,80 @@ mod tests {
         assert_eq!(json_body(taken).await["error"], "username_taken");
         assert_eq!(register("alice").await.status(), StatusCode::CREATED);
         assert_eq!(register("bob").await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_new_password_revokes_keys_with_all_rights() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let (member, _) = register_member(&app, &tok, "alice").await;
+        let key = async |owner: &str, scope: &str| {
+            let body = json!({ "label": scope, "scope": scope });
+            let res = send(&app, "POST", "/api/v1/auth/api-keys", Some(owner), None, Some(body)).await;
+            json_body(res).await["token"].as_str().unwrap().to_string()
+        };
+        let full = [key(&tok, "full").await, key(&tok, "full").await];
+        let playing = key(&tok, "now_playing").await;
+        let others = key(&member, "full").await;
+        let session = json_body(login(&app, "192.168.1.10", "adam", "supersecret123").await).await;
+        let session = session["token"].as_str().unwrap();
+        state
+            .db
+            .with_conn(|c| {
+                c.execute("INSERT INTO libraries VALUES ('lib', 'Music', '/music', NULL, 1, 0)", [])
+            })
+            .unwrap();
+        let me = json_body(send(&app, "GET", "/api/v1/auth/me", Some(&tok), None, None).await).await;
+        let owner_id = me["user"]["id"].as_str().unwrap();
+        crate::auth::create_importer_callback_token(&state.db, owner_id, "lib", 3600).unwrap();
+
+        let body = json!({ "current_password": "supersecret123", "new_password": "evenbetter456" });
+        let res = send(&app, "POST", "/api/v1/auth/change-password", Some(&tok), None, Some(body)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await, json!({ "revoked_api_keys": 2 }));
+
+        let status = async |uri: &str, token: &str| send(&app, "GET", uri, Some(token), None, None).await.status();
+        for gone in [&full[0], &full[1], session] {
+            assert_eq!(status("/api/v1/auth/me", gone).await, StatusCode::UNAUTHORIZED);
+        }
+        for kept in [&tok, &others] {
+            assert_eq!(status("/api/v1/auth/me", kept).await, StatusCode::OK);
+        }
+        assert_eq!(status("/api/v1/now-playing", &playing).await, StatusCode::OK);
+        let uploads: i64 = state
+            .db
+            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM sessions WHERE scope = 'upload'", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(uploads, 1);
+    }
+
+    #[tokio::test]
+    async fn invites_end_with_the_rights_of_their_creator() {
+        for change in [json!({ "disabled": true }), json!({ "role": "member" })] {
+            let (_dir, state) = test_state();
+            let app = build_app(state);
+            let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+            let (admin, admin_id) = register_member(&app, &owner, "alice").await;
+            let uri = format!("/api/v1/admin/users/{admin_id}");
+            let patch = async |body| send(&app, "PATCH", &uri, Some(&owner), None, Some(body)).await.status();
+            assert_eq!(patch(json!({ "role": "admin" })).await, StatusCode::OK);
+            let invite = async |token: &str| {
+                let body = Some(json!({ "role": "admin" }));
+                let res = send(&app, "POST", "/api/v1/admin/invites", Some(token), None, body).await;
+                json_body(res).await["code"].as_str().unwrap().to_string()
+            };
+            let theirs = invite(&admin).await;
+            let own = invite(&owner).await;
+
+            assert_eq!(patch(json!({ "disabled": false })).await, StatusCode::OK);
+            assert_eq!(patch(change).await, StatusCode::OK);
+            let register = async |code: &str, username: &str| {
+                let body = json!({ "invite_code": code, "username": username, "password": "memberpassword1" });
+                send(&app, "POST", "/api/v1/auth/register", None, None, Some(body)).await.status()
+            };
+            assert_eq!(register(&theirs, "mallory").await, StatusCode::BAD_REQUEST);
+            assert_eq!(register(&own, "bob").await, StatusCode::CREATED);
+        }
     }
 }

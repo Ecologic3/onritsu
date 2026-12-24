@@ -6,6 +6,7 @@ mod mp4;
 pub mod scanner;
 
 pub use audio::{AudioFormat, LoudnessResult, compute_even_volume_gain};
+pub use ffprobe::ffmpeg_input;
 pub use metadata::{
     CoverArt, MetadataError, TagField, TagUpdate, TrackMetadata, UNKNOWN_ARTIST,
     is_valid_year, read_track_metadata, write_track_tags,

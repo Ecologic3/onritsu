@@ -82,6 +82,21 @@ pub(crate) mod tests {
         buf
     }
 
+    /// A tiny PNG whose header claims 8000 x 8000 pixels.
+    pub(crate) fn huge_png_bytes() -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut png = png.into_inner();
+        for size in [16, 20] {
+            png[size..size + 4].copy_from_slice(&8000u32.to_be_bytes());
+        }
+        let crc = !png[12..29].iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |c, _| (c >> 1) ^ if c & 1 == 1 { 0xedb8_8320 } else { 0 })
+        });
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        png
+    }
+
     pub(crate) async fn setup_owner_bearer(app: &Router, username: &str, password: &str) -> String {
         let res = app
             .clone()
@@ -1678,7 +1693,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(chpw.status(), StatusCode::NO_CONTENT);
+        assert_eq!(chpw.status(), StatusCode::OK);
         let login_new = app
             .clone()
             .oneshot(

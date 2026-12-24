@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::auth::{AuthUser, accessible_library_ids, track_accessible_with_conn};
+use crate::auth::{AuthUser, accessible_library_ids, hash_token, track_accessible_with_conn};
 use crate::library::now_unix;
 use crate::routes::internal_error;
 use crate::routes::playlists::track_visible_with_conn;
@@ -32,6 +32,14 @@ pub struct PlayEventInput {
     pub skipped: bool,
     #[serde(default = "default_source")]
     pub source: String,
+}
+
+/// Longest id and source of a play that are stored as they are.
+const MAX_PLAY_TEXT: usize = 64;
+
+/// Clients repeat a batch that was refused, so a source that is too long is only cut.
+fn short_source(source: &str) -> String {
+    source.chars().take(MAX_PLAY_TEXT).collect()
 }
 
 fn default_source() -> String {
@@ -140,6 +148,8 @@ pub async fn record_plays(
                 .id
                 .clone()
                 .filter(|s| !s.trim().is_empty())
+                // The hash is as good for telling that a play was sent before.
+                .map(|s| if s.len() > MAX_PLAY_TEXT { hash_token(&s) } else { s })
                 .unwrap_or_else(|| Uuid::now_v7().to_string());
             recorded += tx.execute(
                 "INSERT OR IGNORE INTO play_events
@@ -154,7 +164,7 @@ pub async fn record_plays(
                     duration_ms,
                     if ev.completed { 1 } else { 0 },
                     if ev.skipped { 1 } else { 0 },
-                    ev.source,
+                    short_source(&ev.source),
                 ],
             )?;
         }
@@ -391,7 +401,7 @@ pub async fn post_now_playing(
                 body.position_ms.max(0),
                 speed,
                 if body.playing && body.track_id.is_some() { 1 } else { 0 },
-                body.source,
+                short_source(&body.source),
                 now,
             ],
         )
@@ -714,5 +724,33 @@ mod tests {
         let (status, body) = f.call("GET", "/stats", Value::Null).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body, json!({ "error": "internal_error" }));
+    }
+
+    #[tokio::test]
+    async fn long_ids_and_sources_are_shortened_and_still_told_apart() {
+        let f = Fixture::new().await;
+        let long = "x".repeat(100_000);
+        let play = |id: &str| {
+            json!({ "id": id, "track_id": f.tracks[0], "started_at": now_unix(), "listened_ms": 1000,
+                    "duration_ms": 200_000, "source": long })
+        };
+        for (id, recorded) in [(long.clone(), 1), (long.clone(), 0), (format!("{long}y"), 1), ("short".into(), 1)] {
+            let (status, body) = f.call("POST", "/plays", json!({ "plays": [play(&id)] })).await;
+            assert_eq!((status, &body["recorded"]), (StatusCode::OK, &json!(recorded)));
+        }
+        f.call("POST", "/now-playing", json!({ "track_id": f.tracks[0], "source": long })).await;
+        let longest: (i64, i64, i64) = f
+            .state
+            .db
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT MAX(LENGTH(p.id)), MAX(LENGTH(p.source)), MAX(LENGTH(n.source))
+                     FROM play_events p, now_playing n",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(longest, (64, 64, 64));
     }
 }

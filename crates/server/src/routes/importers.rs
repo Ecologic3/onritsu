@@ -4,12 +4,13 @@ use crate::auth::{
     delete_session, is_secure_request, user_can_write_library,
 };
 use crate::library::now_unix;
-use crate::routes::internal_error;
+use crate::routes::{internal_error, remote_json};
 use axum::extract::{Path, Query, State};
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
+use reqwest::redirect::Policy;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -76,6 +77,8 @@ fn load_importer(state: &AppState, id: &str) -> rusqlite::Result<Option<Importer
 fn sidecar_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        // Only the address an admin entered is asked, and only it gets the callback token.
+        .redirect(Policy::none())
         .build()?)
 }
 
@@ -97,14 +100,13 @@ fn callback_base_url(state: &AppState, headers: &HeaderMap, client: ClientAddr) 
 }
 
 pub async fn list_importers(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
-    let only_enabled = !user.is_admin();
     let res = state.db.with_conn(|c| {
-        let sql = if only_enabled {
-            "SELECT id, name, base_url, enabled, shared_secret IS NOT NULL, created_at
-             FROM importers WHERE enabled = 1 ORDER BY created_at ASC"
-        } else {
+        let sql = if user.is_admin() {
             "SELECT id, name, base_url, enabled, shared_secret IS NOT NULL, created_at
              FROM importers ORDER BY created_at ASC"
+        } else {
+            "SELECT id, name, '', enabled, shared_secret IS NOT NULL, created_at
+             FROM importers WHERE enabled = 1 ORDER BY created_at ASC"
         };
         let mut stmt = c.prepare(sql)?;
         let rows = stmt.query_map([], |r| {
@@ -208,7 +210,7 @@ pub async fn proxy_capabilities(
     }
 
     match req.send().await {
-        Ok(res) if res.status().is_success() => match res.json::<serde_json::Value>().await {
+        Ok(res) if res.status().is_success() => match remote_json::<serde_json::Value>(res).await {
             Ok(json) => (StatusCode::OK, Json(json)).into_response(),
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         },
@@ -244,7 +246,7 @@ pub async fn proxy_search(
     }
 
     match req.send().await {
-        Ok(res) if res.status().is_success() => match res.json::<serde_json::Value>().await {
+        Ok(res) if res.status().is_success() => match remote_json::<serde_json::Value>(res).await {
             Ok(json) => (StatusCode::OK, Json(json)).into_response(),
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         },
@@ -319,7 +321,7 @@ pub async fn proxy_trigger_import(
     }
 
     match req.send().await {
-        Ok(res) if res.status().is_success() => match res.json::<serde_json::Value>().await {
+        Ok(res) if res.status().is_success() => match remote_json::<serde_json::Value>(res).await {
             Ok(json) => (StatusCode::ACCEPTED, Json(json)).into_response(),
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         },
@@ -359,7 +361,7 @@ pub async fn proxy_jobs(
     }
 
     match req.send().await {
-        Ok(res) if res.status().is_success() => match res.json::<serde_json::Value>().await {
+        Ok(res) if res.status().is_success() => match remote_json::<serde_json::Value>(res).await {
             Ok(json) => (StatusCode::OK, Json(json)).into_response(),
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         },
@@ -373,13 +375,13 @@ pub async fn proxy_jobs(
 
 #[cfg(test)]
 mod tests {
-    use crate::tests::{json_body, register_member, setup_owner_bearer, test_state};
+    use crate::tests::{json_body, register_member, send, setup_owner_bearer, test_state};
     use crate::{AppState, build_app};
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{Request, StatusCode, header};
     use axum::response::Response;
-    use axum::routing::post;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use rusqlite::params;
     use serde_json::{Value, json};
@@ -493,5 +495,43 @@ mod tests {
         let res = trigger(&app, &tok, &[]).await;
         assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(callback_tokens(&state), 0);
+    }
+
+    #[tokio::test]
+    async fn redirects_and_endless_answers_of_a_sidecar_are_refused() {
+        let elsewhere = echo_sidecar().await;
+        let to = format!("{elsewhere}/import");
+        let sidecar = Router::new()
+            .route("/import", post(move || async move { axum::response::Redirect::temporary(&to) }))
+            .route("/jobs", get(|| async { Json("x".repeat(crate::routes::MAX_REMOTE_JSON_BYTES)) }))
+            .route("/search", get(|| async { Json("x".repeat(crate::routes::MAX_REMOTE_JSON_BYTES - 2)) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, sidecar).await.unwrap() });
+
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let tok = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        add_importer(&state, &url);
+        assert_eq!(trigger(&app, &tok, &[]).await.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(callback_tokens(&state), 0);
+        for (path, status) in [("jobs", StatusCode::BAD_GATEWAY), ("search?q=x", StatusCode::OK)] {
+            let uri = format!("/api/v1/importers/side/{path}");
+            assert_eq!(send(&app, "GET", &uri, Some(&tok), None, None).await.status(), status, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_admins_see_the_address_of_an_importer() {
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let (member, _) = register_member(&app, &owner, "alice").await;
+        add_importer(&state, "http://127.0.0.1:9");
+        for (token, address) in [(owner, "http://127.0.0.1:9"), (member, "")] {
+            let list = json_body(send(&app, "GET", "/api/v1/importers", Some(&token), None, None).await).await;
+            assert_eq!(list["importers"][0]["base_url"], address);
+            assert_eq!(list["importers"][0]["name"], "Sidecar");
+        }
     }
 }

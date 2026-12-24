@@ -2,8 +2,8 @@ use crate::AppState;
 use crate::auth::{AuthUser, accessible_library_ids, user_can_access_library, user_can_write_library};
 use crate::db::{Database, escape_like};
 use crate::library::{
-    cleanup_orphaned_cover, cover_lock, file_lock, file_version, library_available, now_unix,
-    persist_cover, scan_library,
+    CoverSlot, cleanup_orphaned_cover, cover_is_too_large, cover_lock, file_lock, file_version,
+    library_available, now_unix, persist_cover, scan_library,
 };
 use crate::routes::internal_error;
 use crate::routes::library::library_unavailable;
@@ -453,6 +453,10 @@ fn decode_cover(b64: &str, for_mp4: bool) -> Result<(Vec<u8>, String), Response>
         Ok(_) => return Err(bad_request("unsupported_cover_format")),
         Err(_) => return Err(bad_request("invalid_cover_image")),
     };
+    if cover_is_too_large(&bytes) {
+        return Err(bad_request("cover_too_large"));
+    }
+    let _slot = CoverSlot::acquire();
     let Ok(img) = image::load_from_memory(&bytes) else {
         return Err(bad_request("invalid_cover_image"));
     };
@@ -591,13 +595,13 @@ fn apply_tag_edit(
     own_write.remember(&fs_meta);
     let (file_size, mtime) = file_version(&fs_meta);
     let meta = read_track_metadata(&target.abs_path)?;
-    let cover_hash = meta.cover.as_ref().map(|c| c.hash.clone());
 
     let covers = cover_lock(cache_dir);
     let cover_guard = covers.read().unwrap_or_else(PoisonError::into_inner);
-    if let Some(ref cover) = meta.cover {
-        persist_cover(cache_dir, cover)?;
-    }
+    let cover_hash = match meta.cover {
+        Some(ref cover) => persist_cover(cache_dir, cover)?,
+        None => None,
+    };
     let dto = db.with_tx(|tx| {
         tx.execute(
             "UPDATE tracks SET
@@ -1385,6 +1389,18 @@ mod tests {
             assert_eq!(cover.mime_type, mime);
             assert!(image::load_from_memory(&cover.data).is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn covers_with_too_many_pixels_are_refused() {
+        let s = server_with(&[("tagged.mp3", "a.mp3")]).await;
+        let path = s.music.path().join("a.mp3");
+        let before = std::fs::read(&path).unwrap();
+        let body = json!({ "cover_base64": base64(&crate::tests::huge_png_bytes()) });
+        let uri = format!("/tracks/{}", s.track_id("a.mp3"));
+        let (status, answer) = s.call("PATCH", &uri, Some(body)).await;
+        assert_eq!((status, &answer["error"]), (StatusCode::BAD_REQUEST, &"cover_too_large".into()));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[tokio::test]

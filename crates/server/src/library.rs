@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -975,12 +975,11 @@ fn scan_root(
                 continue;
             }
         };
-        let cover_hash = meta.cover.take().and_then(|cover| match persist_cover(cache_dir, &cover) {
-            Ok(()) => Some(cover.hash),
-            Err(err) => {
+        let cover_hash = meta.cover.take().and_then(|cover| {
+            persist_cover(cache_dir, &cover).unwrap_or_else(|err| {
                 tracing::warn!("Failed caching cover for '{}': {err}", file.rel_path);
                 None
-            }
+            })
         });
         if unchanged.is_some() {
             continue;
@@ -1165,15 +1164,19 @@ fn is_complete(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.len() > 0)
 }
 
-/// Stores an embedded cover in the cache. Hold [`cover_lock`] until its hash is in the database.
-pub(crate) fn persist_cover(cache_dir: &Path, cover: &CoverArt) -> std::io::Result<()> {
+/// Stores an embedded cover in the cache and returns its hash, or `None` when it is too large to
+/// count as one. Hold [`cover_lock`] until the hash is in the database.
+pub(crate) fn persist_cover(cache_dir: &Path, cover: &CoverArt) -> std::io::Result<Option<String>> {
+    if cover_is_too_large(&cover.data) {
+        return Ok(None);
+    }
     let covers_dir = cache_dir.join("covers");
     let orig_path = covers_dir.join(format!("{}.orig", cover.hash));
     if !is_complete(&orig_path) {
         fs::create_dir_all(&covers_dir)?;
         write_atomic(&orig_path, &cover.data)?;
     }
-    Ok(())
+    Ok(Some(cover.hash.clone()))
 }
 
 /// Hashes of all covers whose original is in the cache.
@@ -1246,6 +1249,50 @@ fn is_older_than(path: &Path, age: Duration) -> bool {
         .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age))
 }
 
+/// A small file can claim any size, and decoding takes at least three bytes per pixel.
+const MAX_COVER_PIXELS: u64 = 40_000_000;
+const MAX_COVER_DECODES: usize = 2;
+/// Every size is a file in the cache, so others are rounded up to one of these.
+const THUMB_SIZES: [u32; 4] = [128, 256, 512, 1024];
+
+static COVER_DECODES: Mutex<usize> = Mutex::new(0);
+static COVER_DECODED: Condvar = Condvar::new();
+
+/// Permission to decode one cover, given back on drop. Hold it as long as the picture is in memory.
+pub(crate) struct CoverSlot;
+
+impl CoverSlot {
+    pub(crate) fn acquire() -> Self {
+        let running = COVER_DECODES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut running = COVER_DECODED
+            .wait_while(running, |n| *n >= MAX_COVER_DECODES)
+            .unwrap_or_else(PoisonError::into_inner);
+        *running += 1;
+        Self
+    }
+}
+
+impl Drop for CoverSlot {
+    fn drop(&mut self) {
+        *COVER_DECODES.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        COVER_DECODED.notify_one();
+    }
+}
+
+/// Goes by the header alone. Pictures that cannot be decoded here are not too large.
+pub(crate) fn cover_is_too_large(cover: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(cover))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| u64::from(width) * u64::from(height) > MAX_COVER_PIXELS)
+}
+
+pub fn thumb_size(wanted: u32) -> u32 {
+    let [.., largest] = THUMB_SIZES;
+    THUMB_SIZES.into_iter().find(|size| *size >= wanted).unwrap_or(largest)
+}
+
 /// Loads or generates a center-cropped square JPEG thumbnail (or original bytes) for a cover hash.
 pub fn load_cover_bytes(
     cache_dir: &Path,
@@ -1260,17 +1307,28 @@ pub fn load_cover_bytes(
 
     let Some(target) = size else {
         let bytes = fs::read(&orig_path)?;
+        if cover_is_too_large(&bytes) {
+            return Ok(None);
+        }
         let mime = sniff_image_mime(&bytes);
         return Ok(Some((bytes, mime)));
     };
 
-    let clamped = target.clamp(64, 1024);
-    let thumb_path = covers_dir.join(format!("{cover_hash}_{clamped}.jpg"));
+    let size = thumb_size(target);
+    let thumb_path = covers_dir.join(format!("{cover_hash}_{size}.jpg"));
     if is_complete(&thumb_path) {
         return Ok(Some((fs::read(&thumb_path)?, "image/jpeg")));
     }
 
+    let _slot = CoverSlot::acquire();
+    // Another request may have made it while this one waited.
+    if is_complete(&thumb_path) {
+        return Ok(Some((fs::read(&thumb_path)?, "image/jpeg")));
+    }
     let raw = fs::read(&orig_path)?;
+    if cover_is_too_large(&raw) {
+        return Ok(None);
+    }
     let img = match image::load_from_memory(&raw) {
         Ok(img) => img,
         Err(_) => {
@@ -1282,7 +1340,7 @@ pub fn load_cover_bytes(
     let x = (img.width() - side) / 2;
     let y = (img.height() - side) / 2;
     let cropped = img.crop_imm(x, y, side, side);
-    let resized = cropped.resize_exact(clamped, clamped, FilterType::Triangle);
+    let resized = cropped.resize_exact(size, size, FilterType::Triangle);
 
     let mut out = Vec::new();
     let mut cursor = std::io::Cursor::new(&mut out);
@@ -1919,6 +1977,64 @@ mod tests {
         delete_library(&f.db, &f.lib).unwrap();
         prune_unused_covers(&f.db, &f.cache);
         assert!(names().is_empty());
+    }
+
+    #[test]
+    fn a_cover_that_is_too_large_is_no_cover() {
+        let f = Fixture::new();
+        add_song(&f.path("a.wav"), "a", 800, 1000);
+        let huge = crate::tests::huge_png_bytes();
+        assert!(cover_is_too_large(&huge) && !cover_is_too_large(&png(1)));
+        let update = TagUpdate {
+            cover: Some((huge.clone(), "image/png".into())),
+            ..Default::default()
+        };
+        write_track_tags(&f.path("a.wav"), &update).unwrap();
+        let report = f.scan();
+        assert_eq!((report.added, report.errors), (1, 0));
+        let covers: i64 =
+            f.db.with_conn(|c| c.query_row("SELECT COUNT(cover_hash) FROM tracks", [], |r| r.get(0))).unwrap();
+        assert_eq!(covers, 0);
+        assert!(!f.cache.join("covers").exists());
+
+        // Stored by an older version.
+        fs::create_dir_all(f.cache.join("covers")).unwrap();
+        fs::write(f.cache.join("covers/old.orig"), &huge).unwrap();
+        for size in [None, Some(128)] {
+            assert!(load_cover_bytes(&f.cache, "old", size).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn thumbnails_come_in_four_sizes() {
+        let cache = tempdir().unwrap();
+        let covers = cache.path().join("covers");
+        fs::create_dir_all(&covers).unwrap();
+        fs::write(covers.join("x.orig"), png(1)).unwrap();
+        for (wanted, size) in [(0, 128), (128, 128), (129, 256), (500, 512), (1024, 1024), (u32::MAX, 1024)] {
+            assert_eq!(thumb_size(wanted), size);
+            let (thumb, _) = load_cover_bytes(cache.path(), "x", Some(wanted)).unwrap().unwrap();
+            assert_eq!(image::load_from_memory(&thumb).unwrap().width(), size);
+        }
+        assert_eq!(fs::read_dir(&covers).unwrap().count(), 1 + THUMB_SIZES.len());
+    }
+
+    #[test]
+    fn few_covers_are_decoded_at_once() {
+        let most = Mutex::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let _slot = CoverSlot::acquire();
+                    let running = *COVER_DECODES.lock().unwrap();
+                    let mut most = most.lock().unwrap();
+                    *most = running.max(*most);
+                    drop(most);
+                    std::thread::sleep(Duration::from_millis(20));
+                });
+            }
+        });
+        assert!((1..=MAX_COVER_DECODES).contains(&most.into_inner().unwrap()));
     }
 
     #[test]

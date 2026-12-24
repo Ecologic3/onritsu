@@ -397,7 +397,7 @@ export const api = {
   },
   me: () => apiJson<{ user: UserInfo }>('/api/v1/auth/me').then(startSession),
   changePassword: (current_password: string, new_password: string, revoke_other_sessions = true) =>
-    apiJson<void>('/api/v1/auth/change-password', {
+    apiJson<{ revoked_api_keys: number }>('/api/v1/auth/change-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ current_password, new_password, revoke_other_sessions }),

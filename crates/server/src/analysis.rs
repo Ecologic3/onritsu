@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::library::{library_available, now_unix};
 use crate::routes::stream::is_transcoding;
-use onritsu_core::compute_even_volume_gain;
+use onritsu_core::{compute_even_volume_gain, ffmpeg_input};
 use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
 use std::collections::HashSet;
 use std::io::Read;
@@ -154,8 +154,8 @@ fn measure_loudness_with_timeout(
 ) -> Result<(f64, f64, f64), AnalysisError> {
     let _slot = JobSlot::acquire(JOB_SLOT_TIMEOUT)?;
     let mut child = Command::new("ffmpeg")
-        .args(["-hide_banner", "-nostats", "-i"])
-        .arg(path)
+        .args(["-hide_banner", "-nostats"])
+        .args(ffmpeg_input(path))
         .args(["-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -372,8 +372,8 @@ pub fn compute_waveform_ffmpeg(path: &Path) -> Result<Vec<u8>, AnalysisError> {
 fn compute_waveform_with_timeout(path: &Path, timeout: Duration) -> Result<Vec<u8>, AnalysisError> {
     let _slot = JobSlot::acquire(JOB_SLOT_TIMEOUT)?;
     let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
+        .args(["-v", "error"])
+        .args(ffmpeg_input(path))
         .args(["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -800,6 +800,33 @@ mod tests {
         ));
         assert_eq!(unrelated_to_file(&AnalysisError::Busy), Some(JobOutcome::Busy));
         assert_eq!(unrelated_to_file(&AnalysisError::Failed("x".into())), None);
+    }
+
+    #[test]
+    fn every_accepted_container_can_be_measured() {
+        for entry in std::fs::read_dir(fixture("")).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(measure_loudness_ffmpeg(&path).is_ok(), "{}", path.display());
+            assert!(compute_waveform_ffmpeg(&path).is_ok(), "{}", path.display());
+        }
+    }
+
+    /// `ffmpeg_input` keeps ffmpeg from opening files that an uploaded one names.
+    #[test]
+    fn no_call_names_its_input_itself() {
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                let code = source.split("#[cfg(test)]").next().unwrap();
+                assert!(!code.contains("\"-i\""), "{}", path.display());
+            }
+        }
     }
 
     #[test]
