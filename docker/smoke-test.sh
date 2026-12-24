@@ -31,11 +31,15 @@ if [ -n "$version" ]; then
         'exec 3<>/dev/tcp/127.0.0.1/8080; printf "GET /api/v1/health HTTP/1.0\r\n\r\n" >&3; cat <&3')"
     grep -qF "\"version\":\"$version\"" <<<"$health" || fail "wrong version: $health"
 fi
+
+echo "- runs commands on the database of a running server"
+output="$(docker exec "$name" onritsu-server reset-password nobody 2>&1 || true)"
+grep -q "this server has no accounts yet" <<<"$output" || fail "no answer from the database: $output"
 docker rm -f "$name" >/dev/null
 
 echo "- passes subcommands to the server"
 output="$(docker run --rm "$image" migrate-legacy 2>&1 || true)"
-grep -q "usage: onritsu-server migrate-legacy" <<<"$output" || fail "no usage text: $output"
+grep -q "onritsu-server migrate-legacy <legacy_music.db>" <<<"$output" || fail "no usage text: $output"
 
 echo "- refuses a data folder written by root"
 docker run --rm --user 0:0 -v "$volume:/data" --entrypoint chown "$image" -R 0:0 /data
