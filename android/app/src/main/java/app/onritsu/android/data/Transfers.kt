@@ -80,33 +80,30 @@ class TransferQueue<T : Any>(
 
     private suspend fun work(batch: Job) {
         while (true) {
-            var finished: TransferState? = null
             val item = synchronized(lock) {
                 if (batchJob !== batch) return
-                waiting.removeFirstOrNull().also { next ->
-                    if (next == null && --workers == 0) {
-                        finished = _state.value
-                        batchJob = null
-                    }
-                }
-            }
-            if (item == null) {
-                finished?.let { result ->
-                    // The batch job is done, so the report must not depend on it.
-                    scope.launch { onBatchDone(result) }
-                    batch.cancel()
-                }
-                return
-            }
+                waiting.removeFirstOrNull().also { if (it == null) workers-- }
+            } ?: return
             val error = runItem(item)
-            synchronized(lock) {
+            // The batch ends together with its last item, so nothing can join it after that.
+            val finished = synchronized(lock) {
                 if (batchJob !== batch) return
                 keys -= keyOf(item)
                 _state.update {
                     if (error == null) it.copy(done = it.done + 1) else it.copy(failed = it.failed + 1)
                 }
+                _state.value.takeIf { !it.isActive }?.also {
+                    batchJob = null
+                    workers = 0
+                }
             }
             if (error != null) onItemFailed(item, error)
+            if (finished != null) {
+                // The batch job is done, so the report must not depend on it.
+                scope.launch { onBatchDone(finished) }
+                batch.cancel()
+                return
+            }
         }
     }
 

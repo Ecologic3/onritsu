@@ -67,10 +67,23 @@ class MediaButtonTest : PlayerHarness() {
     }
 
     @Test
+    fun aDoublePressPlaysAlsoWhenTheQueueIsLoadedBetweenThePresses() {
+        pauseAndRestart()
+        press(KeyEvent.KEYCODE_HEADSETHOOK)
+        // The clock stands still meanwhile.
+        while (player?.playWhenReady != true) advance(0)
+        press(KeyEvent.KEYCODE_HEADSETHOOK)
+        advance(1_000)
+        waitFor("playback") { player!!.isPlaying }
+        assertEquals("b", player!!.currentMediaItem?.mediaId)
+    }
+
+    @Test
     fun aSinglePressPlaysAndTheNextOnePauses() {
         pauseAndRestart()
         press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         waitFor("playback") { player?.isPlaying == true }
+        advance(1_000)
         press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         waitFor("pause") { !playback.state.value.isPlaying }
         assertEquals("b", player!!.currentMediaItem?.mediaId)

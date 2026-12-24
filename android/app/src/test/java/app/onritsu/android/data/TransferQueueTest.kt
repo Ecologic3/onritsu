@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -88,6 +89,16 @@ class TransferQueueTest {
         gate.complete(Unit)
         awaitBatch()
         assertEquals(listOf(TransferState(total = 3, done = 3)), results)
+    }
+
+    @Test
+    fun nothingJoinsABatchThatIsDone() = runBlocking {
+        val queue = queue { }
+        repeat(500) {
+            queue.enqueue(listOf("$it"))
+            assertEquals(1, queue.state.value.total)
+            withTimeout(10_000L) { queue.state.first { state -> !state.isActive } }
+        }
     }
 
     @Test

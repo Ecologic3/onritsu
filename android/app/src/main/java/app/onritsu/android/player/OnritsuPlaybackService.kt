@@ -10,7 +10,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -337,13 +339,21 @@ class OnritsuPlaybackService : MediaSessionService() {
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
+        /** When a button started the saved queue. */
+        private var resumedAtMs: Long? = null
+
         /** Media3 makes "next" out of two presses, which an empty player cannot do. */
         override fun onMediaButtonEvent(
             session: MediaSession,
             controllerInfo: MediaSession.ControllerInfo,
             intent: Intent,
         ): Boolean {
-            if (!isPlayButton(intent) || session.player.mediaItemCount > 0 || !playbackManager.canResume) return false
+            if (!isPlayButton(intent)) return false
+            val now = SystemClock.elapsedRealtime()
+            // The queue may be playing before the second press of a double press, which would pause it.
+            if (resumedAtMs?.let { now - it < ViewConfiguration.getDoubleTapTimeout() } == true) return true
+            if (session.player.mediaItemCount > 0 || !playbackManager.canResume) return false
+            resumedAtMs = now
             resume()
             return true
         }

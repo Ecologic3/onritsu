@@ -66,11 +66,13 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - Certificates from authorities installed on the phone are accepted.
 - An expired session asks for the password and keeps offline downloads.
 - Downloads and uploads continue when you leave the screen.
+- Uploads added right after a batch start a new list.
 - Without a server: even volume, `.lrc` lyrics, LRCLIB lookup, tag editing, export and import of your data.
 - Covers in the Discord status, from your importer or from MusicBrainz (off by default).
 - A 4x1 widget with the cover, next to the 3x1 one.
 - The media notification cannot be dismissed by accident, and other apps cannot close the player.
 - The keyboard goes from field to field and submits the last one.
+- A double press on the headset button no longer pauses the music it just started.
 - Android no longer offers to resume the music after the player was closed.
 - Targets Android 16 (API 36).
 
