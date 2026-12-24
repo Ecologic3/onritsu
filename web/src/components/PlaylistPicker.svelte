@@ -40,7 +40,7 @@
       if (page.route.playlist === playlist.id) void page.load();
       await library.loadPlaylists();
     } catch (err) {
-      ui.fail(err, 'Failed adding to the playlist');
+      ui.fail(err, `Not added to "${playlist.name}"`);
     } finally {
       busy = false;
     }
@@ -55,7 +55,7 @@
       const playlist = await library.createPlaylist(name, picked);
       done(picked, playlist.name, picked.length);
     } catch (err) {
-      ui.fail(err, 'Failed creating the playlist');
+      ui.fail(err, 'Playlist not created');
     } finally {
       busy = false;
     }

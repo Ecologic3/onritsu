@@ -56,7 +56,7 @@ fun uploadStateText(row: UploadRow): String = when (row.state) {
     UploadState.WAITING -> "Waiting"
     UploadState.UPLOADING -> "Uploading"
     UploadState.ADDED -> "Added"
-    UploadState.DUPLICATE -> "Already there"
+    UploadState.DUPLICATE -> "Already in library"
     UploadState.CANCELLED -> "Cancelled"
     UploadState.FAILED -> row.error?.let { errorCodeText(it) } ?: "Failed"
 }

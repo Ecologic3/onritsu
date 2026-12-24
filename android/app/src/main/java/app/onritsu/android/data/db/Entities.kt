@@ -58,6 +58,10 @@ data class TrackEntity(
 ) {
     val isAvailableOffline: Boolean
         get() = source == "local" || !offlinePath.isNullOrBlank()
+
+    /** A song of the server that is saved on this phone. */
+    val isKeptFromServer: Boolean
+        get() = remoteId != null && !offlinePath.isNullOrBlank()
 }
 
 @Entity(tableName = "playlists")

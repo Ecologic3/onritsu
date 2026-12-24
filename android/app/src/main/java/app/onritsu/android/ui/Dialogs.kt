@@ -135,18 +135,17 @@ private fun AddImporterDialog(model: MainViewModel, onDismiss: () -> Unit) {
     var secret by remember { mutableStateOf("") }
     val isComplete = name.isNotBlank() && url.isNotBlank()
     fun submit() {
-        if (!isComplete) return
-        onDismiss()
-        model.addImporter(name.trim(), url.trim(), secret.trim().ifEmpty { null })
+        if (isComplete) model.addImporter(name.trim(), url.trim(), secret.trim().ifEmpty { null })
     }
     AppDialog(
         title = "Add importer",
         onDismiss = onDismiss,
         actions = {
             TextAction("Cancel", onDismiss, color = colors.muted)
-            TextAction("Add", ::submit, enabled = isComplete)
+            TextAction("Add", ::submit, enabled = isComplete && !model.dialogBusy)
         },
     ) {
+        model.dialogError?.let { ErrorText(it) }
         LineField(name, { name = it }, "Name")
         LineField(url, { url = it }, "Address", keyboardType = KeyboardType.Uri)
         PasswordField(secret, { secret = it }, "Secret (optional)", onDone = ::submit)
@@ -163,20 +162,17 @@ private fun ChangePasswordDialog(model: MainViewModel, onDismiss: () -> Unit) {
     fun submit() {
         if (!isComplete) return
         error = newPasswordError(next, repeated)
-        if (error == null) {
-            onDismiss()
-            model.changePassword(current, next)
-        }
+        if (error == null) model.changePassword(current, next)
     }
     AppDialog(
         title = "Password",
         onDismiss = onDismiss,
         actions = {
             TextAction("Cancel", onDismiss, color = colors.muted)
-            TextAction("Change", ::submit, enabled = isComplete)
+            TextAction("Change", ::submit, enabled = isComplete && !model.dialogBusy)
         },
     ) {
-        error?.let { ErrorText(it) }
+        (error ?: model.dialogError)?.let { ErrorText(it) }
         PasswordField(current, { current = it }, "Current password")
         PasswordField(next, { next = it; error = null }, "New password")
         PasswordField(repeated, { repeated = it; error = null }, "Repeat new password", onDone = ::submit)
@@ -186,9 +182,7 @@ private fun ChangePasswordDialog(model: MainViewModel, onDismiss: () -> Unit) {
 @Composable
 private fun SignOutDialog(model: MainViewModel, onDismiss: () -> Unit) {
     val offline by model.offlineTracks.collectAsStateWithLifecycle()
-    val kept = remember(offline) {
-        offline.orEmpty().count { it.remoteId != null && !it.offlinePath.isNullOrBlank() }
-    }
+    val kept = remember(offline) { offline.orEmpty().count { it.isKeptFromServer } }
     fun choose(keepDownloads: Boolean) {
         onDismiss()
         model.signOut(keepDownloads)
@@ -198,15 +192,12 @@ private fun SignOutDialog(model: MainViewModel, onDismiss: () -> Unit) {
         onDismiss = onDismiss,
         actions = {
             TextAction("Cancel", onDismiss, color = colors.muted)
-            if (kept > 0) {
-                TextAction("Delete songs", onClick = { choose(keepDownloads = false) }, color = colors.danger)
-                TextAction("Keep songs", onClick = { choose(keepDownloads = true) })
-            } else {
-                TextAction("Sign out", onClick = { choose(keepDownloads = false) }, enabled = offline != null)
-            }
+            TextAction("Delete songs", onClick = { choose(keepDownloads = false) }, color = colors.danger)
+            TextAction("Keep songs", onClick = { choose(keepDownloads = true) })
         },
-        content = if (kept > 0) ({ Line("${countOf(kept, "song")} on this phone", maxLines = 2) }) else null,
-    )
+    ) {
+        Line("${countOf(kept, "song")} on this phone", maxLines = 2)
+    }
 }
 
 /** Password prompt for an expired session. Server, user and downloads stay as they are. */

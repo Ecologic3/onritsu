@@ -43,7 +43,9 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - Select several songs, sort and filter every list, save the queue as a playlist.
 - All songs, Never played and On this phone are sorted by title.
 - Favorites have a filled heart.
-- Back closes an open menu, dialog or Now playing first.
+- Back closes an open menu, dialog or Now playing first, then ends a selection.
+- Forms stay open until the server has saved the change, and show why it could not.
+- Messages say what failed and why.
 - Close player stops the music and empties the queue. On Android the notification has the same button.
 
 ### Web
@@ -57,6 +59,7 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - The player bar shows when a song is still loading, and an ended session says so.
 - Now playing fits on small phones and on phones held sideways.
 - New music shows in an empty library without a reload.
+- Artists and albums show the cover of their first song.
 - Even volume and a raised equalizer band no longer clip together.
 - `.m3u` files in the Windows encodings of Central and Western Europe keep their accents.
 
@@ -72,6 +75,9 @@ Versions follow [Semantic Versioning](https://semver.org). There has been no rel
 - A 4x1 widget with the cover, next to the 3x1 one.
 - The media notification cannot be dismissed by accident, and other apps cannot close the player.
 - The keyboard goes from field to field and submits the last one.
+- A new stream quality is used at once, also for the current song.
+- Too many sign-in attempts show how long to wait.
+- Edit tags is only offered where you have write access.
 - A double press on the headset button no longer pauses the music it just started.
 - Android no longer offers to resume the music after the player was closed.
 - Targets Android 16 (API 36).

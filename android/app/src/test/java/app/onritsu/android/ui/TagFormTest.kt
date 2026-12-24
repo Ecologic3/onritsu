@@ -69,13 +69,15 @@ class TagFormTest {
     @Test
     fun editingIsOfferedOnlyWhereItCanBeWritten() {
         val local = track.copy(id = "local_1", source = "local", remoteId = null)
-        assertEquals(TagEditTarget.SERVER, tagEditTarget(track, serverConnected = true, writerAvailable = false))
-        assertEquals(TagEditTarget.DEVICE, tagEditTarget(local, serverConnected = true, writerAvailable = true))
-        assertNull(tagEditTarget(local, serverConnected = true, writerAvailable = false))
-        assertNull(tagEditTarget(track, serverConnected = false, writerAvailable = true))
+        assertEquals(TagEditTarget.SERVER, tagEditTarget(track, serverConnected = true, readOnlyLibraries = emptySet(), writerAvailable = false))
+        assertEquals(TagEditTarget.DEVICE, tagEditTarget(local, serverConnected = true, readOnlyLibraries = emptySet(), writerAvailable = true))
+        assertNull(tagEditTarget(local, serverConnected = true, readOnlyLibraries = emptySet(), writerAvailable = false))
+        val kept = track.copy(libraryId = "lib", offlinePath = "/data/1.flac")
+        assertNull(tagEditTarget(kept, serverConnected = true, readOnlyLibraries = setOf("lib"), writerAvailable = true))
+        assertNull(tagEditTarget(track, serverConnected = false, readOnlyLibraries = emptySet(), writerAvailable = true))
         assertEquals(
             TagEditTarget.DEVICE,
-            tagEditTarget(track.copy(offlinePath = "/data/1.flac"), serverConnected = false, writerAvailable = true),
+            tagEditTarget(track.copy(offlinePath = "/data/1.flac"), serverConnected = false, readOnlyLibraries = emptySet(), writerAvailable = true),
         )
     }
 

@@ -285,6 +285,29 @@ describe('queue', () => {
   });
 });
 
+describe('previous', () => {
+  it('starts the song again after three seconds and on the first song, also when paused', async () => {
+    player.playList(list(2, 60), 1);
+    await flush();
+    active().duration = 60;
+    active().playTo(20);
+    player.togglePlay();
+    await flush();
+    expect(player.playing).toBe(false);
+    player.prev();
+    await flush();
+    expect([player.currentTrack?.id, active().currentTime, player.playing]).toEqual(['t1', 0, true]);
+
+    player.prev();
+    await flush();
+    player.togglePlay();
+    await flush();
+    player.prev();
+    await flush();
+    expect([player.currentTrack?.id, active().currentTime, player.playing]).toEqual(['t0', 0, true]);
+  });
+});
+
 describe('handover', () => {
   it('pausing in a crossfade stops both decks and play goes on with both', async () => {
     player.setCrossfade(4);
@@ -475,6 +498,15 @@ describe('the end', () => {
     expect(player.currentTrack?.id).toBe('t0');
     expect(player.playing).toBe(false);
   });
+});
+
+it('says in its own words that the browser blocks playback', async () => {
+  const play = vi.spyOn(FakeAudio.prototype, 'play');
+  play.mockRejectedValueOnce(new DOMException('play() failed because the user', 'NotAllowedError'));
+  player.playList(list(1), 0);
+  await flush();
+  expect(player.error).toBe('Playback blocked by the browser');
+  play.mockRestore();
 });
 
 describe('a broken song', () => {

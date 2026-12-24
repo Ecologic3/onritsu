@@ -24,7 +24,7 @@
 
   async function refresh() {
     await Promise.all([library.loadLibraries(), library.loadPlaylists()]).catch((err: unknown) =>
-      ui.fail(err, 'Failed loading libraries'),
+      ui.fail(err, 'Libraries not loaded'),
     );
   }
 
@@ -80,7 +80,7 @@
       await api.deleteLibrary(lib.id);
       await refresh();
     } catch (err) {
-      ui.fail(err, 'Failed removing the library');
+      ui.fail(err, 'Library not removed');
     }
   }
 
@@ -173,7 +173,9 @@
     <div class="flat"><SwitchRow label="Shared" checked={shared} onChange={(on) => { shared = on; }} /></div>
     {#snippet actions()}
       <button type="button" class="text-btn quiet" onclick={() => { adding = false; }}>Cancel</button>
-      <button type="submit" class="text-btn" disabled={busy}>{busy ? 'Scanning' : 'Add'}</button>
+      <button type="submit" class="text-btn" disabled={busy || !name.trim() || !path.trim()}>
+        {busy ? 'Scanning' : 'Add'}
+      </button>
     {/snippet}
   </Dialog>
 {/if}
@@ -202,7 +204,7 @@
     </div>
     {#snippet actions()}
       <button type="button" class="text-btn quiet" onclick={() => { sharing = null; }}>Close</button>
-      <button type="submit" class="text-btn">Add</button>
+      <button type="submit" class="text-btn" disabled={!username.trim()}>Add</button>
     {/snippet}
   </Dialog>
 {/if}

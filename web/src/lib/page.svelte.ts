@@ -1,4 +1,11 @@
-import { api, type AlbumSummary, type ArtistSummary, type FolderListing, type Track } from './api';
+import {
+  api,
+  type AlbumSummary,
+  type ArtistSummary,
+  type FolderListing,
+  type StatsRange,
+  type Track,
+} from './api';
 import { library, moved, SMART_PLAYLISTS } from './library.svelte';
 import { player, type PlaySource } from './player.svelte';
 import { pageOf, type Route } from './route';
@@ -38,6 +45,7 @@ class Page {
   error = $state<unknown>(null);
   /** Keys of the selected rows, or null while not selecting. */
   selected = $state.raw<Set<string | number> | null>(null);
+  statsRange = $state<StatsRange>('month');
 
   /** The own playlist that is open. */
   playlist = $derived(library.playlists.find((p) => p.id === this.route.playlist) ?? null);
@@ -178,6 +186,7 @@ class Page {
     this.latest.abort();
     this.route = { tab: 'songs' };
     this.sorts = {};
+    this.statsRange = 'month';
     this.selected = null;
     this.tracks = [];
     this.artists = [];
@@ -286,7 +295,7 @@ class Page {
 
   private setFavorite(track: Track, value: boolean) {
     player.setFavorite(track.id, value);
-    library.favorites += value ? 1 : -1;
+    if (library.favorites !== null) library.favorites += value ? 1 : -1;
     const leaves = !value && this.route.playlist === 'favorites';
     this.changeTracks((t) => {
       if (t.id !== track.id) return t;
@@ -308,7 +317,7 @@ class Page {
     } catch (err) {
       this.setFavorite(track, !next);
       if (this.route.playlist === 'favorites') void this.load();
-      ui.fail(err, 'Failed updating favorite');
+      ui.fail(err, 'Favorite not saved');
     } finally {
       this.favoriteBusy.delete(track.id);
     }
@@ -318,7 +327,7 @@ class Page {
   private async savePlaylist(
     next: Track[],
     save: (id: string) => Promise<{ skipped?: string[] } | void>,
-    fallback: string,
+    what: string,
   ) {
     const id = this.playlist?.id;
     if (!id) return;
@@ -329,7 +338,7 @@ class Page {
       const res = await library.inOrder(() => save(id));
       if (res?.skipped?.length && stillOpen()) await this.load();
     } catch (err) {
-      ui.fail(err, fallback);
+      ui.fail(err, what);
       if (!stillOpen()) return;
       this.tracks = before;
       await this.load();
@@ -341,14 +350,14 @@ class Page {
     const next = moved(this.tracks, from, from + delta);
     if (!next) return;
     const ids = next.map((t) => t.id);
-    await this.savePlaylist(next, (id) => api.replacePlaylistTracks(id, ids), 'Failed moving the song');
+    await this.savePlaylist(next, (id) => api.replacePlaylistTracks(id, ids), 'Order not saved');
   }
 
   async removeFromPlaylist(track: Track) {
     await this.savePlaylist(
       this.tracks.filter((t) => t.id !== track.id),
       (id) => api.removePlaylistTracks(id, [track.id]),
-      'Failed removing the song',
+      `Not removed from "${this.playlist?.name}"`,
     );
     await library.loadPlaylists().catch(() => {});
   }

@@ -319,6 +319,7 @@ class MusicRepository(
     suspend fun syncFromServer(): Result<Int> = resultOf {
         if (!api.isConfigured()) return@resultOf 0
         val outcome = toTheEnd { sync.sync() }
+        prefs.readOnlyLibraries = outcome.readOnlyLibraries
         downloadQueue.enqueue((outcome.toRefresh + unfinishedDownloads()).map { DownloadItem(it) })
         outcome.trackCount
     }

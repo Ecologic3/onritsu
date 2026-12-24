@@ -48,7 +48,7 @@
       await api.revokeApiKey(key.id);
       await load();
     } catch (err) {
-      ui.fail(err, 'Failed deleting the key');
+      ui.fail(err, 'API key not deleted');
     }
   }
 
@@ -90,7 +90,7 @@
     </div>
     {#snippet actions()}
       <button type="button" class="text-btn quiet" onclick={() => { adding = false; }}>Cancel</button>
-      <button type="submit" class="text-btn" disabled={busy}>Create</button>
+      <button type="submit" class="text-btn" disabled={busy || !label.trim()}>Create</button>
     {/snippet}
   </Dialog>
 {/if}

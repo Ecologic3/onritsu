@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -18,6 +19,7 @@ import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.TagWriteResult
+import app.onritsu.android.data.retryAfterSecs
 import app.onritsu.android.player.PlaySource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,6 +66,9 @@ data class PlayingQueue(
 }
 
 /** The dialog that is open. Kept here, so it stays open when the screen is rotated. */
+/** [lockedUntil] is on the clock of [SystemClock.elapsedRealtime], after too many attempts. */
+data class SignInError(val text: String, val lockedUntil: Long?)
+
 sealed interface OpenDialog {
     /** [selection] is the one that [tracks] come from. */
     data class PickPlaylist(val tracks: List<TrackEntity>, val selection: Set<String>? = null) : OpenDialog
@@ -118,6 +123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var authBusy by mutableStateOf(false)
         private set
+    var signInError by mutableStateOf<SignInError?>(null)
     var showReconnect by mutableStateOf(false)
         private set
     var reconnectError by mutableStateOf<String?>(null)
@@ -136,7 +142,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Keys of the selected songs on the open page, null while nothing can be selected. */
     var selection by mutableStateOf<Set<String>?>(null)
-    var dialog by mutableStateOf<OpenDialog?>(null)
+    private var openDialog by mutableStateOf<OpenDialog?>(null)
+
+    /** Every dialog starts without the error of the one before. */
+    var dialog: OpenDialog?
+        get() = openDialog
+        set(value) {
+            openDialog = value
+            dialogBusy = false
+            dialogError = null
+        }
+    var dialogBusy by mutableStateOf(false)
+        private set
+    var dialogError by mutableStateOf<String?>(null)
+        private set
     var tagEditor by mutableStateOf<TagEditorState?>(null)
         private set
     var consentRequest by mutableStateOf<IntentSender?>(null)
@@ -273,10 +292,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { fail("Import failed: ${errorText(it)}") }
     }
 
-    fun addImporter(name: String, url: String, secret: String?) = launch {
-        repository.createImporter(name, url, secret)
-            .onSuccess { importersVersion++ }
-            .onFailure { fail("Importer not added: ${errorText(it)}") }
+    fun addImporter(name: String, url: String, secret: String?) = fromDialog("Importer not added") {
+        repository.createImporter(name, url, secret).onSuccess { importersVersion++ }
+    }
+
+    /** Closes the open dialog once [action] is through. An error is shown in it, or as a message if it was closed. */
+    private fun fromDialog(failure: String, action: suspend () -> Result<*>) {
+        val asking = dialog
+        if (dialogBusy) return
+        dialogBusy = true
+        dialogError = null
+        launch {
+            val error = action().exceptionOrNull()?.let { errorText(it) }
+            val isOpen = dialog === asking
+            when {
+                error == null -> if (isOpen) dialog = null
+                isOpen -> {
+                    dialogBusy = false
+                    dialogError = error
+                }
+                else -> fail("$failure: $error")
+            }
+        }
     }
 
     fun removeImporter(importer: ImporterSummaryDto) = launch {
@@ -352,20 +389,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Server session
 
     fun signIn(serverUrl: String, username: String, password: String) =
-        authenticate("Sign in failed") { repository.loginServer(serverUrl, username, password) }
+        authenticate { repository.loginServer(serverUrl, username, password) }
 
     fun register(serverUrl: String, inviteCode: String, username: String, password: String) =
-        authenticate("Registration failed") {
+        authenticate {
             repository.registerServer(serverUrl, inviteCode, username, password)
         }
 
-    private fun authenticate(failure: String, block: suspend () -> Result<String>) {
+    private fun authenticate(block: suspend () -> Result<String>) {
         if (authBusy) return
         authBusy = true
+        signInError = null
         launch {
             block()
                 .onSuccess { show("Signed in as $it") }
-                .onFailure { fail("$failure: ${errorText(it)}") }
+                .onFailure { signInError = SignInError(errorText(it), it.retryAfterSecs()?.let { secs -> SystemClock.elapsedRealtime() + secs * 1_000L }) }
             serverConnected = repository.isServerConnected()
             authBusy = false
         }
@@ -396,10 +434,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changePassword(current: String, next: String) = launch {
-        repository.changePassword(current, next)
-            .onSuccess { keys -> show(passwordChangedText(keys)) }
-            .onFailure { fail("Password not changed: ${errorText(it)}") }
+    fun changePassword(current: String, next: String) = fromDialog("Password not changed") {
+        repository.changePassword(current, next).onSuccess { keys -> show(passwordChangedText(keys)) }
     }
 
     fun signOut(keepDownloads: Boolean) = launch {
@@ -415,7 +451,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun canEditTags(track: TrackEntity): Boolean = editTarget(track) != null
 
     private fun editTarget(track: TrackEntity): TagEditTarget? =
-        tagEditTarget(track, serverConnected, repository.tagWriter.isAvailable)
+        tagEditTarget(track, serverConnected, repository.prefs.readOnlyLibraries, repository.tagWriter.isAvailable)
 
     fun openTagEditor(track: TrackEntity) {
         val target = editTarget(track) ?: return

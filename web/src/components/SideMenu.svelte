@@ -47,8 +47,8 @@
       <Icon name="plus" />
     </button>
   </h2>
-  {@render link({ tab: 'songs' }, 'all', 'All songs', library.songs)}
-  {@render link(playlist('favorites'), 'heart', SMART_PLAYLISTS.favorites, library.favorites)}
+  {@render link({ tab: 'songs' }, 'all', 'All songs', library.songs ?? '')}
+  {@render link(playlist('favorites'), 'heart', SMART_PLAYLISTS.favorites, library.favorites ?? '')}
   {#each library.playlists as own (own.id)}
     {@render link(playlist(own.id), 'list', own.name, own.track_count)}
   {/each}

@@ -47,6 +47,6 @@
   </label>
   {#snippet actions()}
     <button type="button" class="text-btn quiet" onclick={onClose}>Cancel</button>
-    <button type="submit" class="text-btn" disabled={busy}>Change</button>
+    <button type="submit" class="text-btn" disabled={busy || !current || !next || !repeated}>Change</button>
   {/snippet}
 </Dialog>

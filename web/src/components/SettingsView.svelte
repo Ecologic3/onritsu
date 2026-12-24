@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, type StreamQuality } from '../lib/api';
   import { appearance } from '../lib/appearance.svelte';
-  import { library } from '../lib/library.svelte';
+  import { library, ROLES } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
   import { player } from '../lib/player.svelte';
   import type { SettingsPage } from '../lib/route';
@@ -104,7 +104,7 @@
 />
 
 <h2 class="heading">Server</h2>
-{@render link('Libraries', String(library.libraries.length), 'libraries')}
+{@render link('Libraries', library.loaded ? String(library.libraries.length) : '', 'libraries')}
 {@render link('Server status', version, 'status')}
 
 <h2 class="heading">Users and access</h2>
@@ -117,7 +117,7 @@
 <h2 class="heading">Account</h2>
 <div class="entry">
   <span class="grow">Signed in as</span>
-  <span class="value cut">{library.user?.username} ({library.user?.role})</span>
+  <span class="value cut">{library.user && `${library.user.username} (${ROLES[library.user.role]})`}</span>
 </div>
 {@render row('Password', '', onPassword)}
 {@render row('Sign out', '', onSignOut)}

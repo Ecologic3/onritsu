@@ -59,6 +59,7 @@ import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.player.EqBandInfo
 import app.onritsu.android.player.EqModel
 import app.onritsu.android.player.PlaybackUiState
+import kotlin.math.roundToInt
 import java.util.Locale
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
@@ -68,12 +69,19 @@ enum class PlayerPanel { NONE, SPEED, EQUALIZER }
 
 private val WIDE_GAP = 56.dp
 private val KEY_SIZE = 52.dp
+private const val EQ_STEP_MB = 50
 
 @Composable
-internal fun NowPlayingScreen(shell: Shell, track: TrackEntity, panel: PlayerPanel, onPanel: (PlayerPanel) -> Unit) {
+internal fun NowPlayingScreen(
+    shell: Shell,
+    track: TrackEntity,
+    panel: PlayerPanel,
+    onPanel: (PlayerPanel) -> Unit,
+    showLyrics: Boolean,
+    onLyrics: (Boolean) -> Unit,
+) {
     val state by shell.model.playback.state.collectAsStateWithLifecycle()
     val queue = shell.queue
-    var showLyrics by rememberSaveable { mutableStateOf(false) }
     val wide = LocalWide.current
     val colors = colors
 
@@ -99,7 +107,7 @@ internal fun NowPlayingScreen(shell: Shell, track: TrackEntity, panel: PlayerPan
             val onItsSide = size.width > size.height && (!wide || window <= 480.dp)
             val cover: @Composable (Modifier) -> Unit = { modifier -> CoverArt(shell, track, state, showLyrics, modifier) }
             val controls: @Composable (Modifier) -> Unit = { modifier ->
-                Controls(shell, track, state, queue, modifier, onItsSide, panel, onPanel, showLyrics, onLyrics = { showLyrics = it })
+                Controls(shell, track, state, queue, modifier, onItsSide, panel, onPanel, showLyrics, onLyrics)
             }
             val openPanel: @Composable () -> Unit = {
                 when (panel) {
@@ -485,7 +493,7 @@ private fun RowScope.BandSlider(band: EqBandInfo, isMuted: Boolean, onChange: (I
         RangeBar(
             value = band.levelMb.toFloat(),
             range = band.minMb.toFloat()..band.maxMb.toFloat(),
-            onChange = { onChange(it.toInt()) },
+            onChange = { onChange(((it / EQ_STEP_MB).roundToInt() * EQ_STEP_MB).coerceIn(band.minMb, band.maxMb)) },
             label = "$name Hz",
             text = "$level dB",
             modifier = Modifier.fillMaxWidth().height(110.dp),

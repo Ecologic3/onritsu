@@ -98,7 +98,10 @@
       class={['icon-btn', { on: page.selected }]}
       aria-label="Select"
       aria-pressed={page.selected !== null}
-      onclick={() => { page.selected = page.selected ? null : new Set(); }}
+      onclick={() => {
+        if (page.selected) page.selected = null;
+        else nav.select();
+      }}
     ><Icon name="select" /></button>
     {#if tab !== 'queue'}
       <button

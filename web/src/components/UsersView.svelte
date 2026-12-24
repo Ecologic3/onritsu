@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type UserSummary } from '../lib/api';
-  import { library } from '../lib/library.svelte';
+  import { library, ROLES } from '../lib/library.svelte';
   import { ui } from '../lib/ui.svelte';
   import Icon from './Icon.svelte';
   import LoadError from './LoadError.svelte';
@@ -17,18 +17,18 @@
     }
   }
 
-  async function change(run: () => Promise<unknown>, fallback: string) {
+  async function change(run: () => Promise<unknown>, what: string) {
     try {
       await run();
       await load();
     } catch (err) {
-      ui.fail(err, fallback);
+      ui.fail(err, what);
     }
   }
 
   async function remove(user: UserSummary) {
     if (!(await ui.confirm(`Delete "${user.username}" with all playlists and plays?`, 'Delete'))) return;
-    await change(() => api.deleteAdminUser(user.id), 'Failed deleting the user');
+    await change(() => api.deleteAdminUser(user.id), 'User not deleted');
   }
 
   function canChange(user: UserSummary): boolean {
@@ -41,7 +41,7 @@
       {
         icon: 'artist',
         label: role === 'admin' ? 'Make admin' : 'Make member',
-        run: () => void change(() => api.patchAdminUser(user.id, { role }), 'Failed changing the role'),
+        run: () => void change(() => api.patchAdminUser(user.id, { role }), 'Role not changed'),
       },
       {
         icon: user.disabled ? 'check' : 'never',
@@ -49,7 +49,7 @@
         run: () =>
           void change(
             () => api.patchAdminUser(user.id, { disabled: !user.disabled }),
-            'Failed changing the user',
+            'User not changed',
           ),
       },
       { icon: 'remove', label: 'Delete', danger: true, run: () => void remove(user) },
@@ -65,7 +65,7 @@
 {#each users as user (user.id)}
   <div class={['entry', { menu: canChange(user) }]}>
     <span class="grow cut">{user.username}</span>
-    <span class="value">{user.role}{user.disabled ? ', disabled' : ''}</span>
+    <span class="value">{ROLES[user.role]}{user.disabled ? ', disabled' : ''}</span>
     {#if canChange(user)}
       <button class="icon-btn" aria-label="More" aria-haspopup="menu" onclick={(e) => openMenu(e.currentTarget, user)}>
         <Icon name="more" />

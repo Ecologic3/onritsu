@@ -7,17 +7,20 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
 
+/** What the app a file comes from calls it. */
+internal fun Context.nameOf(uri: Uri): String =
+    runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+
 /** Copies files other apps share into the app's own folder. */
 class ImportedFiles(private val context: Context, private val dir: File) {
     private val startedAt = System.currentTimeMillis()
 
     /** A name for the file behind [uri], with an audio extension if one can be found out. */
     fun nameOf(uri: Uri): String {
-        val shown = runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }
-        }.getOrNull() ?: uri.lastPathSegment
-        return audioFileName(shown, context.contentResolver.getType(uri))
+        return audioFileName(context.nameOf(uri), context.contentResolver.getType(uri))
     }
 
     /** Never overwrites: other content under a known name is stored as "name (2).ext". */

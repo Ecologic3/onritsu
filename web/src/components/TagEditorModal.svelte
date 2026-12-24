@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api, errorLabel, type ClearableTrackField, type Track } from '../lib/api';
+  import { tagError, type NumberField } from '../lib/tags';
   import { ui } from '../lib/ui.svelte';
   import Dialog from './Dialog.svelte';
   import SwitchRow from './SwitchRow.svelte';
@@ -17,8 +19,8 @@
 
   let { track, onSaved, onDeleted, onClose }: Props = $props();
 
-  let title = $state('');
-  let artist = $state('');
+  let title = $state(untrack(() => track.title));
+  let artist = $state(untrack(() => track.artist));
   let albumArtist = $state('');
   let album = $state('');
   let trackNumber = $state<number | null>(null);
@@ -35,6 +37,9 @@
   let saving = $state(false);
   let deleting = $state(false);
   let error = $state<string | null>(null);
+  /** Number fields without a valid number. What they hold reads as empty. */
+  let broken = $state.raw<Partial<Record<NumberField, boolean>>>({});
+  const invalid = $derived(tagError(title, artist, broken));
 
   $effect(() => {
     title = track.title;
@@ -45,9 +50,14 @@
     discNumber = track.disc_number;
     year = track.year;
     genre = track.genre ?? '';
+    broken = {};
     clearCover = false;
     dropCover();
   });
+
+  function check(field: NumberField, input: HTMLInputElement) {
+    broken = { ...broken, [field]: !input.validity.valid };
+  }
 
   function dropCover() {
     coverSeq += 1;
@@ -99,7 +109,7 @@
         coverBusy = false;
       } else {
         dropCover();
-        error = 'Cover is too large';
+        error = errorLabel('cover_too_large');
       }
     } catch {
       if (seq !== coverSeq) return;
@@ -155,16 +165,25 @@
 </script>
 
 <Dialog title="Edit tags" {onClose} onSubmit={() => void handleSave()}>
-  {#if error}<div class="fail" role="alert">{error}</div>{/if}
+  {#if invalid ?? error}<div class="fail" role="alert">{invalid ?? error}</div>{/if}
   <label class="field">Title<input type="text" bind:value={title} required /></label>
   <label class="field">Artist<input type="text" bind:value={artist} required /></label>
   <label class="field">Album<input type="text" bind:value={album} /></label>
   <label class="field">Album artist<input type="text" bind:value={albumArtist} /></label>
   <label class="field">Genre<input type="text" bind:value={genre} /></label>
   <div class="three">
-    <label class="field">Year<input type="number" min="0" max="2999" bind:value={year} /></label>
-    <label class="field">Track<input type="number" min="0" bind:value={trackNumber} /></label>
-    <label class="field">Disc<input type="number" min="0" bind:value={discNumber} /></label>
+    <label class="field">
+      Year
+      <input type="number" min="0" max="2999" bind:value={year} oninput={(e) => check('year', e.currentTarget)} />
+    </label>
+    <label class="field">
+      Track
+      <input type="number" min="0" bind:value={trackNumber} oninput={(e) => check('track', e.currentTarget)} />
+    </label>
+    <label class="field">
+      Disc
+      <input type="number" min="0" bind:value={discNumber} oninput={(e) => check('disc', e.currentTarget)} />
+    </label>
   </div>
   <div class="flat">
     <button type="button" class="entry" onclick={() => coverInput?.click()}>
@@ -194,7 +213,7 @@
       Delete file
     </button>
     <button type="button" class="text-btn quiet" onclick={onClose}>Cancel</button>
-    <button type="submit" class="text-btn" disabled={saving || deleting || coverBusy}>
+    <button type="submit" class="text-btn" disabled={saving || deleting || coverBusy || invalid !== null}>
       {saving ? 'Saving' : 'Save'}
     </button>
   {/snippet}

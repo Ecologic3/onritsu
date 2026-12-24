@@ -65,6 +65,8 @@ internal fun SongsPage(
     }
     val canMove = sort == SortOrder.DEFAULT && entry.filter.isBlank()
     val latest by rememberUpdatedState(tracks)
+    // A folder may hold only other folders.
+    val hasSongs = folders.isEmpty() || !tracks.isNullOrEmpty()
 
     BackHandler(enabled = selection != null && !shell.isDrawerOpen()) { model.selection = null }
 
@@ -75,19 +77,21 @@ internal fun SongsPage(
             title = title,
             summary = when {
                 shown == null -> ""
-                shownFolders.isNotEmpty() -> countOf(shownFolders.size, "folder")
+                shownFolders.isNotEmpty() || !hasSongs -> countOf(shownFolders.size, "folder")
                 else -> shown.summary
             },
             canFilter = true,
         ) {
             val listed = shown?.tracks.orEmpty()
-            IconAction(
-                Glyph.SELECT,
-                "Select",
-                onClick = { model.selection = if (selection == null) emptySet() else null },
-                active = selection != null,
-            )
-            if (!isQueue) {
+            if (hasSongs) {
+                IconAction(
+                    Glyph.SELECT,
+                    "Select",
+                    onClick = { model.selection = if (selection == null) emptySet() else null },
+                    active = selection != null,
+                )
+            }
+            if (hasSongs && !isQueue) {
                 MenuButton(Glyph.SORT, "Sort", active = sort != page.defaultSort) {
                     ActionMenu(
                         "Sort by",

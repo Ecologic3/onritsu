@@ -99,6 +99,8 @@ class ServerSync(
         val trackCount: Int,
         /** Saved tracks whose file or cover changed on the server. */
         val toRefresh: List<TrackEntity>,
+        /** Libraries this user cannot change. */
+        val readOnlyLibraries: Set<String>,
     )
 
     /**
@@ -137,7 +139,8 @@ class ServerSync(
         beforeSync { pushFavoritesLocked() }
         beforeSync { pushPlaylistEditsLocked() }
 
-        val unavailable = api.libraries().libraries.filter { !it.available }.map { it.id }.toSet()
+        val libraries = api.libraries().libraries
+        val unavailable = libraries.filter { !it.available }.map { it.id }.toSet()
         val tracks = fetchAllTracks()
         val favorites = resultOf { api.favoriteTrackIds() }.getOrDefault(emptyList())
         val toRefresh = applyTracks(tracks, favorites, unavailable)
@@ -145,7 +148,7 @@ class ServerSync(
         val playlists = api.playlists().playlists
         val details = playlists.mapNotNull { p -> resultOf { api.getPlaylist(p.id) }.getOrNull() }
         applyPlaylists(playlists, details)
-        Outcome(tracks.size, toRefresh)
+        Outcome(tracks.size, toRefresh, libraries.filter { !it.canWrite }.map { it.id }.toSet())
     }
 
     // Started in the background, so the user may have signed out by now.

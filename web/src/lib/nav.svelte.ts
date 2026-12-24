@@ -3,7 +3,7 @@ import { closeTopModal, openModals, setModalHandler } from './dialog';
 import { library } from './library.svelte';
 import { page } from './page.svelte';
 import { player } from './player.svelte';
-import { formatRoute, parseRoute, type Route } from './route';
+import { formatRoute, pageOf, parseRoute, type Route } from './route';
 import { ui } from './ui.svelte';
 
 /** What lies over the page. It has a history entry of its own, so Back closes it. */
@@ -12,7 +12,7 @@ type Overlay = 'menu' | 'now';
 interface EntryState {
   id?: number;
   overlay?: Overlay;
-  /** Extra entry, so that Back closes a menu or dialog instead of leaving the page. */
+  /** Extra entry, so that Back closes a menu or dialog or ends the selection instead of leaving the page. */
   guard?: boolean;
 }
 
@@ -31,10 +31,16 @@ class Nav {
   /** Going back from a guard that is not needed any more, to filter the page below it. */
   private dropping = false;
   private scrollPositions = new Map<number, number>();
+  /** Deleted pages, which Back and Forward skip. */
+  private gone = new Set<string>();
 
   /** A menu or dialog lies on top and takes the keys. */
   get covered(): boolean {
     return openModals() > (this.overlay ? 1 : 0);
+  }
+
+  private get selecting(): boolean {
+    return page.selected !== null && !this.overlay;
   }
 
   start() {
@@ -78,8 +84,14 @@ class Nav {
   }
 
   private guard() {
-    if (this.guarded || !this.covered) return;
+    if (this.guarded || !(this.covered || this.selecting)) return;
     this.push({ guard: true, overlay: this.overlay ?? undefined }, window.location.hash);
+  }
+
+  /** Starts to select songs. */
+  select() {
+    page.selected = new Set();
+    this.guard();
   }
 
   get narrow(): boolean {
@@ -104,6 +116,7 @@ class Nav {
     if (this.overlay || this.guarded || replace) this.replace(route);
     else if (url !== formatRoute(page.route)) this.push({}, url);
     this.overlay = null;
+    page.selected = null;
     ui.closeAll();
     this.visits += 1;
     void page.open(route, true);
@@ -114,8 +127,16 @@ class Nav {
 
   /** Back to where the user came from. A page opened by its address has only its parent. */
   back(parent: Route) {
-    if (this.entry > 0) window.history.back();
+    page.selected = null;
+    if (this.entry > (this.guarded ? 1 : 0)) window.history.back();
     else this.go(parent, true);
+  }
+
+  /** Leaves a page that was deleted. */
+  forget(route: Route) {
+    const id = pageOf(route);
+    this.gone.add(id);
+    if (page.id === id) this.back({ tab: 'songs' });
   }
 
   filter(query: string) {
@@ -132,8 +153,9 @@ class Nav {
 
   open(overlay: Overlay) {
     if (this.overlay === overlay) return;
-    if (this.overlay || this.guarded) {
-      if (!this.overlay) this.saveScroll(this.entry - 1);
+    if (this.guarded && !this.overlay) this.saveScroll(this.entry - 1);
+    // The guard of a selection stays below for later.
+    if (this.overlay || (this.guarded && !page.selected)) {
       this.guarded = false;
       window.history.replaceState({ id: this.entry, overlay }, '');
     } else {
@@ -171,6 +193,7 @@ class Nav {
       this.dropping = false;
       this.entry = target;
       this.replace(page.route);
+      this.guard();
       return;
     }
     const back = target < this.entry;
@@ -182,21 +205,31 @@ class Nav {
     if (back && wasGuarded && this.covered) {
       const others = openModals() - 1 > (this.overlay ? 1 : 0);
       closeTopModal();
-      // Another dialog is open below and needs the guard again.
-      if (others) window.history.forward();
+      // Another dialog or the selection is open below and needs the guard again.
+      if (others || this.selecting) window.history.forward();
       return;
     }
-    // The guard is back below the dialog that is still open.
-    if (!back && state.guard && this.covered) return;
+    if (back && wasGuarded && this.selecting && !state.overlay) {
+      page.selected = null;
+      return;
+    }
+    // The guard is back below what is still open.
+    if (!back && state.guard && (this.covered || this.selecting)) return;
     // Skips a guard that is not needed any more and an overlay that was left for another page.
-    if (back && (wasGuarded || state.guard || (state.overlay && !this.overlay))) {
+    const unused = state.guard && !page.selected;
+    if (back && (wasGuarded || unused || (state.overlay && !this.overlay))) {
       this.guarded = false;
       window.history.back();
       return;
     }
+    const route = parseRoute(window.location.hash);
+    if (this.gone.has(pageOf(route))) {
+      this.back({ tab: 'songs' });
+      return;
+    }
     this.overlay = state.overlay === 'now' && !player.currentTrack ? null : (state.overlay ?? null);
     ui.closeAll();
-    await page.open(parseRoute(window.location.hash));
+    await page.open(route);
     await tick();
     if (target === this.entry && this.scroller) {
       this.scroller.scrollTop = this.scrollPositions.get(target) ?? 0;

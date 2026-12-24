@@ -117,7 +117,7 @@
         selectImporter(true);
       }
     } catch (err) {
-      ui.fail(err, 'Failed loading importers');
+      ui.fail(err, 'Importers not loaded');
     }
   }
 
@@ -146,7 +146,7 @@
     const rows = files.map<UploadRow>(({ name }) => {
       const reason = failed.get(name);
       if (reason) return { name, state: reason, failed: true };
-      return { name, state: known.has(name) ? 'Already there' : 'Added' };
+      return { name, state: known.has(name) ? 'Already in library' : 'Added' };
     });
     // An answer about something that is not one of the files, such as a broken request.
     const names = new Set(files.map((file) => file.name));
@@ -168,7 +168,7 @@
       const failures = uploadFailures(res);
       uploads = finished(files, failures, duplicates);
       const parts = [`${countOf(res.uploaded.length, 'song')} added`];
-      if (duplicates.length > 0) parts.push(`${duplicates.length} already there`);
+      if (duplicates.length > 0) parts.push(`${duplicates.length} already in library`);
       if (failures.length > 0) parts.push(`${failures.length} failed`);
       ui.say(parts.join(', '));
       if (res.uploaded.length > 0) refreshLibraries();
@@ -232,7 +232,7 @@
       await api.deleteImporter(id);
       await loadImporters();
     } catch (err) {
-      ui.fail(err, 'Failed removing importer');
+      ui.fail(err, 'Importer not removed');
     }
   }
 
@@ -245,7 +245,7 @@
       const res = await api.importerSearch(importerId, impQuery.trim());
       if (importerId === activeImporterId) impResults = res.items ?? [];
     } catch (err) {
-      ui.fail(err, 'Importer search failed');
+      ui.fail(err, 'Search failed');
     } finally {
       searchingImp = false;
     }
@@ -270,7 +270,7 @@
       }
     } catch (err) {
       if (seq !== jobsSeq) return;
-      if (!silent) ui.fail(err, 'Failed loading jobs');
+      if (!silent) ui.fail(err, 'Jobs not loaded');
       const gone = err instanceof ApiError && [401, 403, 404].includes(err.status);
       if (!gone) schedulePoll(Math.min(pollDelay * 2, POLL_MAX_MS));
     } finally {
@@ -286,7 +286,7 @@
       await refreshJobs(true);
       return true;
     } catch (err) {
-      ui.fail(err, 'Failed starting import job');
+      ui.fail(err, 'Import failed');
       return false;
     }
   }
@@ -422,7 +422,7 @@
     </label>
     {#snippet actions()}
       <button type="button" class="text-btn quiet" onclick={() => { addingOpen = false; }}>Cancel</button>
-      <button type="submit" class="text-btn" disabled={addingImporter}>Add</button>
+      <button type="submit" class="text-btn" disabled={addingImporter || !newImpName.trim() || !newImpUrl.trim()}>Add</button>
     {/snippet}
   </Dialog>
 {/if}

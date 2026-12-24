@@ -523,7 +523,7 @@ class PlaybackManager(
             // Edited while the service was starting.
             if (queue.entries !== built) items = buildPlayableItems()
             if (items.isEmpty() || host == null) {
-                _errors.tryEmit(if (items.isEmpty()) "No playable songs" else "Playback could not start")
+                _errors.tryEmit(if (items.isEmpty()) unplayable(built.size) else "Playback could not start")
                 host?.player?.stop()
                 host?.player?.clearMediaItems()
                 setPlaying(false)
@@ -803,10 +803,12 @@ class PlaybackManager(
 
     private fun messageFor(failure: PlaybackFailure): String = when (failure) {
         PlaybackFailure.NETWORK -> "Server unreachable"
-        PlaybackFailure.SIGNED_OUT -> "Server session expired"
+        PlaybackFailure.SIGNED_OUT -> "Session expired"
         PlaybackFailure.CERTIFICATE -> "Server certificate not trusted"
-        else -> "This song cannot be played"
+        else -> unplayable(1)
     }
+
+    private fun unplayable(songs: Int): String = if (songs == 1) "This song cannot be played" else "These songs cannot be played"
 
     // Queue commands
 
@@ -911,7 +913,7 @@ class PlaybackManager(
         }
         val playable = tracks.filterIndexed { i, _ -> items[i] != null }
         if (playable.isEmpty()) {
-            _errors.tryEmit(if (tracks.size == 1) "Can't play ${tracks.first().title}" else "No playable songs")
+            _errors.tryEmit(unplayable(tracks.size))
             return
         }
         val before = queue.entries
@@ -1160,7 +1162,6 @@ class PlaybackManager(
         if (seekJob?.isActive == true) return
         val item = player.currentMediaItem ?: return
         val uri = item.localConfiguration?.uri ?: return
-        val title = queue.current?.track?.title
         seekJob = scope.launch {
             val isWhole = EncodedStream.awaitWholeFile(repository.api.httpClient, uri)
             ensureActive()
@@ -1169,9 +1170,43 @@ class PlaybackManager(
             if (isWhole) {
                 reloadCurrent(player, item.buildUpon().setUri(EncodedStream.whole(uri)).build(), targetMs)
             } else {
-                _errors.tryEmit("Can't seek in $title")
+                _errors.tryEmit("Position not changed")
                 publishPosition()
             }
+        }
+    }
+
+    /** Songs that are streamed go on in the new quality. The current one plays on until it can change over. */
+    fun onStreamQualityChanged() {
+        val player = player ?: return
+        scope.launch {
+            val entries = queue.entries
+            val items = withContext(Dispatchers.IO) { entries.map { buildMediaItem(it.track) } }
+            if (!isLoaded) return@launch
+            // Edited while building.
+            if (queue.entries !== entries) return@launch onStreamQualityChanged()
+            val current = queue.currentIndex
+            items.forEachIndexed { i, item ->
+                if (i != current && item != null && item.isOtherSourceThan(player.getMediaItemAt(i))) player.replaceMediaItem(i, item)
+            }
+            val item = items[current] ?: return@launch
+            if (item.isOtherSourceThan(player.getMediaItemAt(current))) changeSource(player, item)
+        }
+    }
+
+    private fun MediaItem.isOtherSourceThan(other: MediaItem): Boolean =
+        localConfiguration?.uri != other.localConfiguration?.uri?.buildUpon()?.fragment(null)?.build()
+
+    private fun changeSource(player: ExoPlayer, item: MediaItem) {
+        val uri = item.localConfiguration?.uri ?: return
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            val encoded = EncodedStream.matches(uri)
+            if (encoded && !EncodedStream.awaitWholeFile(repository.api.httpClient, uri)) return@launch
+            ensureActive()
+            val targetMs = pendingSeekMs ?: player.currentPosition
+            pendingSeekMs = null
+            reloadCurrent(player, if (encoded) item.buildUpon().setUri(EncodedStream.whole(uri)).build() else item, targetMs)
         }
     }
 
@@ -1258,6 +1293,7 @@ class PlaybackManager(
         setEvenVolume(prefs.evenVolume)
         setSpeed(prefs.playbackSpeed)
         setEqEnabled(prefs.eqEnabled)
+        onStreamQualityChanged()
         publishPresence()
     }
 

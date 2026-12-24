@@ -34,6 +34,13 @@ interface Question {
 
 const MESSAGE_MS = 4000;
 const ERROR_MS = 8000;
+/** An error stays at least this long when another message follows. */
+const ERROR_MIN_MS = 2500;
+
+interface Message {
+  text: string;
+  error: boolean;
+}
 
 class Ui {
   menu = $state.raw<OpenMenu | null>(null);
@@ -41,8 +48,11 @@ class Ui {
   /** Songs to add to a playlist. */
   picking = $state.raw<Track[] | null>(null);
   editing = $state.raw<Track | null>(null);
-  message = $state.raw<{ text: string; error: boolean } | null>(null);
+  message = $state.raw<Message | null>(null);
   private messageTimer: number | null = null;
+  /** Messages that wait for an error that was just shown. */
+  private waiting: Message[] = [];
+  private held = false;
 
   openMenu(at: Element | DOMRect, title: string, entries: () => MenuEntry[]) {
     this.menu = { at: at instanceof Element ? at.getBoundingClientRect() : at, title, entries };
@@ -78,22 +88,49 @@ class Ui {
     this.show(text, false);
   }
 
-  fail(err: unknown, fallback: string) {
+  /** Says what failed, and why if there is a reason: "Playlist not renamed: Server unreachable" */
+  fail(err: unknown, what: string) {
     // Signing out has its own screen.
     if (err instanceof ApiError && err.code === 'unauthorized') return;
-    this.show(err instanceof Error ? err.message : fallback, true);
+    this.show(err instanceof Error ? `${what}: ${err.message}` : what, true);
   }
 
   private show(text: string, error: boolean) {
+    this.waiting.push({ text, error });
+    if (!this.held) this.showNext();
+  }
+
+  /** A message takes the place of the last one, but not of an error that was just shown. */
+  private showNext() {
+    this.stopTimer();
+    const next = this.waiting.shift() ?? null;
+    this.message = next;
+    if (!next) return;
+    this.held = next.error;
+    if (this.held) this.messageTimer = window.setTimeout(() => this.release(), ERROR_MIN_MS);
+    else if (this.waiting.length > 0) this.showNext();
+    else this.messageTimer = window.setTimeout(() => this.closeMessage(), MESSAGE_MS);
+  }
+
+  private release() {
+    this.held = false;
+    if (this.waiting.length > 0) this.showNext();
+    else this.messageTimer = window.setTimeout(() => this.closeMessage(), ERROR_MS - ERROR_MIN_MS);
+  }
+
+  private stopTimer() {
     if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
-    this.message = { text, error };
-    this.messageTimer = window.setTimeout(() => this.closeMessage(), error ? ERROR_MS : MESSAGE_MS);
+    this.messageTimer = null;
   }
 
   closeMessage() {
-    if (this.messageTimer !== null) window.clearTimeout(this.messageTimer);
-    this.messageTimer = null;
-    this.message = null;
+    this.held = false;
+    this.showNext();
+  }
+
+  clearMessages() {
+    this.waiting = [];
+    this.closeMessage();
   }
 
   closeAll() {

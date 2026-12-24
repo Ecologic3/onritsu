@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import app.onritsu.android.data.local.nameOf
 import app.onritsu.android.data.readAtMost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,7 +16,7 @@ import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-class PickedCover(val base64: String, val mime: String)
+class PickedCover(val base64: String, val mime: String, val name: String)
 
 /** Reads a picked image and shrinks it when needed, so the tag request stays under the server's 12 MiB limit. */
 object CoverImage {
@@ -34,7 +35,7 @@ object CoverImage {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(original, 0, original.size, bounds)
             if (bounds.outWidth > 0 && max(bounds.outWidth, bounds.outHeight) <= MAX_EDGE) {
-                return@withContext PickedCover(encode(original), mime)
+                return@withContext PickedCover(encode(original), mime, context.nameOf(uri))
             }
         }
         val bitmap = decodeScaled(context, uri)
@@ -44,7 +45,7 @@ object CoverImage {
             out.toByteArray()
         }
         if (!fitsRequest(shrunk.size)) throw IOException("Cover image too large")
-        PickedCover(encode(shrunk), "image/jpeg")
+        PickedCover(encode(shrunk), "image/jpeg", context.nameOf(uri))
     }
 
     /** Size after scaling so the longer edge is at most [maxEdge]. Never scales up. */

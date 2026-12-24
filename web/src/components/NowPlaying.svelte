@@ -3,10 +3,12 @@
   import { api } from '../lib/api';
   import { dialog } from '../lib/dialog';
   import { formatSeconds } from '../lib/format';
+  import { library } from '../lib/library.svelte';
   import { openSongMenu } from '../lib/menus';
   import { nav } from '../lib/nav.svelte';
   import { page } from '../lib/page.svelte';
   import { EQ_FREQS, EQ_PRESETS, player } from '../lib/player.svelte';
+  import { pageOf } from '../lib/route';
   import { ui, type IconName } from '../lib/ui.svelte';
   import Icon from './Icon.svelte';
   import Lyrics from './Lyrics.svelte';
@@ -25,6 +27,10 @@
   let { tool = $bindable(), lyrics = $bindable() }: Props = $props();
 
   const track = $derived(player.currentTrack!);
+  /** A playlist may have another name by now. */
+  const playlist = $derived(
+    library.playlists.find((p) => pageOf({ tab: 'playlists', playlist: p.id }) === player.source?.page),
+  );
   const cover = $derived(track.has_cover ? api.coverUrl(track.id, 1024, track.cover_hash) : null);
   let failedCover = $state<string | null>(null);
   let scrubTime = $state<number | null>(null);
@@ -104,7 +110,7 @@
 >
   <div class="top">
     <button class="icon-btn" aria-label="Close" onclick={() => nav.close()}><Icon name="down" /></button>
-    <div>Playing from<b class="cut">{player.source?.name ?? 'Queue'}</b></div>
+    <div>Playing from<b class="cut">{playlist?.name ?? player.source?.name ?? 'Queue'}</b></div>
     <button
       class="icon-btn"
       aria-label="More"

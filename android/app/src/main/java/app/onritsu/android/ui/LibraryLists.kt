@@ -127,7 +127,7 @@ fun listFolder(tracks: List<TrackEntity>, path: String): FolderListing {
     }
     return FolderListing(
         folders = counts.map { (name, count) -> FolderEntry(name, count) }.sortedBy { it.name.lowercase() },
-        tracks = direct,
+        tracks = direct.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { folderPath(it) }),
     )
 }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type StatsResponse } from '../lib/api';
+  import { ApiError, api, type StatsRange, type StatsResponse } from '../lib/api';
   import { formatDate } from '../lib/format';
   import { nav } from '../lib/nav.svelte';
   import { page } from '../lib/page.svelte';
@@ -8,36 +8,35 @@
   import { ui } from '../lib/ui.svelte';
   import LoadError from './LoadError.svelte';
 
-  type Range = 'week' | 'month' | 'year' | 'all';
-
-  const RANGES: Array<[Range, string]> = [
+  const RANGES: Array<[StatsRange, string]> = [
     ['week', 'Week'],
     ['month', 'Month'],
     ['year', 'Year'],
     ['all', 'All time'],
   ];
 
-  let range = $state<Range>('month');
   let stats = $state<StatsResponse | null>(null);
   let error = $state<unknown>(null);
   let loadSeq = 0;
 
-  async function playTopTrack(trackId: string) {
+  async function playTopTrack(trackId: string, title: string) {
     try {
       player.playList([await api.track(trackId)], 0, page.source);
     } catch (err) {
-      ui.fail(err, 'This song cannot be played');
+      const gone = err instanceof ApiError && err.status === 404;
+      if (gone) ui.fail(null, `Song not in library: ${title}`);
+      else ui.fail(err, 'This song cannot be played');
     }
   }
 
   const most = (rows: Array<{ plays: number }>) => Math.max(1, ...rows.map((r) => r.plays));
 
-  async function load(r: Range) {
+  async function load(range: StatsRange) {
     const seq = ++loadSeq;
-    range = r;
+    page.statsRange = range;
     error = null;
     try {
-      const res = await api.stats(r);
+      const res = await api.stats(range);
       if (seq === loadSeq) stats = res;
     } catch (err) {
       if (seq !== loadSeq) return;
@@ -54,7 +53,7 @@
   }
 
   onMount(() => {
-    void load('month');
+    void load(page.statsRange);
   });
 </script>
 
@@ -73,15 +72,15 @@
 <div class="ranges">
   {#each RANGES as [value, label] (value)}
     <button
-      class={['text-btn', { quiet: range !== value }]}
-      aria-pressed={range === value}
+      class={['text-btn', { quiet: page.statsRange !== value }]}
+      aria-pressed={page.statsRange === value}
       onclick={() => void load(value)}
     >{label}</button>
   {/each}
 </div>
 
 {#if error}
-  <LoadError {error} onRetry={() => void load(range)} />
+  <LoadError {error} onRetry={() => void load(page.statsRange)} />
 {:else if stats}
   {@render total('Plays', stats.total_plays)}
   {@render total('Listening time', formatHoursMinutes(stats.total_listened_ms))}
@@ -104,7 +103,7 @@
   {#if stats.top_tracks.length > 0}
     <h2 class="heading">Top songs</h2>
     {#each stats.top_tracks as t (t.track_id)}
-      {@render rank(`${t.artist} - ${t.title}`, t.plays, most(stats.top_tracks), () => void playTopTrack(t.track_id))}
+      {@render rank(`${t.artist} - ${t.title}`, t.plays, most(stats.top_tracks), () => void playTopTrack(t.track_id, t.title))}
     {/each}
   {/if}
   {#if stats.top_artists.length > 0}

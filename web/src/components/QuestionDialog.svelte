@@ -5,10 +5,10 @@
 
   const question = ui.question!;
   let value = $state(untrack(() => question.value ?? ''));
+  const empty = $derived(question.value !== null && !value.trim());
 
   function submit() {
-    if (question.value === null) question.answer('');
-    else if (value.trim()) question.answer(value.trim());
+    if (!empty) question.answer(value.trim());
   }
 </script>
 
@@ -24,6 +24,6 @@
   {/snippet}
   {#snippet actions()}
     <button type="button" class="text-btn quiet" onclick={() => question.answer(null)}>Cancel</button>
-    <button type="submit" class={['text-btn', { danger: question.danger }]}>{question.confirm}</button>
+    <button type="submit" class={['text-btn', { danger: question.danger }]} disabled={empty}>{question.confirm}</button>
   {/snippet}
 </Dialog>

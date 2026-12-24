@@ -54,7 +54,7 @@ fun TagEditorDialog(model: MainViewModel, editor: TagEditorState) {
             Column {
                 SettingRow(
                     label = "Cover",
-                    value = if (editor.cover != null) "Selected" else "Choose file",
+                    value = editor.cover?.name ?: "Choose file",
                     onClick = { coverPicker.launch("image/*") },
                     enabled = editable,
                     sides = 0.dp,

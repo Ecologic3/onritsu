@@ -1,13 +1,12 @@
 <script lang="ts">
   import { api, type InviteInfo } from '../lib/api';
   import { formatDate } from '../lib/format';
+  import { ROLES } from '../lib/library.svelte';
   import { ui } from '../lib/ui.svelte';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
   import LoadError from './LoadError.svelte';
   import SecretDialog from './SecretDialog.svelte';
-
-  const ROLES = { member: 'Member', admin: 'Admin' };
 
   let invites = $state.raw<InviteInfo[]>([]);
   let loadError = $state<unknown>(null);
@@ -55,7 +54,7 @@
       await api.deleteInvite(id);
       await load();
     } catch (err) {
-      ui.fail(err, 'Failed deleting the invite');
+      ui.fail(err, 'Invite not deleted');
     }
   }
 
@@ -77,7 +76,7 @@
 {:else}
   {#each invites as invite (invite.id)}
     <div class="entry invite">
-      <span class="grow">{invite.role}<span class="sub num">{details(invite)}</span></span>
+      <span class="grow">{ROLES[invite.role]}<span class="sub num">{details(invite)}</span></span>
       <button class="icon-btn" aria-label="Delete" onclick={() => void remove(invite.id)}><Icon name="close" /></button>
     </div>
   {:else}
@@ -95,10 +94,10 @@
       </button>
     </div>
     <label class="field">Uses<input type="number" min="1" max="100" bind:value={maxUses} required /></label>
-    <label class="field">Hours valid<input type="number" min="1" max="8760" bind:value={hours} required /></label>
+    <label class="field">Valid for (hours)<input type="number" min="1" max="8760" bind:value={hours} required /></label>
     {#snippet actions()}
       <button type="button" class="text-btn quiet" onclick={() => { adding = false; }}>Cancel</button>
-      <button type="submit" class="text-btn" disabled={busy}>Create</button>
+      <button type="submit" class="text-btn" disabled={busy || !maxUses || !hours}>Create</button>
     {/snippet}
   </Dialog>
 {/if}

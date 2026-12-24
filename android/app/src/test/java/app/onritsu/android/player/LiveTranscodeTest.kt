@@ -53,7 +53,7 @@ class LiveTranscodeTest : PlayerHarness() {
         )
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
-                request.path.orEmpty().endsWith("/stream?quality=low") -> stream(request.getHeader("Range"))
+                request.path.orEmpty().contains("/stream?quality=") -> stream(request.getHeader("Range"))
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -89,6 +89,26 @@ class LiveTranscodeTest : PlayerHarness() {
         assertEquals("a", player!!.currentMediaItem?.mediaId)
         assertEquals(2, player!!.mediaItemCount)
         assertEquals(1, probes.get())
+        assertEquals(emptyList<String>(), errors)
+    }
+
+    @Test
+    fun aNewQualityIsUsedAtOnceAndKeepsThePosition() {
+        fun qualities() = (0 until player!!.mediaItemCount).map { player!!.getMediaItemAt(it).localConfiguration!!.uri.getQueryParameter("quality") }
+        playback.playList(remote("a", "b"))
+        waitFor("playback") { player?.isPlaying == true && player!!.currentPosition > 500L }
+
+        app.repository.prefs.streamQuality = "high"
+        playback.onStreamQualityChanged()
+        waitFor("the question to the server") { probes.get() > 0 }
+        assertEquals(listOf("low", "high"), qualities())
+        assertTrue(player!!.isPlaying)
+
+        val before = player!!.currentPosition
+        encoded.countDown()
+        waitFor("the new stream") { qualities() == listOf("high", "high") && player!!.isPlaying }
+        assertTrue("at ${player!!.currentPosition}", player!!.currentPosition >= before)
+        assertEquals("a", player!!.currentMediaItem?.mediaId)
         assertEquals(emptyList<String>(), errors)
     }
 

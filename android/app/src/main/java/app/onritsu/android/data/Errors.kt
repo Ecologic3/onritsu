@@ -53,9 +53,9 @@ internal val ERROR_TEXTS = mapOf(
     "invalid_cover_image" to "Cover image not supported",
     "invalid_credentials" to "Wrong username or password",
     "invalid_current_password" to "Wrong current password",
-    "invalid_invite" to "Invite not valid",
+    "invalid_invite" to "Invalid invite code",
     "invalid_year" to "Year must be from 1000 to 9999",
-    "invite_expired_or_used" to "Invite not valid",
+    "invite_expired_or_used" to "Invalid invite code",
     "library_unavailable" to "Library folder unavailable",
     "mdta_tags" to "Tags of this file cannot be edited",
     "network_error" to "Server unreachable",
@@ -94,6 +94,10 @@ fun serverErrorText(code: String): String =
 /** The server was not reached, or the connection to it was lost. */
 fun Throwable.isNetworkFailure(): Boolean =
     this is UnknownHostException || this is SocketException || this is InterruptedIOException
+
+/** How long the server refuses more attempts to sign in. */
+fun Throwable.retryAfterSecs(): Long? =
+    (this as? ApiHttpException)?.let { Regex(""""retry_after_secs":\s*(\d+)""").find(it.body) }?.groupValues?.get(1)?.toLongOrNull()
 
 fun Throwable.readableMessage(): String = when {
     this is ApiHttpException -> {

@@ -38,13 +38,13 @@ data class UploadRow(
     val error: String? = null,
 )
 
-/** For example "12 songs added, 1 already there, 2 failed". */
+/** For example "12 songs added, 1 already in library, 2 failed". */
 fun uploadSummary(rows: List<UploadRow>): String {
     val counts = rows.groupingBy { it.state }.eachCount()
     val added = counts[UploadState.ADDED] ?: 0
     return listOfNotNull(
         if (added == 1) "1 song added" else "$added songs added",
-        counts[UploadState.DUPLICATE]?.let { "$it already there" },
+        counts[UploadState.DUPLICATE]?.let { "$it already in library" },
         counts[UploadState.FAILED]?.let { "$it failed" },
     ).joinToString(", ")
 }

@@ -112,7 +112,7 @@ export interface ApiKeyInfo {
 
 export interface InviteInfo {
   id: string;
-  role: string;
+  role: 'admin' | 'member';
   max_uses: number;
   uses: number;
   expires_at: number | null;
@@ -282,6 +282,8 @@ export interface TrackPatchInput {
 }
 
 export type StreamQuality = 'original' | 'high' | 'medium' | 'low';
+
+export type StatsRange = 'week' | 'month' | 'year' | 'all';
 
 export interface StatsResponse {
   range: string;
@@ -593,7 +595,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ plays }),
     }),
-  stats: (range: 'week' | 'month' | 'year' | 'all' = 'month') =>
+  stats: (range: StatsRange = 'month') =>
     apiJson<StatsResponse>(
       `/api/v1/stats?range=${range}&tz_offset_minutes=${-new Date().getTimezoneOffset()}`,
     ),

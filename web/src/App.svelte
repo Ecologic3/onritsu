@@ -67,7 +67,7 @@
     if (!library.user || tab !== 'songs' || page.loading || page.error || page.tracks.length > 0) return;
     const timer = window.setInterval(() => {
       void library.loadLibraries().then(() => {
-        if (library.songs > 0) void page.load();
+        if (library.songs) void page.load();
       }).catch(() => {});
     }, 4000);
     return () => window.clearInterval(timer);
@@ -87,7 +87,7 @@
     if (!library.user) return;
     player.clearSession();
     ui.closeAll();
-    ui.closeMessage();
+    ui.clearMessages();
     shortcutsOpen = false;
     passwordOpen = false;
     library.reset(null);
@@ -128,8 +128,8 @@
     signedOutBy = null;
     player.startSession(user.id);
     void page.load();
-    void library.loadLibraries().catch((err: unknown) => ui.fail(err, 'Failed loading libraries'));
-    void library.loadPlaylists().catch((err: unknown) => ui.fail(err, 'Failed loading playlists'));
+    void library.loadLibraries().catch((err: unknown) => ui.fail(err, 'Libraries not loaded'));
+    void library.loadPlaylists().catch((err: unknown) => ui.fail(err, 'Playlists not loaded'));
   }
 
   async function handleLogout() {

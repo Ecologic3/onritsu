@@ -6,8 +6,13 @@ import app.onritsu.android.data.local.LocalTagEdit
 enum class TagEditTarget { SERVER, DEVICE }
 
 /** Where an edit would be written, or null when this track cannot be edited right now. */
-fun tagEditTarget(track: TrackEntity, serverConnected: Boolean, writerAvailable: Boolean): TagEditTarget? = when {
-    track.remoteId != null && serverConnected -> TagEditTarget.SERVER
+fun tagEditTarget(
+    track: TrackEntity,
+    serverConnected: Boolean,
+    readOnlyLibraries: Set<String>,
+    writerAvailable: Boolean,
+): TagEditTarget? = when {
+    track.remoteId != null && serverConnected -> TagEditTarget.SERVER.takeIf { track.libraryId !in readOnlyLibraries }
     track.isAvailableOffline && writerAvailable -> TagEditTarget.DEVICE
     else -> null
 }

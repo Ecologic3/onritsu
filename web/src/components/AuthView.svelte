@@ -27,6 +27,11 @@
   let lockedUntil = $state(0);
   let now = $state(Date.now());
 
+  const incomplete = $derived(
+    setupRequired
+      ? !createdOwner && !(username.trim() && password)
+      : mode === 'register' && !(inviteCode.trim() && username.trim() && password),
+  );
   const lockedSecs = $derived(Math.max(0, Math.ceil((lockedUntil - now) / 1000)));
 
   $effect(() => {
@@ -138,7 +143,7 @@
       </label>
     {/if}
 
-    <button class="submit" type="submit" disabled={busy}>
+    <button class="submit" type="submit" disabled={busy || incomplete}>
       {#if createdOwner}
         {libraryPath.trim() ? 'Add library' : 'Continue'}
       {:else if setupRequired || mode === 'register'}

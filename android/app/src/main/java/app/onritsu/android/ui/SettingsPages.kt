@@ -1,5 +1,6 @@
 package app.onritsu.android.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -16,9 +17,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.ServerStatusDto
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 
 private val THEMES = listOf(true to "Dark", false to "Light")
@@ -70,6 +74,7 @@ private fun PlaybackSettings(model: MainViewModel) {
     ChoiceRow("Stream quality", QUALITIES, quality, onChoose = {
         quality = it
         prefs.streamQuality = it
+        model.playback.onStreamQualityChanged()
     })
     SwitchRow("Even volume", checked = state.evenVolume, onCheckedChange = model.playback::setEvenVolume)
     SwitchRow("Online lyrics (LRCLIB)", checked = onlineLyrics, onCheckedChange = {
@@ -129,9 +134,14 @@ private fun ServerSettings(shell: Shell) {
     SettingRow(Page.Fixed.STATUS.label, value = version, onClick = { shell.open(Page.Fixed.STATUS) })
 
     SectionHeading("Account")
-    SettingRow("Signed in as", value = "${repository.prefs.username} (${repository.prefs.userRole ?: "member"})")
+    val role = (repository.prefs.userRole ?: "member").replaceFirstChar(Char::uppercase)
+    SettingRow("Signed in as", value = "${repository.prefs.username} ($role)")
     SettingRow("Password", enabled = !sessionExpired, onClick = { model.dialog = OpenDialog.ChangePassword })
-    SettingRow("Sign out", onClick = { model.dialog = OpenDialog.SignOut })
+    val offline by model.offlineTracks.collectAsStateWithLifecycle()
+    SettingRow("Sign out", enabled = offline != null, onClick = {
+        // Only the songs on this phone leave something to decide.
+        if (offline.orEmpty().any { it.isKeptFromServer }) model.dialog = OpenDialog.SignOut else model.signOut(keepDownloads = false)
+    })
 }
 
 @Composable
@@ -246,7 +256,9 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
     // Not saveable: a password must not end up in the saved instance state.
     var password by remember { mutableStateOf("") }
     var marksEmpty by remember { mutableStateOf(false) }
+    val lockedSecs = remainingSecs(model.signInError?.lockedUntil)
 
+    DisposableEffect(Unit) { onDispose { model.signInError = null } }
     LaunchedEffect(model.serverConnected) {
         if (model.serverConnected) shell.navigate(shell.nav.close(entry.page))
     }
@@ -254,7 +266,7 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
     fun submit() {
         if (model.authBusy) return
         marksEmpty = address.isBlank() || username.isBlank() || password.isEmpty() || (isRegistering && inviteCode.isBlank())
-        if (marksEmpty) return
+        if (marksEmpty || lockedSecs > 0) return
         if (isRegistering) model.register(address, inviteCode, username, password) else model.signIn(address, username, password)
     }
 
@@ -263,6 +275,9 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
             Modifier.align(Alignment.CenterHorizontally).padding(24.dp).widthIn(max = 340.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            model.signInError?.let { error ->
+                if (error.lockedUntil == null) ErrorText(error.text) else if (lockedSecs > 0) ErrorText("${error.text}. Try again in ${formatMs(lockedSecs * 1_000L)}")
+            }
             LineField(address, { address = it }, "Address", isError = marksEmpty && address.isBlank(), keyboardType = KeyboardType.Uri)
             if (isUnencryptedUrl(address)) ErrorText("Plain HTTP connection")
             if (isRegistering) LineField(inviteCode, { inviteCode = it }, "Invite code", isError = marksEmpty && inviteCode.isBlank())
@@ -278,11 +293,26 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
                 onClick = {
                     isRegistering = !isRegistering
                     marksEmpty = false
+                    model.signInError = null
                 },
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
         }
     }
+}
+
+/** Counts down to [until] on the clock of [SystemClock.elapsedRealtime]. */
+@Composable
+private fun remainingSecs(until: Long?): Long {
+    fun left() = if (until == null) 0L else ((until - SystemClock.elapsedRealtime() + 999L) / 1_000L).coerceAtLeast(0L)
+    var secs by remember(until) { mutableLongStateOf(left()) }
+    LaunchedEffect(until) {
+        while (secs > 0L) {
+            delay(1_000L)
+            secs = left()
+        }
+    }
+    return secs
 }
 
 /** The one button with a background. */

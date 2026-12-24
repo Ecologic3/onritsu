@@ -119,6 +119,9 @@ class LibraryListsTest {
         val music = listFolder(tracks, "Music")
         assertEquals(listOf(FolderEntry("FLAC", 2)), music.folders)
         assertEquals(listOf("1"), music.tracks.map { it.id })
+
+        val files = listOf(track("b", relPath = "x/02.flac"), track("c", relPath = "X/03.flac"), track("a", relPath = "x/01.flac"))
+        assertEquals(listOf("a", "b"), listFolder(files, "x").tracks.map { it.id })
     }
 
     @Test

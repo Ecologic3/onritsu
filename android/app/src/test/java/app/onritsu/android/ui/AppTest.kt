@@ -13,7 +13,6 @@ import androidx.compose.ui.text.style.ResolvedTextDirection
 import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.player.PlaySource
-import app.onritsu.android.player.RepeatMode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,19 +31,12 @@ class AppTest : UiHarness() {
     private val dao get() = app.repository.dao
 
     private fun loadPaused(tracks: List<TrackEntity>, index: Int = 0) {
-        // The simulated speaker is fast and could be at the next song already.
-        repeat(RepeatMode.ONE)
         playback.playList(tracks, index, PlaySource("all", "All songs"))
         waitFor("playback") { player?.isPlaying == true }
         playback.togglePlayPause()
         waitFor("pause") { !playback.state.value.isPlaying }
-        repeat(RepeatMode.OFF)
         playback.seekTo(1_000L)
         settle()
-    }
-
-    private fun repeat(mode: RepeatMode) {
-        while (playback.state.value.repeatMode != mode) playback.cycleRepeat()
     }
 
     private fun SemanticsNode.state() = config.getOrNull(SemanticsProperties.StateDescription)
@@ -118,14 +110,87 @@ class AppTest : UiHarness() {
     }
 
     @Test
+    fun aDialogStaysOpenWithTheReasonWhenTheServerCannotBeReached() {
+        serverSongs("one")
+        launch()
+        model.dialog = OpenDialog.ChangePassword
+        await("New password")
+        type("Current password", "old password")
+        type("New password", "new password")
+        type("Repeat new password", "new password")
+        tap("Change")
+        await("Server unreachable")
+        assertEquals(OpenDialog.ChangePassword, model.dialog)
+
+        model.dialog = OpenDialog.AddImporter
+        settle()
+        assertFalse(has("Server unreachable"))
+    }
+
+    @Test
+    fun signingOutWithoutSongsOnThePhoneAsksNothing() {
+        val song = serverSongs("one").single()
+        launch()
+        openPage("Settings")
+        scrollToTheEnd()
+        tap("Sign out")
+        waitFor("the end") { settle(100); !model.serverConnected }
+        assertNull(model.dialog)
+        assertNull(runBlocking { dao.getTrackById(song.id) })
+    }
+
+    @Test
+    fun signingOutAsksAboutSongsOnThePhone() {
+        val song = serverSongs("one") { it.copy(offlinePath = File(app.cacheDir, "one.wav").path) }.single()
+        launch()
+        openPage("Settings")
+        scrollToTheEnd()
+        tap("Sign out")
+        await("1 song on this phone")
+        tap("Keep songs")
+        waitFor("the end") { settle(100); !model.serverConnected }
+        assertEquals("one", runBlocking { dao.getTrackById(song.id) }?.id)
+    }
+
+    @Test
+    fun aFolderOfFoldersHasNothingToSelectOrSort() {
+        serverSongs("one", "two") { it.copy(relPath = "Band/${it.id}.wav") }
+        launch()
+        openPage("Folders")
+        await("Band")
+        assertFalse(has("Select"))
+        assertFalse(has("Sort"))
+        tap("Filter")
+        type("Filter", "nothing")
+        await("0 folders")
+        type("Filter", "")
+        tap("Band")
+        await("Title one")
+        assertTrue(has("Select"))
+        assertTrue(has("Sort"))
+    }
+
+    @Test
+    fun tagsOfALibraryWithoutWriteAccessAreNotOffered() {
+        serverSongs("one")
+        app.repository.prefs.readOnlyLibraries = setOf("lib")
+        launch()
+        await("Title one")
+        tap("More", nth = all("More").lastIndex)
+        await("Go to album")
+        assertFalse(has("Edit tags"))
+    }
+
+    @Test
     fun aLateAnswerLeavesTheNextDialogOpen() {
         val songs = serverSongs("one", "two")
         launch()
-        // The server cannot be reached, so saving takes a moment and fails.
-        model.openTagEditor(songs[0])
-        model.updateTagForm(model.tagEditor!!.form.copy(title = "Other"))
-        model.saveTags()
-        assertTrue(model.tagEditor!!.busy)
+        // The server cannot be reached, so saving fails. On a busy machine that can happen at once.
+        do {
+            model.openTagEditor(songs[0])
+            model.updateTagForm(model.tagEditor!!.form.copy(title = "Other"))
+            model.saveTags()
+        } while (!model.tagEditor!!.busy)
         model.closeTagEditor()
         model.openTagEditor(songs[0])
         val reopened = model.tagEditor!!

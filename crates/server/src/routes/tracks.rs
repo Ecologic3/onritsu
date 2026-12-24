@@ -708,6 +708,11 @@ pub async fn delete_track(
     }
 }
 
+/// The track that shows its cover for a whole group: the first one that has a cover.
+const FIRST_COVER: &str = "json_group_array(id ORDER BY artist COLLATE NOCASE, COALESCE(album, '') COLLATE NOCASE,
+    COALESCE(disc_number, 0), COALESCE(track_number, 0), title COLLATE NOCASE, id)
+    FILTER (WHERE cover_hash IS NOT NULL) ->> 0";
+
 pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
         Ok(ids) => ids,
@@ -728,7 +733,7 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
                  SELECT artist,
                         COUNT(*) AS track_count,
                         COUNT(DISTINCT NULLIF(album, '')) AS album_count,
-                        MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id
+                        {FIRST_COVER} AS cover_track_id
                  FROM tracks
                  WHERE missing_since IS NULL AND library_id IN ({})
                  GROUP BY artist
@@ -780,7 +785,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
                         MAX(year) AS year,
                         COUNT(*) AS track_count,
                         SUM(duration_ms) AS total_duration_ms,
-                        MAX(CASE WHEN cover_hash IS NOT NULL THEN id END) AS cover_track_id,
+                        {FIRST_COVER} AS cover_track_id,
                         CASE WHEN album IS NULL OR TRIM(album) = '' THEN 1 ELSE 0 END AS is_singles
                  FROM tracks
                  WHERE missing_since IS NULL AND library_id IN ({})
@@ -871,7 +876,7 @@ pub async fn list_folders(
              FROM (SELECT {rest} AS rest FROM tracks t WHERE {scope})
              WHERE instr(rest, '/') > 0
              GROUP BY name
-             ORDER BY name ASC"
+             ORDER BY name COLLATE NOCASE ASC, name ASC"
         ))?;
         let folders = stmt
             .query_map(params_from_iter(values), |r| {
@@ -1071,6 +1076,7 @@ mod tests {
             ("wav", "a_b/Čaj/e.wav"),
             ("wav", "axb/f.wav"),
             ("wav", "A_B/g.wav"),
+            ("wav", "B/h.wav"),
             ("wav", "a_b0.wav"),
             ("wav", "a_b.wav"),
         ])
@@ -1078,7 +1084,7 @@ mod tests {
         let root = s.get("/folders").await;
         let names: Vec<&str> =
             root["folders"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["100%", "100x", "A_B", "a_b", "axb"]);
+        assert_eq!(names, ["100%", "100x", "A_B", "a_b", "axb", "B"]);
         assert_eq!(root["folders"][3]["track_count"], 3);
         assert_eq!(paths(&root), ["a_b.wav", "a_b0.wav"]);
 
@@ -1092,6 +1098,37 @@ mod tests {
         );
         assert_eq!(paths(&s.get("/tracks?folder=100%25").await), ["100%/a.wav"]);
         assert_eq!(s.get("/tracks?folder=a_b").await["count"], 3);
+    }
+
+    #[tokio::test]
+    async fn groups_show_the_cover_of_their_first_song_that_has_one() {
+        let s = server_with(&[("wav", "a.wav"), ("wav", "b.wav"), ("wav", "c.wav"), ("wav", "d.wav")]).await;
+        s.state
+            .db
+            .with_conn(|c| {
+                for (path, album, disc, track, cover) in [
+                    ("a.wav", "first", 1, 1, None),
+                    ("b.wav", "first", 1, 2, Some("b")),
+                    ("c.wav", "first", 2, 1, Some("c")),
+                    ("d.wav", "Second", 1, 1, Some("d")),
+                ] {
+                    c.execute(
+                        "UPDATE tracks SET artist = 'X', album = ?2, disc_number = ?3, track_number = ?4, cover_hash = ?5
+                         WHERE rel_path = ?1",
+                        params![path, album, disc, track, cover],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let artists = s.get("/artists").await["artists"].clone();
+        assert_eq!((&artists[0]["cover_track_id"], &artists[0]["cover_hash"]), (&json!(s.track_id("b.wav")), &json!("b")));
+        let albums = s.get("/albums").await["albums"].clone();
+        assert_eq!((&albums[0]["name"], &albums[0]["cover_hash"]), (&json!("first"), &json!("b")));
+        assert_eq!((&albums[1]["name"], &albums[1]["cover_hash"]), (&json!("Second"), &json!("d")));
+
+        s.state.db.with_conn(|c| c.execute("UPDATE tracks SET cover_hash = NULL", [])).unwrap();
+        assert_eq!(s.get("/artists").await["artists"][0]["cover_track_id"], Value::Null);
     }
 
     #[tokio::test]

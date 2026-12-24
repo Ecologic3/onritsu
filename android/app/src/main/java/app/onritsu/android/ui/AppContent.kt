@@ -84,6 +84,7 @@ fun AppContent(model: MainViewModel) {
     var coverAccent by remember { mutableStateOf<Int?>(null) }
     var darkTheme by remember(model.importedSettings) { mutableStateOf(model.repository.prefs.themeMode != "light") }
     var panel by rememberSaveable { mutableStateOf(PlayerPanel.NONE) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -136,7 +137,7 @@ fun AppContent(model: MainViewModel) {
             CompositionLocalProvider(LocalWide provides wide, LocalMenus provides shell.menus) {
                 val track = currentTrack
                 if (nav.showNowPlaying && track != null) {
-                    NowPlayingScreen(shell, track, panel, onPanel = { panel = it })
+                    NowPlayingScreen(shell, track, panel, onPanel = { panel = it }, showLyrics, onLyrics = { showLyrics = it })
                     MessageBar(message, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 16.dp))
                 } else {
                     MainSurface(
@@ -207,7 +208,7 @@ private fun MessageBar(shown: MutableState<Notice?>, modifier: Modifier) {
             .padding(horizontal = 16.dp, vertical = 9.dp)
             .semantics { liveRegion = if (message.isError) LiveRegionMode.Assertive else LiveRegionMode.Polite },
     ) {
-        Line(message.text, maxLines = 4)
+        Line(message.text, maxLines = 4, color = if (message.isError) colors.danger else colors.text)
     }
 }
 

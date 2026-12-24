@@ -139,7 +139,7 @@ class MusicRepositoryTest : AndroidDataTest() {
         assertEquals(listOf("new.mp3", "known.mp3", "bad.mp3"), rows.map { it.name })
         assertEquals(listOf(UploadState.ADDED, UploadState.DUPLICATE, UploadState.FAILED), rows.map { it.state })
         assertEquals(listOf(null, null, "Not readable as audio"), rows.map { it.error })
-        assertEquals("1 song added, 1 already there, 1 failed", uploadSummary(rows))
+        assertEquals("1 song added, 1 already in library, 1 failed", uploadSummary(rows))
 
         // The next batch starts a new list.
         idle(repository.uploads)

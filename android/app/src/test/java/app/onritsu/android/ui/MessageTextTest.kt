@@ -97,7 +97,7 @@ class MessageTextTest {
     fun uploadRowsSayWhatHappened() {
         val row = UploadRow("key", "a.flac")
         assertEquals("Waiting", uploadStateText(row))
-        assertEquals("Already there", uploadStateText(row.copy(state = UploadState.DUPLICATE)))
+        assertEquals("Already in library", uploadStateText(row.copy(state = UploadState.DUPLICATE)))
         assertEquals("Failed", uploadStateText(row.copy(state = UploadState.FAILED)))
         assertEquals("Not readable as audio", uploadStateText(row.copy(state = UploadState.FAILED, error = "unreadable_audio")))
     }

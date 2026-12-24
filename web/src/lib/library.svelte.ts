@@ -1,6 +1,8 @@
 import { addToPlaylist } from './addToPlaylist';
 import { api, type LibraryRecord, type PlaylistSummary, type Track, type UserInfo } from './api';
 
+export const ROLES: Record<UserInfo['role'], string> = { owner: 'Owner', admin: 'Admin', member: 'Member' };
+
 export const SMART_PLAYLISTS: Record<string, string> = {
   favorites: 'Favorites',
   'recently-added': 'Recently added',
@@ -12,12 +14,15 @@ export const SMART_PLAYLISTS: Record<string, string> = {
 class Library {
   user = $state.raw<UserInfo | null>(null);
   libraries = $state.raw<LibraryRecord[]>([]);
+  /** False until the libraries are known. */
+  loaded = $state(false);
   playlists = $state.raw<PlaylistSummary[]>([]);
-  favorites = $state(0);
+  /** null until it is known, like `songs`. */
+  favorites = $state<number | null>(null);
 
   isAdmin = $derived(this.user?.role === 'owner' || this.user?.role === 'admin');
   writable = $derived(this.libraries.filter((lib) => lib.can_write));
-  songs = $derived(this.libraries.reduce((sum, lib) => sum + lib.track_count, 0));
+  songs = $derived(this.loaded ? this.libraries.reduce((sum, lib) => sum + lib.track_count, 0) : null);
 
   private playlistSeq = 0;
   private writes: Promise<unknown> = Promise.resolve();
@@ -26,8 +31,9 @@ class Library {
   reset(user: UserInfo | null) {
     this.user = user;
     this.libraries = [];
+    this.loaded = false;
     this.playlists = [];
-    this.favorites = 0;
+    this.favorites = null;
   }
 
   canEdit(track: Track): boolean {
@@ -37,7 +43,9 @@ class Library {
   async loadLibraries() {
     const { user } = this;
     const res = await api.libraries();
-    if (user === this.user) this.libraries = res.libraries;
+    if (user !== this.user) return;
+    this.libraries = res.libraries;
+    this.loaded = true;
   }
 
   async loadPlaylists() {

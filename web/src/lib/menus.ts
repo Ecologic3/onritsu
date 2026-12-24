@@ -93,7 +93,7 @@ async function renamePlaylist(id: string, name: string) {
   try {
     await library.renamePlaylist(id, next);
   } catch (err) {
-    ui.fail(err, 'Failed renaming the playlist');
+    ui.fail(err, 'Playlist not renamed');
   }
 }
 
@@ -101,9 +101,9 @@ async function deletePlaylist(id: string, name: string) {
   if (!(await ui.confirm(`Delete "${name}"?`, 'Delete'))) return;
   try {
     await library.deletePlaylist(id);
-    if (page.route.playlist === id) nav.go({ tab: 'songs' }, true);
+    nav.forget({ tab: 'playlists', playlist: id });
   } catch (err) {
-    ui.fail(err, 'Failed deleting the playlist');
+    ui.fail(err, `"${name}" not deleted`);
   }
 }
 
@@ -114,7 +114,7 @@ async function saveQueue() {
     const playlist = await library.createPlaylist(name, player.queue);
     ui.say(`Saved "${playlist.name}"`);
   } catch (err) {
-    ui.fail(err, 'Failed saving the queue');
+    ui.fail(err, 'Playlist not created');
   }
 }
 
@@ -125,7 +125,7 @@ export async function newPlaylist() {
     const playlist = await library.createPlaylist(name);
     nav.go({ tab: 'playlists', playlist: playlist.id });
   } catch (err) {
-    ui.fail(err, 'Failed creating the playlist');
+    ui.fail(err, 'Playlist not created');
   }
 }
 
@@ -170,7 +170,7 @@ export function openListMenu(at: Element) {
             (delta) => {
               library
                 .movePlaylist(playlist.id, delta)
-                .catch((err: unknown) => ui.fail(err, 'Failed moving the playlist'));
+                .catch((err: unknown) => ui.fail(err, 'Order not saved'));
             },
           ),
           {

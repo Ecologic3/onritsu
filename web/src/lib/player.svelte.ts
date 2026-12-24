@@ -830,7 +830,7 @@ class PlayerStore {
       // A newer source or pause() interrupts play(); a broken source fires its own error event.
       const name = err instanceof Error ? err.name : '';
       if (el !== this.activeAudio || name === 'AbortError' || name === 'NotSupportedError') return;
-      this.error = err instanceof Error ? err.message : 'Autoplay blocked';
+      this.error = 'Playback blocked by the browser';
       this.playing = false;
       void this.reportNowPlaying(false);
       this.updateMediaSessionState();
@@ -1109,6 +1109,7 @@ class PlayerStore {
       this.currentTime > 3 ? null : previousOrder(this.order, this.repeat === 'all');
     if (!previous) {
       this.seek(0);
+      if (!this.playing) this.togglePlay();
       return;
     }
     this.flushPlayEvent(false, true);
