@@ -14,6 +14,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 - Tag and cover editing in the files themselves (not WebM)
 - Opus transcoding for mobile data, with a size-limited cache
 - Play history and listening stats, optional Discord status
+- Releases [update themselves](docs/SELF_HOSTING.md#updating), the server and the app
 
 ### Web and Android
 

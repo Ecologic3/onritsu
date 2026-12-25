@@ -56,13 +56,17 @@ The image checks `GET /api/v1/health` every 30 seconds. `docker ps` shows the re
 
 ### Updating
 
-Make a [backup](#backups), then:
+The server updates itself, with and without Docker. It looks for a new version every few hours, tries it on a copy of the database and restarts as the new version when nobody is listening. If the new version does not run, the old one and its database come back. Settings, Server status shows a version that is waiting or could not be used.
+
+`ONRITSU_AUTO_UPDATE=false` turns this off. Then make a [backup](#backups) and run:
 
 ```bash
 docker compose pull && docker compose up -d
 ```
 
-If you build the image yourself, run `git pull` and `docker compose up -d --build` in `docker/`. Without Docker, stop the server and replace the binary.
+Do that once in a while in any case: the server cannot update the rest of the image, such as `ffmpeg`. Without Docker, stop the server and replace the binary.
+
+A server you built yourself does not update. Run `git pull` and `docker compose up -d --build` in `docker/`.
 
 ## Without Docker
 
@@ -160,6 +164,7 @@ Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate au
 | `ONRITSU_DATA_DIR` | `./data` (`/data` in Docker) | Database (`onritsu.db`), cover cache and transcode cache |
 | `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup. See [Music Folders](#music-folders) before you change it |
 | `ONRITSU_PUBLIC_URL` | *(the listen address, or the address in the browser when listening on `0.0.0.0`)* | Base URL that importers use to send files back. Also accepted as the address of the web app |
+| `ONRITSU_AUTO_UPDATE` | `true` | `false` turns off [updates](#updating) |
 | `ONRITSU_TRUSTED_PROXIES` | loopback | Comma-separated IP addresses or CIDR ranges whose `X-Forwarded-For` is believed |
 | `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | Size limit of the transcode cache in MiB, at least `64` |
 | `RUST_LOG` | `info` | Log level (`error`, `warn`, `info`, `debug`) |

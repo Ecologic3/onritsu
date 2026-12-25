@@ -132,6 +132,12 @@ The server contains no downloaders. Admins can register an external HTTP service
 
 The importer sends finished files back to the upload endpoint with a callback token. That token has the scope `upload`, works for one library only and is valid for 24 hours. The full protocol is in [SELF_HOSTING.md](SELF_HOSTING.md#external-http-sidecar-importer-protocol).
 
+### Song sources (Android)
+
+Onritsu itself finds no new songs on a phone. A build can bring a Gradle module that does, with `-PONRITSU_SONG_SOURCE=<folder>`. The module implements `SongSource` from `android/source/` and names its class in `META-INF/services/app.onritsu.source.SongSource`. Then Add music has the search without a server too, as "This phone" next to the importers of the server.
+
+The module returns search results and puts finished files into a folder. The app writes the tags and the cover (`SongStore`) and saves them to `Music/Onritsu/<artist>/<album>/`, up to Android 9 to its own folder. `ONRITSU_APPLICATION_ID` gives such a build a name of its own, `ONRITSU_ABIS` limits it to some processors.
+
 ## 4. Audio Pipeline
 
 - **Even volume (EBU R128):** `ffmpeg -af ebur128=peak=true`, once per file version. Target -14 LUFS, boost at most +10 dB and never above -1 dBTP.
@@ -144,7 +150,11 @@ The importer sends finished files back to the upload endpoint with a callback to
 
 - **`ci.yml`:** legal firewall, site and script checks, web (type check, tests, build), Rust (clippy, tests), Android (JNI library, lint, unit tests, debug build, release build with R8), Docker image with smoke test.
 - **`dependencies.yml`:** `cargo deny` with `.github/deny.toml` and `npm audit`, on manifest changes and once a week.
-- **`release.yml`:** runs on `v*` tags, reuses `ci.yml`, and publishes the Docker image (amd64, arm64), Linux server binaries, the signed APK and AAB, and `SHA256SUMS`. It stops before publishing if a check fails or a signing secret is missing. `latest` only moves for stable versions.
+- **`release.yml`:** runs on `v*` tags, reuses `ci.yml`, and publishes the Docker image (amd64, arm64), Linux server binaries, the signed APK and `SHA256SUMS`. After that it uploads the bundle to Google Play and hands the tag to the repository that builds the APK, each only if it is set up, see [CONTRIBUTING.md](../.github/CONTRIBUTING.md#releases). It stops before publishing if a check fails or a signing secret is missing. `latest` only moves for stable versions.
 - **Android Auto** is in debug builds and in builds with `ONRITSU_ANDROID_AUTO=true`, which `release.yml` sets for the APK only. Google reviews every Play Store version with it by hand. `android/app/src/car/` holds what these builds declare in addition. The code for it (`CarLibrary`, `CoverProvider`) is in all builds, and the service lets only cars and trusted system apps browse.
+- **Updates:** releases are built with `ONRITSU_UPDATES_FROM`, the address of the latest release in the GitHub API. Without it there are no updates and no requests, so not in builds from source and not in the Play Store version.
+  - Server (`update.rs`): downloads the archive for its processor to `<data_dir>/update/`, compares the checksum, lets the new program open a copy of the database (`check-database`), and waits until nobody has started a song, upload or import for 10 minutes. Then it continues as the new program in the same process, so containers and service managers notice nothing. The program that was installed by hand always starts first and passes on to the newest version. A version that stops three times within its first 20 seconds is given up, and the database copy from before it comes back.
+  - Android (`AppUpdates`, `UpdateJobService`): once a day on Wi-Fi, installed while the app is neither open nor playing. Android asks the first time, up to Android 11 every time.
+  - The web app is part of the server and reloads itself after an update.
 - **Versions** come from the tag through `scripts/release-version.py`. Android reads `ONRITSU_VERSION_NAME` and `ONRITSU_VERSION_CODE`.
 - **`pages.yml`:** deploys `site/`, started by hand.
