@@ -125,6 +125,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("discord_covers", false)
         set(value) = sp.edit().putBoolean("discord_covers", value).apply()
 
+    /** Every song of the server is to be on this phone. */
+    var keepAll: Boolean
+        get() = sp.getBoolean("keep_all", false)
+        set(value) = sp.edit().putBoolean("keep_all", value).apply()
+
     var autoUpdate: Boolean
         get() = sp.getBoolean("auto_update", true)
         set(value) = sp.edit().putBoolean("auto_update", value).apply()
@@ -167,6 +172,7 @@ class Prefs(context: Context) {
         sp.edit()
             .remove("username")
             .remove("user_role")
+            .remove("keep_all")
             .apply()
     }
 

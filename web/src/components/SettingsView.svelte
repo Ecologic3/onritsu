@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type StreamQuality } from '../lib/api';
   import { appearance, type ThemeChoice } from '../lib/appearance.svelte';
+  import { keep } from '../lib/keep.svelte';
   import { library, ROLES } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
   import { player } from '../lib/player.svelte';
@@ -104,6 +105,14 @@
 />
 
 <h2 class="heading">Server</h2>
+{#if keep.isPossible}
+  <SwitchRow
+    label="Keep all songs on this device"
+    checked={keep.isOn}
+    value={keep.progress ? `${keep.progress.done} / ${keep.progress.total}` : undefined}
+    onChange={(on) => void keep.set(on)}
+  />
+{/if}
 {@render link('Libraries', library.loaded ? String(library.libraries.length) : '', 'libraries')}
 {@render link('Server status', version, 'status')}
 

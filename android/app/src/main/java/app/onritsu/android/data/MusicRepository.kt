@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.room.withTransaction
 import app.onritsu.android.BuildConfig
+import app.onritsu.android.KeepJobService
 import app.onritsu.android.TransferJobService
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
@@ -154,9 +155,18 @@ class MusicRepository(
         if (key == Prefs.KEY_EVEN_VOLUME) loudness.start()
     }
 
-    private class DownloadItem(val track: TrackEntity)
+    private class DownloadItem(
+        val track: TrackEntity,
+        /** Only wanted because all songs are to be kept, so it is not worth any mobile data. */
+        val isAutomatic: Boolean = false,
+    )
 
     private val downloadsRequested = AtomicBoolean(false)
+
+    /** Keeping all songs was cancelled. It goes on with the next start of the app. */
+    @Volatile
+    private var isKeepAllPaused = false
+    private var isStorageReported = false
     private val wantedDownloads = WantedDownloads(context)
 
     @Volatile
@@ -172,12 +182,15 @@ class MusicRepository(
             if (!error.isTransient()) wantedDownloads.remove(listOf(item.track.id))
         },
         onBatchDone = { result ->
-            // Refreshing outdated copies after a sync is nobody's request, so it stays quiet.
-            if (downloadsRequested.getAndSet(false)) {
+            // What a sync starts is nobody's request, so it stays quiet. Only a full phone has to be known, once.
+            val isStorageNews = downloadError is StorageFullException && !isStorageReported
+            if (downloadsRequested.getAndSet(false) || isStorageNews) {
+                isStorageReported = isStorageReported || isStorageNews
                 reportBatch("Kept on phone: ${result.done}", result.failed, downloadError?.readableMessage())
             }
         },
         transfer = {
+            if (it.isAutomatic && isNetworkMetered()) throw UserMessageException(WAITING_FOR_WIFI)
             offline.download(it.track)
             wantedDownloads.remove(listOf(it.track.id))
         },
@@ -295,6 +308,7 @@ class MusicRepository(
                 dao.forgetPendingFavorites()
                 dao.forgetUnsyncedPlays()
                 wantedDownloads.clear()
+                prefs.keepAll = false
             }
             prefs.serverUrl = serverUrl
             prefs.bearerToken = token
@@ -318,6 +332,7 @@ class MusicRepository(
             withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { resultOf { api.logout() } }
         }
         prefs.clearServerSession()
+        KeepJobService.update(context, isOn = false)
         _sessionExpired.value = false
         if (keepDownloads) {
             db.withTransaction {
@@ -374,14 +389,16 @@ class MusicRepository(
     /** Looks for new files and for changes on the server when the app is opened again. */
     fun refreshOnReturn() {
         val now = SystemClock.elapsedRealtime()
-        val isMetered = context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
-        if (now - lastRefresh < if (isMetered) REFRESH_METERED_MS else REFRESH_MS) return
+        if (now - lastRefresh < if (isNetworkMetered()) REFRESH_METERED_MS else REFRESH_MS) return
         lastRefresh = now
         appScope.launch {
             scanLocalLibrary()
             if (!sessionExpired.value) syncFromServer()
         }
     }
+
+    private fun isNetworkMetered(): Boolean =
+        context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
 
     suspend fun scanLocalLibrary(): Int = toTheEnd {
         _foldersWithoutAccess.value = withContext(Dispatchers.IO) { scanner.withoutAccess(prefs.localFolderUris) }
@@ -417,9 +434,15 @@ class MusicRepository(
     /** True when there was something left to do. */
     private suspend fun resumeDownloads(): Boolean {
         if (!api.isConfigured()) return false
-        val open = unfinishedDownloads()
-        downloadQueue.enqueue(open.map { DownloadItem(it) })
+        val open = unfinishedDownloads().map { DownloadItem(it) } + songsToKeep().map { DownloadItem(it, isAutomatic = true) }
+        downloadQueue.enqueue(open)
         return open.isNotEmpty()
+    }
+
+    /** What is not on this phone yet although all songs are to be kept on it. */
+    private suspend fun songsToKeep(): List<TrackEntity> {
+        if (!prefs.keepAll || isKeepAllPaused || isNetworkMetered()) return emptyList()
+        return dao.getTracksBySource("remote").filter { it.isDownloadable }
     }
 
     fun hasUnfinishedDownloads(): Boolean =
@@ -649,7 +672,22 @@ class MusicRepository(
         TransferJobService.schedule(context)
     }
 
+    /** Keeps every song of the server on this phone, also those that are added later. */
+    fun setKeepAll(isOn: Boolean) {
+        prefs.keepAll = isOn
+        KeepJobService.update(context, isOn)
+        if (!isOn) return cancelDownloads()
+        isKeepAllPaused = false
+        isStorageReported = false
+        if (isNetworkMetered()) report(WAITING_FOR_WIFI, isError = false)
+        appScope.launch {
+            if (songsToKeep().isNotEmpty()) downloadsRequested.set(true)
+            if (resumeDownloads()) TransferJobService.schedule(context)
+        }
+    }
+
     fun cancelDownloads() {
+        isKeepAllPaused = true
         downloadsRequested.set(false)
         wantedDownloads.clear()
         downloadQueue.cancel()
@@ -946,6 +984,7 @@ class MusicRepository(
         private const val CREATE_TIMEOUT_MS = 5_000L
         private const val REFRESH_MS = 30_000L
         private const val REFRESH_METERED_MS = 15 * 60_000L
+        private const val WAITING_FOR_WIFI = "Waiting for Wi-Fi"
         private const val MAX_UNMATCHED_LISTED = 200
         private const val MAX_PLAYLIST_BYTES = 1024 * 1024
 

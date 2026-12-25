@@ -2,11 +2,14 @@ package app.onritsu.android.data
 
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
+import android.net.ConnectivityManager
 import android.net.Uri
 import app.onritsu.android.data.local.LocalTagEdit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -17,9 +20,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowNetworkInfo
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.time.Duration
+import java.util.Collections
 
 /** The whole data layer against [FakeServer]. */
 class MusicRepositoryTest : AndroidDataTest() {
@@ -255,6 +261,64 @@ class MusicRepositoryTest : AndroidDataTest() {
         val stored = File(context.filesDir, "imported_audio").listFiles()!!.associate { it.name to it.readText() }
         assertEquals(mapOf("song.mp3" to "one", "song (2).mp3" to "another"), stored)
         assertEquals(2, repository.allTracks.first().size)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun network(isWifi: Boolean) {
+        val type = if (isWifi) ConnectivityManager.TYPE_WIFI else ConnectivityManager.TYPE_MOBILE
+        val info = ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, type, 0, true, android.net.NetworkInfo.State.CONNECTED)
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(info)
+    }
+
+    private suspend fun kept() = dao.getTracksBySource("remote").filter { it.isKeptFromServer }.mapTo(HashSet()) { it.remoteId }
+
+    private suspend fun awaitKept(vararg ids: String) =
+        withTimeout(10_000L) { while (kept() != ids.toSet() || repository.downloads.value.isActive) delay(20) }
+
+    @Test
+    fun allSongsAreKeptOnWifiAndSoAreNewOnes() = runBlocking {
+        val jobs = context.getSystemService(JobScheduler::class.java)
+        val messages = Collections.synchronizedList(mutableListOf<Notice>())
+        val listening = launch(Dispatchers.Default) { repository.messages.collect { messages += it } }
+        network(isWifi = false)
+        signIn()
+        withTimeout(5_000L) { while (Notice("Waiting for Wi-Fi") !in messages) { repository.setKeepAll(true); delay(50) } }
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertEquals(emptySet<String>(), kept())
+        assertNotNull(jobs.getPendingJob(1_800_000_003))
+
+        network(isWifi = true)
+        repository.setKeepAll(true)
+        awaitKept("a", "b", "c")
+        withTimeout(5_000L) { while (Notice("Kept on phone: 3") !in messages) delay(20) }
+
+        // Nobody asked for these, so nobody hears about them.
+        messages.clear()
+        server.tracks["d"] = FakeServer.Track("d")
+        repository.syncFromServer().getOrThrow()
+        awaitKept("a", "b", "c", "d")
+
+        // Cancelled until the app starts again or the switch is turned on again.
+        repository.cancelDownloads()
+        server.tracks["e"] = FakeServer.Track("e")
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertFalse("e" in kept())
+        assertEquals(emptyList<Notice>(), messages.toList())
+
+        repository.setKeepAll(false)
+        assertNull(jobs.getPendingJob(1_800_000_003))
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertEquals(setOf("a", "b", "c", "d"), kept())
+
+        repository.setKeepAll(true)
+        awaitKept("a", "b", "c", "d", "e")
+        repository.disconnectServer(keepDownloads = true)
+        assertFalse(repository.prefs.keepAll)
+        assertNull(jobs.getPendingJob(1_800_000_003))
+        listening.cancel()
     }
 
     @Test

@@ -60,7 +60,7 @@ internal class Shell(
                 MenuEntry(Glyph.PHONE, "Keep on phone") { model.repository.enqueueDownloads(tracks) }
                     .takeIf { track.isDownloadable && model.serverConnected },
                 MenuEntry(Glyph.PHONE, "Remove from phone", active = true) { model.removeOfflineCopy(track) }
-                    .takeIf { track.isKeptFromServer },
+                    .takeIf { track.isKeptFromServer && !model.repository.prefs.keepAll },
             ),
             artists.map { name ->
                 MenuEntry(Glyph.ARTIST, if (artists.size > 1) "Go to $name" else "Go to artist") { open(Page.Artist(name)) }

@@ -137,6 +137,7 @@ private fun ServerSettings(shell: Shell) {
     var libraries by remember { mutableStateOf("") }
     var version by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
+    var keepAll by remember { mutableStateOf(repository.prefs.keepAll) }
     LaunchedEffect(sessionExpired) {
         if (sessionExpired) return@LaunchedEffect
         repository.fetchServerLibraries().onSuccess { libraries = "${it.size}" }
@@ -151,6 +152,10 @@ private fun ServerSettings(shell: Shell) {
                 .onFailure { model.fail("Sync failed: ${errorText(it)}") }
             syncing = false
         }
+    })
+    SwitchRow("Keep all songs on this phone", checked = keepAll, onCheckedChange = {
+        keepAll = it
+        repository.setKeepAll(it)
     })
     SettingRow(Page.Fixed.LIBRARIES.label, value = libraries, onClick = { shell.open(Page.Fixed.LIBRARIES) })
     SettingRow(Page.Fixed.STATUS.label, value = version, onClick = { shell.open(Page.Fixed.STATUS) })

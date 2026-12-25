@@ -40,6 +40,53 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Songs that are kept on this device, see src/lib/keep.svelte.ts.
+const KEEP = 'onritsu-keep';
+const ANSWER_MS = 4000;
+// Until it is known, so that the first song of a page without the server is not missed.
+let keeping = true;
+
+function checkKeep() {
+  return caches.has(KEEP).then((has) => {
+    keeping = has;
+  });
+}
+void checkKeep();
+self.addEventListener('message', (event) => {
+  if (event.data === 'keep') event.waitUntil(checkKeep());
+});
+
+/** The answer of the server, or what is here when it does not come. */
+function orKept(req, kept) {
+  if (!kept) return fetch(req);
+  const late = new Promise((_, reject) => setTimeout(reject, ANSWER_MS));
+  return Promise.race([fetch(req), late])
+    .then((res) => (res.status >= 502 && res.status <= 504 ? kept : res))
+    .catch(() => kept);
+}
+
+function keptCover(req, url) {
+  const key = `${url.pathname}?v=${encodeURIComponent(url.searchParams.get('v') ?? '')}`;
+  return caches.match(key, { cacheName: KEEP }).then((kept) => orKept(req, kept));
+}
+
+/** Players ask for parts of a song. */
+async function keptSong(req, url) {
+  const kept = await caches.match(url.pathname, { cacheName: KEEP });
+  if (!kept) return fetch(req);
+  const song = await kept.blob();
+  const headers = { 'Accept-Ranges': 'bytes', 'Content-Type': kept.headers.get('Content-Type') ?? '' };
+  const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get('Range') ?? '');
+  if (!range) return new Response(song, { headers: { ...headers, 'Content-Length': song.size } });
+  const from = Number(range[1]);
+  const to = Math.min(range[2] ? Number(range[2]) : Infinity, song.size - 1);
+  if (from > to) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${song.size}` } });
+  return new Response(song.slice(from, to + 1), {
+    status: 206,
+    headers: { ...headers, 'Content-Range': `bytes ${from}-${to}/${song.size}`, 'Content-Length': to - from + 1 },
+  });
+}
+
 function fromCache(url) {
   return caches.open(CACHE_NAME).then((cache) => cache.match(url));
 }
@@ -51,14 +98,20 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept or cache API calls, audio streams, covers, or auth endpoints.
+  const song = keeping && /^\/api\/v1\/tracks\/[^/]+\/(stream|cover)$/.exec(url.pathname);
+  if (song) {
+    event.respondWith(song[1] === 'stream' ? keptSong(req, url) : keptCover(req, url));
+    return;
+  }
+
+  // Nothing else of the API is intercepted.
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
 
   // Navigation: network-first, the cached shell only when the server is unreachable.
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).catch(() =>
-        fromCache('/').then((m) => m || new Response('Offline', { status: 503 })),
+      fromCache('/').then((shell) =>
+        orKept(req, shell).catch(() => new Response('Offline', { status: 503 })),
       ),
     );
     return;

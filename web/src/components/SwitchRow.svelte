@@ -2,14 +2,16 @@
   interface Props {
     label: string;
     checked: boolean;
+    value?: string;
     onChange: (checked: boolean) => void;
   }
 
-  let { label, checked, onChange }: Props = $props();
+  let { label, checked, value, onChange }: Props = $props();
 </script>
 
 <button class="entry" role="switch" aria-checked={checked} onclick={() => onChange(!checked)}>
   <span class="grow">{label}</span>
+  {#if value}<span class="value num">{value}</span>{/if}
   <span class="switch"></span>
 </button>
 

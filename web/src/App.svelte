@@ -24,6 +24,7 @@
   import UsersView from './components/UsersView.svelte';
   import { ApiError, api, errorLabel, setUnauthorizedHandler, type UserInfo } from './lib/api';
   import { appearance } from './lib/appearance.svelte';
+  import { keep } from './lib/keep.svelte';
   import { dialog } from './lib/dialog';
   import { finder } from './lib/finder.svelte';
   import { library } from './lib/library.svelte';
@@ -92,6 +93,7 @@
 
   function resetClientState() {
     if (!library.user) return;
+    keep.stop();
     player.clearSession();
     ui.closeAll();
     ui.clearMessages();
@@ -113,6 +115,7 @@
     authReady = false;
     startError = null;
     try {
+      await keep.open();
       const setup = await api.setupStatus();
       setupRequired = setup.setup_required;
       defaultMusicDir = setup.default_music_dir;
@@ -141,6 +144,7 @@
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
     player.startSession(user.id);
     page.start(user.id);
+    keep.start(user);
     void page.load();
     void library.loadLibraries().catch((err: unknown) => ui.fail(err, 'Libraries not loaded'));
     void library.loadPlaylists().catch((err: unknown) => ui.fail(err, 'Playlists not loaded'));
@@ -156,6 +160,7 @@
         return;
       }
     }
+    if (keep.isOn) void keep.forget();
     resetClientState();
   }
 
@@ -256,7 +261,13 @@
     if (document.visibilityState !== 'visible' || !library.user) return;
     library.refresh();
     page.refresh();
+    void keep.sync();
   }
+
+  // Songs were added or removed.
+  $effect(() => {
+    if (library.songs !== null) void untrack(() => keep.sync(0));
+  });
 
   onMount(() => {
     setUnauthorizedHandler(handleUnauthorized);

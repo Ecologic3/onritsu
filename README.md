@@ -23,7 +23,7 @@ Both apps look the same and use the same library, playlists, favorites and stats
 | | Web | Android |
 | --- | --- | --- |
 | Works without a server | No | Yes, with music on the phone |
-| Offline downloads | No | Yes |
+| Offline downloads | All songs, over HTTPS | Single songs or all |
 | Equalizer | 10 bands | The bands the phone's audio driver offers |
 | Crossfade | Yes | No |
 | Users, invites, library members, API keys | Yes | No |

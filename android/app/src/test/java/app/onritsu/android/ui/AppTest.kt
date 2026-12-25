@@ -65,6 +65,22 @@ class AppTest : UiHarness() {
     }
 
     @Test
+    fun whileAllSongsAreKeptNoneIsRemovedFromThePhone() {
+        serverSongs("one") { it.copy(localUri = null, offlinePath = wav(it.id, 30).path) }
+        launch()
+        tap("More", nth = 1)
+        await("Remove from phone")
+        press(KeyEvent.KEYCODE_BACK)
+        openPage("Settings")
+        tap("Keep all songs on this phone")
+        assertTrue(app.repository.prefs.keepAll)
+        openPage("All songs")
+        tap("More", nth = 1)
+        await("Edit tags")
+        assertFalse(has("Remove from phone"))
+    }
+
+    @Test
     fun theThemeFollowsTheSystemUntilOneIsChosen() {
         fun isLight() = activity.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
         fun system(night: Boolean) {

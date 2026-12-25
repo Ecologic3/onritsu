@@ -81,7 +81,7 @@ Open `http://<your-server>:8080`. Without `ONRITSU_BIND` only the machine itself
 
 ## Reverse Proxy (TLS)
 
-Use HTTPS as soon as the server is reachable from outside the machine. Browsers need it to install the web app and to copy to the clipboard, and it protects the session cookie.
+Use HTTPS as soon as the server is reachable from outside the machine. Browsers need it to install the web app, to keep songs offline and to copy to the clipboard, and it protects the session cookie.
 
 ### Nginx
 

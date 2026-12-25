@@ -373,7 +373,62 @@ function responseError(status: number, body: ErrorBody | null, seq: number): Api
   return new ApiError(status, code, body);
 }
 
+/** After that a list comes from this device, if it can. */
+const ANSWER_MS = 5_000;
+/** How long nobody waits for a server that did not answer. */
+const AWAY_MS = 30_000;
+
+/** Knows the lists without the server. */
+let offline: ((url: string) => Promise<unknown>) | null = null;
+let awayUntil = 0;
+let offlineAnswers = 0;
+
+export function setOffline(answers: typeof offline) {
+  offline = answers;
+  if (!answers) awayUntil = 0;
+}
+
+/** Runs requests. Null when one of them was answered without the server. */
+export async function fromServer<T>(run: () => Promise<T>): Promise<T | null> {
+  const before = offlineAnswers;
+  const res = await run();
+  return offlineAnswers === before ? res : null;
+}
+
+/** A proxy answers for a server that is off. */
+function isUnreachable(err: unknown): boolean {
+  return err instanceof ApiError && [0, 502, 503, 504].includes(err.status);
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  if (!offline || init?.method) return request<T>(url, init);
+  if (Date.now() < awayUntil) {
+    const known = await offline(url);
+    if (known !== undefined) {
+      offlineAnswers += 1;
+      return known as T;
+    }
+  }
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(), ANSWER_MS);
+  const signal = init?.signal ? AbortSignal.any([init.signal, late.signal]) : late.signal;
+  try {
+    const res = await request<T>(url, { ...init, signal }, () => clearTimeout(timer));
+    awayUntil = 0;
+    return res;
+  } catch (err) {
+    if (init?.signal?.aborted || !(late.signal.aborted || isUnreachable(err))) throw err;
+    const known = await offline?.(url);
+    if (known === undefined) throw late.signal.aborted ? new ApiError(0, 'network_error') : err;
+    awayUntil = Date.now() + AWAY_MS;
+    offlineAnswers += 1;
+    return known as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit, onAnswer?: () => void): Promise<T> {
   const seq = sessionSeq;
   let res: Response;
   try {
@@ -385,6 +440,7 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     if (init?.signal?.aborted) throw err;
     throw new ApiError(0, 'network_error');
   }
+  onAnswer?.();
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
     throw responseError(res.status, body, seq);
