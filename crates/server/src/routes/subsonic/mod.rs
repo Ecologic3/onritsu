@@ -619,20 +619,22 @@ impl Call {
         if ids.is_empty() {
             return Err(Failure::missing("id"));
         }
+        if starred && places_of(&catalog, &ids).len() < ids.len() {
+            return Err(Failure::not_found("Song"));
+        }
         let now = now_unix();
-        let all_found = self.state.db.with_tx(|tx| {
-            let mut all_found = true;
+        self.state.db.with_tx(|tx| {
             for id in &ids {
                 if starred {
-                    all_found &= insert_favorite(tx, &self.user.id, id, now)?;
+                    insert_favorite(tx, &self.user.id, id, now)?;
                 } else {
                     let sql = "DELETE FROM favorites WHERE user_id = ?1 AND track_id = ?2";
                     tx.execute(sql, params![self.user.id, id])?;
                 }
             }
-            Ok(all_found)
+            Ok(())
         })?;
-        if all_found { Ok(json!({})) } else { Err(Failure::not_found("Song")) }
+        Ok(json!({}))
     }
 
     fn client(&self) -> String {

@@ -117,6 +117,7 @@ pub fn scan_audio_files(root: &Path) -> io::Result<ScanResult> {
             result.unreadable.push(rel_path);
             continue;
         };
+        // Videos are common under this name. Others are refused when their tags are read.
         if is_mp4(path) && has_video_track(path).unwrap_or(false) {
             continue;
         }
@@ -140,7 +141,7 @@ pub fn scan_audio_files(root: &Path) -> io::Result<ScanResult> {
     Ok(result)
 }
 
-pub(crate) fn is_mp4(path: &Path) -> bool {
+fn is_mp4(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
 }
 

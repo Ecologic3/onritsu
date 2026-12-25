@@ -2,7 +2,7 @@ use crate::audio::AudioFormat;
 use crate::ffprobe::{ProbedMedia, probe_media};
 use crate::integrity::{audio_digest, is_ogg};
 use crate::mp4::{edit_obstacles, has_video_track};
-use crate::scanner::{EDIT_COPY_PREFIX, is_mp4};
+use crate::scanner::EDIT_COPY_PREFIX;
 use lofty::config::WriteOptions;
 use lofty::error::ErrorKind;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
@@ -216,7 +216,7 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
     if format == AudioFormat::Webm {
         return metadata_from_ffprobe(path, format, probe_media(path)?);
     }
-    if is_mp4(path) && has_video_track(path)? {
+    if format == AudioFormat::M4a && has_video_track(path)? {
         return Err(MetadataError::ContainsVideo);
     }
 
@@ -635,11 +635,11 @@ mod tests {
         assert_eq!((meta.sample_rate, meta.channels), (Some(48000), Some(1)));
         assert!(meta.duration_ms > 250);
 
-        for video in ["video.webm", "video.mp4"] {
-            assert!(matches!(
-                read_track_metadata(&fixture(video)),
-                Err(MetadataError::ContainsVideo)
-            ));
+        let dir = tempdir().unwrap();
+        let renamed = dir.path().join("video.m4a");
+        fs::copy(fixture("video.mp4"), &renamed).unwrap();
+        for video in [fixture("video.webm"), fixture("video.mp4"), renamed] {
+            assert!(matches!(read_track_metadata(&video), Err(MetadataError::ContainsVideo)));
         }
         assert_eq!(read_track_metadata(&fixture("audio.mp4")).unwrap().title, "Audio Only");
         assert!(read_track_metadata(&fixture("adts.aac")).unwrap().duration_ms > 250);

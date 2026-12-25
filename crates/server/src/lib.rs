@@ -12,6 +12,7 @@ pub mod watcher;
 use auth::LoginGuard;
 use axum::Router;
 use axum::extract::Request;
+use axum::middleware::Next;
 use config::Config;
 use db::Database;
 use routes::importers::Imports;
@@ -36,10 +37,7 @@ pub fn build_app(state: AppState) -> Router {
     );
     let updates = state.updates.clone();
     routes::app_router(state)
-        .layer(axum::middleware::map_request(move |req: Request| {
-            updates.note(&req);
-            std::future::ready(req)
-        }))
+        .layer(axum::middleware::from_fn(move |req: Request, next: Next| updates.clone().watch(req, next)))
         .layer(trace)
 }
 

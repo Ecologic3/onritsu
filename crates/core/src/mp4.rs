@@ -2,51 +2,36 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// Reports whether an MP4 container has a video track, by walking `moov/trak/mdia/hdlr`.
+/// Reports whether an MP4 container has a video track. The chapter pictures of podcasts are none.
 pub fn has_video_track(path: &Path) -> io::Result<bool> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
-    find_video(&mut BufReader::new(file), 0, len, 0)
-}
-
-fn find_video<R: Read + Seek>(reader: &mut R, start: u64, end: u64, depth: u8) -> io::Result<bool> {
-    let mut pos = start;
-    while pos + 8 <= end {
-        reader.seek(SeekFrom::Start(pos))?;
-        let mut header = [0u8; 8];
-        reader.read_exact(&mut header)?;
-        let mut size = u64::from(u32::from_be_bytes([header[0], header[1], header[2], header[3]]));
-        let mut header_len = 8;
-        if size == 1 {
-            let mut large = [0u8; 8];
-            if pos + 16 > end {
-                break;
-            }
-            reader.read_exact(&mut large)?;
-            size = u64::from_be_bytes(large);
-            header_len = 16;
-        } else if size == 0 {
-            size = end - pos;
+    let reader = &mut BufReader::new(file);
+    for media in find_boxes(reader, len, &[b"moov", b"trak", b"mdia"])? {
+        // Behind version, flags and a reserved field. For the format also behind the size of the first entry.
+        let handler = read_kind(reader, media, &[b"hdlr"], 8)?;
+        let format = read_kind(reader, media, &[b"minf", b"stbl", b"stsd"], 12)?;
+        if handler == Some(*b"vide") && ![Some(*b"jpeg"), Some(*b"png ")].contains(&format) {
+            return Ok(true);
         }
-        let Some(next) = pos.checked_add(size).filter(|n| size >= header_len && *n <= end) else {
-            break;
-        };
-        let body = pos + header_len;
-        match &header[4..8] {
-            b"moov" if depth == 0 && find_video(reader, body, next, 1)? => return Ok(true),
-            b"trak" if depth == 1 && find_video(reader, body, next, 2)? => return Ok(true),
-            b"mdia" if depth == 2 && find_video(reader, body, next, 3)? => return Ok(true),
-            b"hdlr" if depth == 3 && body + 12 <= next => {
-                let mut handler = [0u8; 4];
-                reader.seek(SeekFrom::Start(body + 8))?;
-                reader.read_exact(&mut handler)?;
-                return Ok(&handler == b"vide");
-            }
-            _ => {}
-        }
-        pos = next;
     }
     Ok(false)
+}
+
+/// The four letters at `offset` in the first box at `path`.
+fn read_kind<R: Read + Seek>(
+    reader: &mut R,
+    within: (u64, u64),
+    path: &[&[u8; 4]],
+    offset: u64,
+) -> io::Result<Option<[u8; 4]>> {
+    let Some((start, _)) = find_boxes_in(reader, within, path)?.into_iter().find(|(s, e)| s + offset + 4 <= *e) else {
+        return Ok(None);
+    };
+    let mut kind = [0u8; 4];
+    reader.seek(SeekFrom::Start(start + offset))?;
+    reader.read_exact(&mut kind)?;
+    Ok(Some(kind))
 }
 
 /// Properties of an MP4 file that keep the tag library from editing it.
@@ -90,7 +75,15 @@ fn read_boxes<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> io::Resul
 
 /// All boxes at `path`, such as `moov/udta/meta`.
 fn find_boxes<R: Read + Seek>(reader: &mut R, len: u64, path: &[&[u8; 4]]) -> io::Result<Vec<(u64, u64)>> {
-    let mut found = vec![(0, len)];
+    find_boxes_in(reader, (0, len), path)
+}
+
+fn find_boxes_in<R: Read + Seek>(
+    reader: &mut R,
+    within: (u64, u64),
+    path: &[&[u8; 4]],
+) -> io::Result<Vec<(u64, u64)>> {
+    let mut found = vec![within];
     for kind in path {
         let mut inner = Vec::new();
         for (start, end) in found {
@@ -159,6 +152,18 @@ mod tests {
     fn tells_video_from_audio_only_containers() {
         assert!(has_video_track(&fixture("video.mp4")).unwrap());
         assert!(!has_video_track(&fixture("audio.mp4")).unwrap());
+    }
+
+    #[test]
+    fn chapter_pictures_are_no_video() {
+        let mut bytes = std::fs::read(fixture("video.mp4")).unwrap();
+        let entry = bytes.windows(4).position(|w| w == b"stsd").unwrap() + 16;
+        assert!([*b"avc1", *b"mp4v"].iter().any(|kind| bytes[entry..].starts_with(kind)));
+        bytes[entry..entry + 4].copy_from_slice(b"jpeg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("podcast.m4a");
+        std::fs::write(&path, bytes).unwrap();
+        assert!(!has_video_track(&path).unwrap());
     }
 
     #[test]

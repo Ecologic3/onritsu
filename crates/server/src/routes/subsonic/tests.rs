@@ -330,6 +330,7 @@ async fn plays_and_favorites_are_the_same_as_in_the_apps() {
         (format!("star?albumId={album}"), 0),
         (format!("star?id={one}&id={album}"), 0),
         ("star?id=x".to_string(), 70),
+        (format!("star?id={one}&id=x"), 70),
         ("star".to_string(), 10),
         ("scrobble?id=x".to_string(), 70),
     ] {

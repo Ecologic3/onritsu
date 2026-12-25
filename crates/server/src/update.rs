@@ -6,15 +6,23 @@
 use crate::AppState;
 use crate::config::Config;
 use crate::db::make_private;
+use crate::library::now_unix;
+use crate::routes::stats::is_anyone_listening;
 use anyhow::{Context, bail, ensure};
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+use http_body::{Frame, SizeHint};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{self, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
@@ -31,7 +39,7 @@ const STARTED_FROM: &str = "ONRITSU_STARTED_FROM";
 
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
-/// So long nobody may have started a song, an upload or an import before a restart.
+/// So long no song, download, upload or import may have been on its way before a restart.
 const QUIET: Duration = Duration::from_secs(10 * 60);
 /// A new version that ran for so long works.
 const PROVEN_AFTER: Duration = Duration::from_secs(20);
@@ -56,11 +64,19 @@ impl Updates {
         *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = version;
     }
 
-    /// Notes requests that a restart would disturb.
-    pub fn note(&self, req: &Request) {
-        if ["stream", "upload", "import", "download"].iter().any(|part| req.uri().path().contains(part)) {
-            *self.last_use.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    fn note(&self) {
+        *self.last_use.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Notes requests that a restart would disturb, as long as they send or receive something.
+    pub async fn watch(self, req: Request, next: Next) -> Response {
+        let path = req.uri().path();
+        if !["stream", "/file", "upload", "import", "download"].iter().any(|part| path.contains(part)) {
+            return next.run(req).await;
         }
+        self.note();
+        let req = req.map(|body| Body::new(Watched { body, updates: self.clone() }));
+        next.run(req).await.map(|body| Body::new(Watched { body, updates: self }))
     }
 
     fn is_quiet(&self) -> bool {
@@ -70,6 +86,33 @@ impl Updates {
     /// Resolves when the server should stop to continue as a newer version.
     pub async fn restart_wanted(&self) {
         self.restart.notified().await;
+    }
+}
+
+/// A body that notes every part of it that passes.
+struct Watched {
+    body: Body,
+    updates: Updates,
+}
+
+impl HttpBody for Watched {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let frame = Pin::new(&mut self.body).poll_frame(cx);
+        if frame.is_ready() {
+            self.updates.note();
+        }
+        frame
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
@@ -268,7 +311,8 @@ pub fn spawn_updater(state: &AppState) {
     if !state.config.auto_update {
         return;
     }
-    let (dir, db, updates) = (update_dir(&state.config), state.config.db_path(), state.updates.clone());
+    let (dir, db_path) = (update_dir(&state.config), state.config.db_path());
+    let (db, updates) = (state.db.clone(), state.updates.clone());
     tokio::spawn(async move {
         tokio::time::sleep(PROVEN_AFTER).await;
         if was_started_by_another() {
@@ -276,10 +320,11 @@ pub fn spawn_updater(state: &AppState) {
         }
         tokio::time::sleep(FIRST_CHECK - PROVEN_AFTER).await;
         loop {
-            match install(feed, &dir, &db, RUNNING, &updates).await {
+            match install(feed, &dir, &db_path, RUNNING, &updates).await {
                 Ok(Some(version)) => {
                     tracing::info!("Version {version} is ready, the server restarts when nobody uses it");
-                    while !updates.is_quiet() {
+                    // Players load ahead, so a long song can play without a request.
+                    while !updates.is_quiet() || db.with_conn(|c| is_anyone_listening(c, now_unix())).unwrap_or(false) {
                         tokio::time::sleep(Duration::from_secs(30)).await;
                     }
                     updates.restart.notify_one();
@@ -436,6 +481,7 @@ mod tests {
     use axum::Router;
     use axum::routing::get;
     use tempfile::{TempDir, tempdir};
+    use tower::ServiceExt;
 
     /// A release with a shell script as the program.
     async fn release(version: &str, script: &str, damaged: bool) -> String {
@@ -575,13 +621,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_restart_waits_until_nobody_plays() {
+    #[tokio::test]
+    async fn a_restart_waits_until_nothing_is_on_its_way() {
         let updates = Updates::default();
-        let request = |path: &str| Request::builder().uri(path).body(axum::body::Body::empty()).unwrap();
-        updates.note(&request("/api/v1/health"));
+        let watched = updates.clone();
+        let app = axum::Router::new()
+            .fallback(|body: Body| async { body })
+            .layer(axum::middleware::from_fn(move |req: Request, next: Next| watched.clone().watch(req, next)));
+        let call = async |path: &str| {
+            let req = Request::builder().uri(path).body(Body::from("song")).unwrap();
+            app.clone().oneshot(req).await.unwrap().into_body()
+        };
+        let forget = || *updates.last_use.lock().unwrap() = None;
+
+        axum::body::to_bytes(call("/api/v1/health").await, 100).await.unwrap();
         assert!(updates.is_quiet());
-        updates.note(&request("/api/v1/tracks/a/stream"));
-        assert!(!updates.is_quiet());
+        for path in ["/api/v1/tracks/a/stream", "/api/v1/tracks/a/file", "/rest/download", "/api/v1/libraries/a/upload"] {
+            let body = call(path).await;
+            assert!(!updates.is_quiet(), "{path}");
+            assert_eq!(body.size_hint().exact(), Some(4));
+            // It started long ago and still goes on.
+            forget();
+            assert_eq!(axum::body::to_bytes(body, 100).await.unwrap(), "song");
+            assert!(!updates.is_quiet(), "{path}");
+            forget();
+        }
     }
 }
