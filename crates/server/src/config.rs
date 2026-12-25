@@ -80,6 +80,8 @@ pub struct Config {
     pub public_url: Option<String>,
     pub transcode_cache_mb: u64,
     pub trusted_proxies: Vec<ProxyNet>,
+    /// Only matters in official builds, see [`crate::update`].
+    pub auto_update: bool,
 }
 
 impl Config {
@@ -114,6 +116,8 @@ impl Config {
                 .map_err(|e| anyhow::anyhow!("ONRITSU_TRUSTED_PROXIES: {e}"))?,
             _ => loopback_proxies(),
         };
+        let auto_update = !std::env::var("ONRITSU_AUTO_UPDATE")
+            .is_ok_and(|s| ["false", "0", "no", "off"].contains(&s.trim().to_lowercase().as_str()));
 
         Ok(Self {
             bind_addr,
@@ -122,6 +126,7 @@ impl Config {
             public_url,
             transcode_cache_mb,
             trusted_proxies,
+            auto_update,
         })
     }
 
@@ -203,6 +208,7 @@ mod tests {
             public_url: None,
             transcode_cache_mb: 64,
             trusted_proxies: loopback_proxies(),
+            auto_update: true,
         };
         assert_eq!(config.callback_base_url(), None);
         config.bind_addr = "192.168.1.5:8080".parse().unwrap();

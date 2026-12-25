@@ -139,6 +139,8 @@ struct ServerStatusResponse {
     user_count: i64,
     transcode_cache_bytes: u64,
     transcode_cache_max_bytes: u64,
+    /// A newer version that does not run yet.
+    update: Option<String>,
 }
 
 async fn server_status(
@@ -186,6 +188,7 @@ async fn server_status(
         user_count,
         transcode_cache_bytes,
         transcode_cache_max_bytes: state.config.transcode_cache_max_bytes(),
+        update: state.updates.waiting(),
     }))
 }
 

@@ -23,6 +23,8 @@ RUN mkdir -p crates/core/src crates/core-ffi/src crates/server/src \
     && rm -rf crates
 COPY crates/ ./crates/
 COPY --from=web-builder /src/web/dist ./web/dist
+# Set for releases, which update themselves. See crates/server/src/update.rs.
+ARG ONRITSU_UPDATES_FROM
 RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked -p onritsu-server
 

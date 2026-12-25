@@ -75,6 +75,8 @@ export interface ServerStatus {
   user_count: number;
   transcode_cache_bytes: number;
   transcode_cache_max_bytes: number;
+  /** A newer version that does not run yet. */
+  update?: string | null;
 }
 
 export interface LibraryMember {

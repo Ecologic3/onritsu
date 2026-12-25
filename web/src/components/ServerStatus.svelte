@@ -26,6 +26,7 @@
   <LoadError {error} onRetry={() => void load()} />
 {:else if status}
   {@render row('Version', `v${status.version}`)}
+  {#if status.update}{@render row('New version', `v${status.update}`)}{/if}
   {@render row('Database version', String(status.schema_version))}
   {@render row('Songs', String(status.total_tracks))}
   {@render row('Loudness', `${status.analyzed_loudness} / ${status.total_tracks}`)}
