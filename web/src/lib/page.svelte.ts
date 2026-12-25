@@ -22,6 +22,7 @@ import {
 import { ui } from './ui.svelte';
 
 const EMPTY_FOLDER: FolderListing = { path: '', folders: [], tracks: [] };
+const REFRESH_MS = 30_000;
 
 /** One line of the artist, album and folder lists. */
 export interface Group {
@@ -142,6 +143,7 @@ class Page {
   private latest = new AbortController();
   private songsLoading: Promise<unknown> = Promise.resolve();
   private morePages = false;
+  private loadedAt = 0;
   /** Changes made during a load. Its answer can be older than they are. */
   private changes: Array<(track: Track) => Track | null> = [];
 
@@ -237,7 +239,15 @@ class Page {
     this.error = null;
   }
 
-  async load(): Promise<void> {
+  /** Loads what may have changed elsewhere since the page was loaded. */
+  refresh() {
+    if (this.loading || this.inMode || Date.now() - this.loadedAt < REFRESH_MS) return;
+    void this.load(true);
+  }
+
+  /** A `quiet` load that fails leaves the page as it is. */
+  async load(quiet = false): Promise<void> {
+    this.loadedAt = Date.now();
     this.latest.abort();
     const load = new AbortController();
     this.latest = load;
@@ -248,7 +258,7 @@ class Page {
     try {
       await this.fetchPage(this.route, load.signal);
     } catch (err) {
-      if (!load.signal.aborted) this.error = err;
+      if (!load.signal.aborted && !quiet) this.error = err;
     } finally {
       if (this.latest === load) {
         this.loading = false;

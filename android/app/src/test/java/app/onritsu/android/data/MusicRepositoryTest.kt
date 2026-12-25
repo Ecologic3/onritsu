@@ -4,6 +4,7 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.net.Uri
 import app.onritsu.android.data.local.LocalTagEdit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -16,7 +17,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.time.Duration
 
 /** The whole data layer against [FakeServer]. */
 class MusicRepositoryTest : AndroidDataTest() {
@@ -41,6 +44,21 @@ class MusicRepositoryTest : AndroidDataTest() {
 
     private fun picked(name: String, content: String = name): Uri =
         Uri.fromFile(File(context.cacheDir, name).apply { writeText(content) })
+
+    @Test
+    fun changesOnTheServerShowWhenTheAppIsOpenedAgain() = runBlocking {
+        signIn()
+        server.tracks["a"] = server.tracks["a"]!!.copy(title = "Edited elsewhere")
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(20))
+        repository.refreshOnReturn()
+        withTimeout(5_000L) { while (dao.getTrackById("remote_a")!!.title != "Edited elsewhere") delay(20) }
+
+        // Not again at once.
+        server.requests.clear()
+        repository.refreshOnReturn()
+        delay(200)
+        assertFalse("GET /tracks" in server.requests)
+    }
 
     @Test
     fun aSongWithoutLoudnessAsksTheServerForIt() = runBlocking {

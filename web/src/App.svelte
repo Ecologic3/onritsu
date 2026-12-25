@@ -232,7 +232,9 @@
   }
 
   function handleVisibility() {
-    if (document.visibilityState === 'visible') library.refresh();
+    if (document.visibilityState !== 'visible' || !library.user) return;
+    library.refresh();
+    page.refresh();
   }
 
   onMount(() => {

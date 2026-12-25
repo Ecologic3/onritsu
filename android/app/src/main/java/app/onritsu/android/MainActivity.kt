@@ -35,6 +35,11 @@ class MainActivity : ComponentActivity() {
         setContent { AppContent(model) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        model.repository.refreshOnReturn()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

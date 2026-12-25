@@ -3,7 +3,9 @@ package app.onritsu.android.data
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.SystemClock
 import androidx.room.withTransaction
 import app.onritsu.android.TransferJobService
 import app.onritsu.android.data.api.ApiHttpException
@@ -205,6 +207,7 @@ class MusicRepository(
     val foldersWithoutAccess: StateFlow<Set<String>> = _foldersWithoutAccess.asStateFlow()
 
     private val startupDone = AtomicBoolean(false)
+    private var lastRefresh = 0L
 
     init {
         prefs.registerListener(evenVolumeListener)
@@ -327,6 +330,7 @@ class MusicRepository(
     /** Runs the startup scan and server sync once per process, not once per activity. */
     fun startupRefresh() {
         if (!startupDone.compareAndSet(false, true)) return
+        lastRefresh = SystemClock.elapsedRealtime()
         appScope.launch {
             withContext(Dispatchers.IO) { context.releaseReadAccessExcept(prefs.localFolderUris) }
             resultOf { withContext(Dispatchers.IO) { offline.deleteLeftovers() } }
@@ -337,6 +341,18 @@ class MusicRepository(
                 val isUsual = it !is IncompatibleServerException && (it as? ApiHttpException)?.statusCode in setOf(null, 401)
                 if (!isUsual) report("Sync failed: ${it.readableMessage()}")
             }
+        }
+    }
+
+    /** Looks for new files and for changes on the server when the app is opened again. */
+    fun refreshOnReturn() {
+        val now = SystemClock.elapsedRealtime()
+        val isMetered = context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        if (now - lastRefresh < if (isMetered) REFRESH_METERED_MS else REFRESH_MS) return
+        lastRefresh = now
+        appScope.launch {
+            scanLocalLibrary()
+            if (!sessionExpired.value) syncFromServer()
         }
     }
 
@@ -888,6 +904,8 @@ class MusicRepository(
     companion object {
         private const val LOGOUT_TIMEOUT_MS = 5_000L
         private const val CREATE_TIMEOUT_MS = 5_000L
+        private const val REFRESH_MS = 30_000L
+        private const val REFRESH_METERED_MS = 15 * 60_000L
         private const val MAX_UNMATCHED_LISTED = 200
         private const val MAX_PLAYLIST_BYTES = 1024 * 1024
 

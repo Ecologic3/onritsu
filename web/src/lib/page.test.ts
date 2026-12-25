@@ -82,6 +82,23 @@ it('brings the saved order back when saving fails', async () => {
   await vi.waitFor(() => expect(page.tracks.map((t) => t.id)).toEqual(['a', 'b', 'c']));
 });
 
+it('loads the page again on return, but not at once and not while songs are moved', async () => {
+  library.playlists = [mix];
+  await page.open({ tab: 'playlists', playlist: 'mix' });
+  const load = vi.spyOn(page, 'load');
+  page.refresh();
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+  page.reordering = true;
+  page.refresh();
+  expect(load).not.toHaveBeenCalled();
+  page.reordering = false;
+  vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+  page.refresh();
+  expect(load).toHaveBeenCalledOnce();
+  await load.mock.results[0].value;
+  expect([page.error, page.loading, page.tracks.length]).toEqual([null, false, 3]);
+});
+
 it('only the queue and own playlists can be reordered', async () => {
   library.playlists = [mix];
   for (const route of [{ tab: 'songs' }, { tab: 'playlists', playlist: 'favorites' }] as const) {
