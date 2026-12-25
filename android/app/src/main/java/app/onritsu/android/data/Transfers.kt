@@ -20,6 +20,8 @@ data class TransferState(
 ) {
     val isActive: Boolean
         get() = done + failed < total
+
+    operator fun plus(other: TransferState) = TransferState(total + other.total, done + other.done, failed + other.failed)
 }
 
 /**

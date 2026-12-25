@@ -16,6 +16,14 @@ pub struct TagFields {
     pub year: Option<u32>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
+    /// Path of a JPEG or PNG. `None` leaves the cover unchanged.
+    pub cover: Option<String>,
+}
+
+fn read_cover(path: &str) -> Result<(Vec<u8>, String), String> {
+    let data = std::fs::read(path).map_err(|err| err.to_string())?;
+    let mime = if data.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+    Ok((data, mime.to_string()))
 }
 
 pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
@@ -24,6 +32,7 @@ pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
         (TagField::TrackNumber, fields.track_number),
         (TagField::DiscNumber, fields.disc_number),
     ];
+    let cover = fields.cover.as_deref().map(read_cover).transpose()?;
     let update = TagUpdate {
         title: fields.title.filter(|s| !s.trim().is_empty()),
         artist: fields.artist.filter(|s| !s.trim().is_empty()),
@@ -38,6 +47,7 @@ pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
             .filter(|(_, value)| *value == Some(0))
             .map(|(field, _)| field)
             .collect(),
+        cover,
         ..Default::default()
     };
     write_track_tags(path, &update).map_err(|err| match err {
@@ -78,6 +88,7 @@ pub extern "system" fn Java_app_onritsu_android_data_local_CoreTagBridge_nativeW
     year: jint,
     track_number: jint,
     disc_number: jint,
+    cover: JString<'local>,
 ) -> jstring {
     let Some(path_str) = read_opt_jstring(&mut env, path) else {
         return error_string(&env, "path must not be null");
@@ -92,6 +103,7 @@ pub extern "system" fn Java_app_onritsu_android_data_local_CoreTagBridge_nativeW
         year: read_opt_number(year),
         track_number: read_opt_number(track_number),
         disc_number: read_opt_number(disc_number),
+        cover: read_opt_jstring(&mut env, cover),
     };
 
     // A panic must not unwind into the JVM, it would take the whole app down.
@@ -141,7 +153,26 @@ mod tests {
             year: Some(2026),
             track_number: Some(7),
             disc_number: Some(2),
+            cover: None,
         }
+    }
+
+    #[test]
+    fn a_cover_goes_into_the_file_and_stays_when_the_tags_change() {
+        let dir = tempdir().unwrap();
+        let wav_path = sample_wav(&dir);
+        // 1 x 1 pixel.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82";
+        let cover = dir.path().join("cover");
+        std::fs::write(&cover, png).unwrap();
+        let fields = TagFields { cover: Some(cover.display().to_string()), ..full_fields() };
+        apply_tag_update(&wav_path, fields).unwrap();
+        apply_tag_update(&wav_path, full_fields()).unwrap();
+        let stored = read_track_metadata(&wav_path).unwrap().cover.unwrap();
+        assert_eq!((stored.mime_type.as_str(), stored.data.as_slice()), ("image/png", png.as_slice()));
+
+        let missing = TagFields { cover: Some("/nowhere".into()), ..full_fields() };
+        assert!(apply_tag_update(&wav_path, missing).is_err());
     }
 
     #[test]

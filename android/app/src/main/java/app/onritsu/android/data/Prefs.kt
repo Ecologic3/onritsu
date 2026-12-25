@@ -125,6 +125,15 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("discord_covers", false)
         set(value) = sp.edit().putBoolean("discord_covers", value).apply()
 
+    var autoUpdate: Boolean
+        get() = sp.getBoolean("auto_update", true)
+        set(value) = sp.edit().putBoolean("auto_update", value).apply()
+
+    /** The version that Android did not install unseen. */
+    var updateToConfirm: String?
+        get() = sp.getString("update_to_confirm", null)
+        set(value) = sp.edit().putString("update_to_confirm", value).apply()
+
     var localFolderUris: Set<String>
         get() = sp.getStringSet("local_folder_uris", emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet("local_folder_uris", value).apply()

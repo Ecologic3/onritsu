@@ -74,8 +74,9 @@ class LocalScanner(private val context: Context) : LocalFileReader {
             }
         }
 
-        // 3. System MediaStore audio library (only when permission is granted)
-        if (hasAudioPermission()) {
+        // 3. System MediaStore audio library. Without the permission it lists what this app stored there,
+        // up to Android 9 nothing.
+        if (hasAudioPermission() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 listMediaStore(files)
             } catch (_: Exception) {

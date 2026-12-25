@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.SystemClock
 import androidx.room.withTransaction
+import app.onritsu.android.BuildConfig
 import app.onritsu.android.TransferJobService
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
@@ -38,10 +39,14 @@ import app.onritsu.android.data.local.LocalTagEdit
 import app.onritsu.android.data.local.LocalTagWriter
 import app.onritsu.android.data.local.LocalWaveforms
 import app.onritsu.android.data.local.LoudnessBackfill
+import app.onritsu.android.data.local.SongStore
 import app.onritsu.android.data.local.TagWriteResult
+import app.onritsu.source.SongSource
+import app.onritsu.source.SourceSong
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.ServiceLoader
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,6 +65,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
@@ -76,6 +82,7 @@ class MusicRepository(
     private val context: Context,
     val db: OnritsuDatabase = OnritsuDatabase.get(context),
     clientBuilder: OkHttpClient.Builder = OkHttpClient.Builder(),
+    songSource: SongSource? = ServiceLoader.load(SongSource::class.java, SongSource::class.java.classLoader).firstOrNull(),
 ) {
     val prefs = Prefs(context)
     val dao = db.dao()
@@ -124,6 +131,21 @@ class MusicRepository(
         isEnabled = { prefs.evenVolume },
     )
     val tagWriter = LocalTagWriter(context)
+
+    /** Null in builds that a store updates. */
+    @Suppress("KotlinConstantConditions")
+    val updates: AppUpdates? =
+        if (BuildConfig.UPDATES_FROM.isEmpty()) null else AppUpdates(context, api.httpClient, prefs, BuildConfig.UPDATES_FROM)
+
+    val isTransferring: Boolean
+        get() = listOf(downloads, uploads, phoneSource?.state).any { it?.value?.isActive == true }
+
+    fun reportUpdateFailure(reason: String?) = report("Not updated: ${reason ?: "Unknown error"}")
+
+    /** Null in builds without a source of songs. */
+    val phoneSource: PhoneSource? = songSource?.let {
+        PhoneSource(context, appScope, it, SongStore(context, scanner.importedDir), ::addStored)
+    }
 
     private val evenVolumeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Prefs.KEY_EVEN_VOLUME) loudness.start()
@@ -406,7 +428,9 @@ class MusicRepository(
      */
     suspend fun runTransfers(onProgress: (downloads: TransferState, uploads: TransferState) -> Unit): Boolean {
         resumeDownloads()
-        combine(downloads, uploads) { down, up -> down to up }
+        combine(downloads, uploads, phoneSource?.state ?: flowOf(TransferState())) { down, up, fetched ->
+            listOf(down, fetched).filter { it.isActive }.fold(TransferState(), TransferState::plus) to up
+        }
             .takeWhile { (down, up) -> down.isActive || up.isActive }
             .collect { (down, up) -> onProgress(down, up) }
         return hasUnfinishedDownloads()
@@ -539,6 +563,16 @@ class MusicRepository(
 
     suspend fun fetchImporterJobs(importerId: String): Result<List<ImporterJobDto>> =
         resultOf { api.importerJobs(importerId).jobs }
+
+    /** Takes a file from the [SongStore] into the library. Returns the id of the song. */
+    internal suspend fun addStored(address: Uri): String? {
+        scanLocalLibrary()
+        return dao.getTracksBySource("local").firstOrNull { it.localUri == address.toString() }?.id
+    }
+
+    /** Fetches a song with [phoneSource]. Returns the id of the job. */
+    fun fetchOnPhone(song: SourceSong?, link: String?): String? =
+        phoneSource?.start(song, link)?.also { TransferJobService.schedule(context) }
 
     suspend fun scanServerLibrary(libraryId: String): Result<ScanReportDto> = resultOf {
         val report = api.scanLibrary(libraryId)

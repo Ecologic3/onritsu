@@ -155,7 +155,7 @@ private fun FindSongs(model: MainViewModel) {
     val finder = model.finder
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
-    val canSearch = finder.query.isNotBlank() && finder.targetId.isNotEmpty() && !finder.isSearching
+    val canSearch = finder.query.isNotBlank() && finder.canAdd && !finder.isSearching
     fun search() {
         if (!canSearch) return
         keyboard?.hide()
@@ -187,10 +187,10 @@ private fun FindSongs(model: MainViewModel) {
         TextAction(if (isLink(finder.query)) "Add" else "Search", ::search, enabled = canSearch)
     }
     if (finder.choices.size > 1) {
-        ChoiceRow("Importer", finder.choices.map { it.id to it.name }, finder.importerId, onChoose = finder::choose)
+        ChoiceRow("Importer", finder.choices, finder.importerId, onChoose = finder::choose)
     }
     val usable = finder.libraries.orEmpty().filter { acceptsUploads(it) }
-    if (usable.size > 1) ChoiceRow("Library", usable.map { it.id to it.name }, finder.targetId, onChoose = { finder.targetId = it })
+    if (usable.size > 1 && !finder.isOnPhone) ChoiceRow("Library", usable.map { it.id to it.name }, finder.targetId, onChoose = { finder.targetId = it })
 
     val songs = finder.songs
     val error = finder.error
@@ -223,7 +223,7 @@ private fun Found(model: MainViewModel, song: FoundSong) {
             ?: listOfNotNull(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" - ").ifEmpty { null },
         cover = song.cover,
         length = song.durationMs?.takeIf { it > 0L }?.let { formatMs(it) }.orEmpty(),
-        isCurrent = import?.trackId != null && playing?.remoteId == import.trackId,
+        isCurrent = import?.trackId != null && (playing?.id == import.trackId || playing?.remoteId == import.trackId),
         isFailed = state == SongImport.State.FAILED,
         onClick = { finder.open(song) },
         trailing = {

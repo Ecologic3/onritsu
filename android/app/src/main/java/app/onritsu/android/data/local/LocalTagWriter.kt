@@ -47,7 +47,7 @@ sealed interface TagWriteResult {
  */
 class LocalTagWriter(
     private val context: Context,
-    private val writeTags: (path: String, edit: LocalTagEdit) -> Unit = CoreTagBridge::writeTags,
+    private val writeTags: (path: String, edit: LocalTagEdit) -> Unit = { path, edit -> CoreTagBridge.writeTags(path, edit) },
     private val nativeAvailable: () -> Boolean = { CoreTagBridge.isNativeLoaded },
 ) {
     val isAvailable: Boolean

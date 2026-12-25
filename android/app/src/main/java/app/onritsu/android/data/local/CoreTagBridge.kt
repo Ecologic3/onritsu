@@ -29,10 +29,14 @@ object CoreTagBridge {
         year: Int,
         trackNumber: Int,
         discNumber: Int,
+        cover: String?,
     ): String?
 
-    /** Writes [edit] as the complete new state: fields that are null in it are cleared in the file. */
-    fun writeTags(filePath: String, edit: LocalTagEdit) {
+    /**
+     * Writes [edit] as the complete new state: fields that are null in it are cleared in the file.
+     * Without a [cover], a JPEG or PNG, the one in the file stays.
+     */
+    fun writeTags(filePath: String, edit: LocalTagEdit, cover: String? = null) {
         check(isNativeLoaded) { "Tag editing is not available in this build" }
         val error = nativeWriteTags(
             path = filePath,
@@ -44,6 +48,7 @@ object CoreTagBridge {
             year = edit.year ?: 0,
             trackNumber = edit.trackNumber ?: 0,
             discNumber = edit.discNumber ?: 0,
+            cover = cover,
         )
         if (!error.isNullOrEmpty()) error(error)
     }

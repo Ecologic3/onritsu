@@ -250,6 +250,8 @@ data class ServerStatusDto(
     @SerialName("user_count") val userCount: Long = 0,
     @SerialName("transcode_cache_bytes") val transcodeCacheBytes: Long = 0,
     @SerialName("transcode_cache_max_bytes") val transcodeCacheMaxBytes: Long = 0,
+    /** A newer version that does not run yet. */
+    val update: String? = null,
 )
 
 @Serializable

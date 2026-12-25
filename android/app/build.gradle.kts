@@ -13,17 +13,23 @@ plugins {
 fun buildSetting(name: String): String? =
     providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull?.takeIf { it.isNotBlank() }
 
+/** Only in builds that bring one, see "Song sources" in docs/ARCHITECTURE.md. */
+val songSource = findProject(":song-source")
+
 android {
     namespace = "app.onritsu.android"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "app.onritsu.android"
+        applicationId = buildSetting("ONRITSU_APPLICATION_ID") ?: "app.onritsu.android"
         minSdk = 26
         targetSdk = 36
         versionCode = buildSetting("ONRITSU_VERSION_CODE")?.toInt() ?: 1
         versionName = buildSetting("ONRITSU_VERSION_NAME") ?: "0.1.0"
+
+        buildConfigField("String", "UPDATES_FROM", "\"${buildSetting("ONRITSU_UPDATES_FROM").orEmpty()}\"")
+        buildSetting("ONRITSU_ABIS")?.let { ndk.abiFilters += it.split(',') }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -74,6 +80,8 @@ android {
     }
 
     packaging {
+        // Android only runs a program from a real file, and a source of songs may bring one.
+        jniLibs.useLegacyPackaging = songSource != null
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -87,6 +95,10 @@ androidComponents {
             variant.sources.manifests.addStaticManifestFile("src/car/AndroidManifest.xml")
             variant.sources.res?.addStaticSourceDirectory("src/car/res")
         }
+        // Not allowed in the Play Store, which updates its apps itself.
+        if (buildSetting("ONRITSU_UPDATES_FROM") != null) {
+            variant.sources.manifests.addStaticManifestFile("src/updates/AndroidManifest.xml")
+        }
     }
 }
 
@@ -97,6 +109,9 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":source"))
+    songSource?.let { implementation(it) }
+
     val composeBom = platform("androidx.compose:compose-bom:2026.06.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

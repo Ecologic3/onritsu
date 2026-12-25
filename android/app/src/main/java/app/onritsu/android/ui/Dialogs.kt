@@ -46,6 +46,17 @@ internal fun Dialogs(shell: Shell) {
         is OpenDialog.RemoveFolder -> ConfirmDialog("Remove \"${folderLabel(open.uri)}\"?", "Remove", dismiss) {
             model.removeFolder(open.uri)
         }
+        is OpenDialog.Update -> AppDialog(
+            title = "Update to v${open.version}?",
+            onDismiss = dismiss,
+            actions = {
+                TextAction("Later", dismiss, color = colors.muted)
+                TextAction("Update", onClick = {
+                    dismiss()
+                    model.update()
+                })
+            },
+        )
         is OpenDialog.RemoveImporter -> ConfirmDialog("Remove \"${open.importer.name}\"?", "Remove", dismiss) {
             model.removeImporter(open.importer)
         }

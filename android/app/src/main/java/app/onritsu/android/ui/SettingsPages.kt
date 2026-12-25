@@ -36,10 +36,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.onritsu.android.BuildConfig
+import app.onritsu.android.data.AppUpdates
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.ServerStatusDto
-import kotlinx.coroutines.delay
+import app.onritsu.android.data.resultOf
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 
 private val THEMES = listOf(true to "Dark", false to "Light")
 private val QUALITIES = listOf("original" to "Original", "high" to "192k Opus", "medium" to "128k Opus", "low" to "64k Opus")
@@ -61,6 +64,25 @@ internal fun SettingsPage(shell: Shell, entry: NavEntry, darkTheme: Boolean, onT
         DiscordSettings(shell.model)
         ServerSettings(shell)
         BackupSettings(shell.model)
+        shell.model.repository.updates?.let { UpdateSettings(shell.model, it) }
+    }
+}
+
+@Composable
+private fun UpdateSettings(model: MainViewModel, updates: AppUpdates) {
+    val prefs = model.repository.prefs
+    var isAutomatic by remember { mutableStateOf(prefs.autoUpdate) }
+    val available by updates.available.collectAsStateWithLifecycle()
+    val isDownloading by updates.isDownloading.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { resultOf { updates.look(download = false) } }
+    SectionHeading("App")
+    SettingRow("Version", value = "v${BuildConfig.VERSION_NAME}")
+    SwitchRow("Automatic updates", checked = isAutomatic, onCheckedChange = {
+        isAutomatic = it
+        prefs.autoUpdate = it
+    })
+    available?.let {
+        ActionRow("Update to v$it", enabled = !isDownloading, value = if (isDownloading) "Downloading" else null, onClick = model::update)
     }
 }
 
@@ -235,6 +257,7 @@ internal fun StatusPage(shell: Shell, entry: NavEntry) {
             LoadError(failure, onRetry = { loads++ })
         } else if (shown != null) {
             SettingRow("Version", value = "v${shown.version}")
+            shown.update?.let { SettingRow("New version", value = "v$it") }
             SettingRow("Database version", value = "${shown.schemaVersion}")
             SettingRow("Songs", value = "${shown.totalTracks}")
             SettingRow("Loudness", value = "${shown.analyzedLoudness} / ${shown.totalTracks}")

@@ -16,12 +16,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import app.onritsu.android.OnritsuApp
+import app.onritsu.android.data.AppUpdates
 import app.onritsu.android.data.Artists
 import app.onritsu.android.data.Notice
 import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.data.local.TagWriteResult
+import app.onritsu.android.data.resultOf
 import app.onritsu.android.data.retryAfterSecs
 import app.onritsu.android.player.CarLibrary
 import app.onritsu.android.player.PlaySource
@@ -86,6 +88,7 @@ sealed interface OpenDialog {
     data object AddImporter : OpenDialog
     data object ChangePassword : OpenDialog
     data object SignOut : OpenDialog
+    data class Update(val version: String) : OpenDialog
 }
 
 /** Screen state and actions that must outlive rotation and leaving a screen. */
@@ -181,6 +184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             merge(repository.messages, playback.errors.map { Notice(it, isError = true) }).collect { messages.trySend(it) }
         }
+        repository.updates?.let { viewModelScope.launch { offerUpdate(it) } }
         viewModelScope.launch {
             repository.sessionExpired.collect { expired -> if (expired) fail("Session expired") }
         }
@@ -188,6 +192,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun <T> Flow<T>.held(): StateFlow<T?> =
         map<T, T?> { it }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
+
+    /** Asks for a new version that Android does not install unseen. */
+    private suspend fun offerUpdate(updates: AppUpdates) {
+        if (!repository.prefs.autoUpdate) return
+        val version = resultOf { updates.look(download = false) }.getOrNull() ?: return
+        if (!updates.needsUser(version)) return
+        snapshotFlow { dialog }.first { it == null }
+        dialog = OpenDialog.Update(version)
+    }
+
+    fun update() = launch {
+        val updates = repository.updates ?: return@launch
+        resultOf { updates.look(download = true)?.let { updates.install(it, ask = true) } }.onFailure { fail("Not updated: ${errorText(it)}") }
+    }
 
     fun show(message: String) {
         messages.trySend(Notice(message))

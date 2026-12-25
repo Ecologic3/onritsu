@@ -13,15 +13,29 @@ class OnritsuApp : Application(), ImageLoaderFactory {
         private set
     lateinit var playbackManager: PlaybackManager
         private set
+    private var visibleActivities = 0
+
+    /** An update would be noticed. */
+    val isInUse: Boolean
+        get() = visibleActivities > 0 || playbackManager.state.value.isPlaying || repository.isTransferring
 
     override fun onCreate() {
         super.onCreate()
         repository = MusicRepository(this)
         playbackManager = PlaybackManager(this, repository)
+        if (repository.updates != null) UpdateJobService.schedule(this)
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
-                override fun onActivityStarted(activity: Activity) = playbackManager.onUiStarted()
-                override fun onActivityStopped(activity: Activity) = playbackManager.onUiStopped()
+                override fun onActivityStarted(activity: Activity) {
+                    visibleActivities++
+                    playbackManager.onUiStarted()
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    visibleActivities--
+                    playbackManager.onUiStopped()
+                }
+
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
                 override fun onActivityResumed(activity: Activity) = Unit
                 override fun onActivityPaused(activity: Activity) = Unit

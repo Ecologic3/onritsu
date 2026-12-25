@@ -294,11 +294,10 @@ private fun SelectionStrip(shell: Shell, shown: ShownSongs, chosen: List<TrackEn
 @Composable
 private fun AddMusic(shell: Shell, filter: String) {
     val finder = shell.model.finder
-    val canFind = shell.model.serverConnected && finder.isReady
     LaunchedEffect(filter.isNotBlank()) {
-        if (filter.isNotBlank() && shell.model.serverConnected && !finder.isReady) finder.load(quiet = true)
+        if (filter.isNotBlank() && shell.model.serverConnected && (finder.libraries == null || !finder.isReady)) finder.load(quiet = true)
     }
-    if (filter.isNotBlank() && !canFind) return
+    if (filter.isNotBlank() && !finder.isReady) return
     TextAction(
         Page.Fixed.ADD.label,
         onClick = {
