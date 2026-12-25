@@ -13,6 +13,7 @@ use axum::Router;
 use axum::extract::Request;
 use config::Config;
 use db::Database;
+use routes::importers::Imports;
 use routes::subsonic::Catalogs;
 use tower_http::trace::TraceLayer;
 
@@ -22,6 +23,7 @@ pub struct AppState {
     pub db: Database,
     pub login_guard: LoginGuard,
     pub subsonic_catalogs: Catalogs,
+    pub imports: Imports,
 }
 
 pub fn build_app(state: AppState) -> Router {
@@ -58,6 +60,7 @@ pub(crate) mod tests {
                 db,
                 login_guard: LoginGuard::default(),
                 subsonic_catalogs: Default::default(),
+                imports: Default::default(),
             },
         )
     }

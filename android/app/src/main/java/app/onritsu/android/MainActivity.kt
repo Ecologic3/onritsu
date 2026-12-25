@@ -38,6 +38,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.repository.refreshOnReturn()
+        model.finder.resume()
+    }
+
+    override fun onStop() {
+        model.finder.pause()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -446,6 +446,9 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
+    fun importerCoverUrl(importerId: String, itemId: String): String =
+        "${baseUrl()}/api/v1/importers/$importerId/cover?id=${URLEncoder.encode(itemId, "UTF-8")}"
+
     suspend fun importerTrigger(
         importerId: String,
         libraryId: String,

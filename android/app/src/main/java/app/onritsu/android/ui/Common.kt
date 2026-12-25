@@ -1,5 +1,10 @@
 package app.onritsu.android.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -48,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -208,6 +215,22 @@ internal fun Cover(model: Any?, modifier: Modifier = Modifier, radius: Dp = 3.dp
             GlyphIcon(glyph, size = glyphSize)
         }
     }
+}
+
+/** Turns while something is on its way. */
+@Composable
+internal fun Ring(label: String) {
+    val colors = colors
+    val turn by rememberInfiniteTransition(label).animateFloat(0f, 360f, infiniteRepeatable(tween(800, easing = LinearEasing)), label)
+    Spacer(
+        Modifier.size(20.dp).semantics { contentDescription = label }.drawBehind {
+            val width = 3.dp.toPx()
+            val topLeft = Offset(width / 2f, width / 2f)
+            val area = Size(size.width - width, size.height - width)
+            drawArc(colors.idle, 0f, 360f, useCenter = false, topLeft, area, style = Stroke(width))
+            drawArc(colors.accent, turn - 135f, 90f, useCenter = false, topLeft, area, style = Stroke(width))
+        },
+    )
 }
 
 /** Marks the line of the playing song or the open page from edge to edge. */
@@ -437,37 +460,6 @@ internal fun Modifier.focusAtStart(): Modifier {
         }
     }
     return focusRequester(focus)
-}
-
-/** A field and the button that uses its text. */
-@Composable
-internal fun FieldRow(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    action: String,
-    onAction: () -> Unit,
-    enabled: Boolean = true,
-    keyboardType: KeyboardType = KeyboardType.Text,
-) {
-    val usable = enabled && value.isNotBlank()
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = inset, end = inset - TEXT_ACTION_SIDES),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        BareField(
-            value = value,
-            onValueChange = onValueChange,
-            label = label,
-            modifier = Modifier.weight(1f),
-            placeholder = label,
-            minHeight = 40.dp,
-            options = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Go),
-            onAction = { if (usable) onAction() },
-        )
-        TextAction(action, onAction, enabled = usable)
-    }
 }
 
 @Composable

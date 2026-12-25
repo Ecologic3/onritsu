@@ -175,9 +175,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var notFound by mutableStateOf<List<String>>(emptyList())
         private set
 
-    /** Changes when an importer was added or removed. */
-    var importersVersion by mutableIntStateOf(0)
-        private set
+    val finder = SongFinder(repository, playback, viewModelScope, show = ::show, fail = ::fail)
 
     init {
         viewModelScope.launch {
@@ -319,7 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addImporter(name: String, url: String, secret: String?) = fromDialog("Importer not added") {
-        repository.createImporter(name, url, secret).onSuccess { importersVersion++ }
+        repository.createImporter(name, url, secret).onSuccess { finder.load() }
     }
 
     /** Closes the open dialog once [action] is through. An error is shown in it, or as a message if it was closed. */
@@ -344,7 +342,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeImporter(importer: ImporterSummaryDto) = launch {
         repository.deleteImporter(importer.id)
-            .onSuccess { importersVersion++ }
+            .onSuccess { finder.load() }
             .onFailure { fail("Importer not removed: ${errorText(it)}") }
     }
 
@@ -446,7 +444,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         signInError = null
         launch {
             block()
-                .onSuccess { show("Signed in as $it") }
+                .onSuccess {
+                    finder.reset()
+                    show("Signed in as $it")
+                }
                 .onFailure { signInError = SignInError(errorText(it), it.retryAfterSecs()?.let { secs -> SystemClock.elapsedRealtime() + secs * 1_000L }) }
             serverConnected = repository.isServerConnected()
             authBusy = false
@@ -484,6 +485,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut(keepDownloads: Boolean) = launch {
         playback.clearRemotePlayback()
+        finder.reset()
         outcome { repository.disconnectServer(keepDownloads = keepDownloads) }
             .onSuccess { show("Signed out") }
             .onFailure { fail("Sign out failed: ${errorText(it)}") }

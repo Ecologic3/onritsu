@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +65,30 @@ internal fun SongRow(
     )
 }
 
+/** A song that is not in the library yet. */
+@Composable
+internal fun FoundSongRow(
+    title: String,
+    detail: String?,
+    cover: Any?,
+    length: String,
+    isCurrent: Boolean,
+    isFailed: Boolean,
+    onClick: () -> Unit,
+    trailing: @Composable () -> Unit,
+) {
+    ListRow(
+        title = title,
+        detail = detail,
+        detailColor = if (isFailed) colors.danger else colors.muted,
+        value = length,
+        isCurrent = isCurrent,
+        onClick = onClick,
+        leading = { Cover(cover, Modifier.size(COVER_SIZE)) },
+        trailing = trailing,
+    )
+}
+
 /** An artist, album or folder. */
 @Composable
 internal fun GroupRow(
@@ -91,6 +116,7 @@ private fun ListRow(
     onClick: (() -> Unit)?,
     leading: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    detailColor: Color = colors.muted,
     isCurrent: Boolean = false,
     isSelected: Boolean? = null,
     onLongClick: (() -> Unit)? = null,
@@ -125,7 +151,7 @@ private fun ListRow(
                 if (detail != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         marks()
-                        Line(detail, size = 12.5.sp, color = colors.muted)
+                        Line(detail, size = 12.5.sp, color = detailColor)
                     }
                 }
             }

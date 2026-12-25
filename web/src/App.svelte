@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import AddMusicView from './components/AddMusicView.svelte';
   import ApiKeysView from './components/ApiKeysView.svelte';
   import AuthView from './components/AuthView.svelte';
@@ -25,6 +25,7 @@
   import { ApiError, api, errorLabel, setUnauthorizedHandler, type UserInfo } from './lib/api';
   import { appearance } from './lib/appearance.svelte';
   import { dialog } from './lib/dialog';
+  import { finder } from './lib/finder.svelte';
   import { library } from './lib/library.svelte';
   import { nav } from './lib/nav.svelte';
   import { page } from './lib/page.svelte';
@@ -62,6 +63,14 @@
     player.error = null;
   });
 
+  // A song that is not in the library may be one to add.
+  const missing = $derived(
+    tab === 'songs' && Boolean(page.route.query) && !page.loading && page.rows.length === 0 && library.writable.length > 0,
+  );
+  $effect(() => {
+    if (missing && !untrack(() => finder.importer)) untrack(() => void finder.load(true));
+  });
+
   // The server finds new files on its own.
   $effect(() => {
     if (!library.user || tab !== 'songs' || page.loading || page.error || page.tracks.length > 0) return;
@@ -91,6 +100,7 @@
     shortcutsOpen = false;
     passwordOpen = false;
     library.reset(null);
+    finder.reset();
     nav.reset();
   }
 
@@ -124,6 +134,7 @@
 
   function onAuthenticated(user: UserInfo) {
     library.reset(user);
+    finder.reset();
     setupRequired = false;
     signedOutBy = null;
     player.startSession(user.id);
@@ -144,6 +155,14 @@
       }
     }
     resetClientState();
+  }
+
+  /** Looks for a new song with the words of the filter. */
+  function findNew() {
+    finder.clear();
+    finder.query = page.route.query ?? '';
+    nav.go({ tab: 'add' });
+    void finder.search();
   }
 
   function openEqualizer() {
@@ -294,7 +313,9 @@
             {#if page.groups.length === 0 && page.rows.length === 0 && !page.loading}
               <div class="empty">
                 {page.route.query ? 'No matches' : 'No songs'}
-                {#if tab === 'songs' && !page.route.query}
+                {#if tab === 'songs' && page.route.query && finder.ready}
+                  <button class="text-btn" onclick={findNew}>Add music</button>
+                {:else if tab === 'songs' && !page.route.query}
                   {#if library.writable.length > 0}
                     <button class="text-btn" onclick={() => nav.go({ tab: 'add' })}>Add music</button>
                   {:else if library.isAdmin}

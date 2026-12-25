@@ -7,13 +7,15 @@
     /** Song the cover belongs to, null without a cover. */
     id: string | null;
     hash?: string | null;
+    /** Address of a cover that belongs to no song of the library. */
+    url?: string;
     size: number;
     icon?: IconName;
   }
 
-  let { id, hash = null, size, icon = 'all' }: Props = $props();
+  let { id, hash = null, url, size, icon = 'all' }: Props = $props();
 
-  const src = $derived(id && api.coverUrl(id, size, hash));
+  const src = $derived(url ?? (id && api.coverUrl(id, size, hash)));
   let failed = $state<string | null>(null);
 </script>
 

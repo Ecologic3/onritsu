@@ -260,6 +260,26 @@ export interface ImporterSummary {
   created_at: number;
 }
 
+export interface ImporterItem {
+  id: string;
+  title: string;
+  artist?: string | null;
+  album?: string | null;
+  duration_ms?: number | null;
+  has_cover?: boolean;
+}
+
+export interface ImporterJob {
+  id: string;
+  /** queued, running, done or error */
+  status: string;
+  title?: string | null;
+  artist?: string | null;
+  error?: string | null;
+  /** The song of a finished job. */
+  track_id?: string;
+}
+
 export type ClearableTrackField =
   | 'album'
   | 'album_artist'
@@ -681,9 +701,11 @@ export const api = {
   deleteImporter: (id: string) =>
     apiJson<void>(`/api/v1/importers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   importerSearch: (id: string, q: string) =>
-    apiJson<{ items?: Array<{ id: string; title: string; artist?: string; duration_ms?: number }> }>(
+    apiJson<{ items?: ImporterItem[] }>(
       `/api/v1/importers/${encodeURIComponent(id)}/search?q=${encodeURIComponent(q)}`,
     ),
+  importerCoverUrl: (id: string, itemId: string) =>
+    `/api/v1/importers/${encodeURIComponent(id)}/cover?id=${encodeURIComponent(itemId)}`,
   importerTrigger: (id: string, body: { id?: string; url?: string; library_id: string }) =>
     apiJson<{ job_id?: string }>(`/api/v1/importers/${encodeURIComponent(id)}/import`, {
       method: 'POST',
@@ -691,7 +713,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   importerJobs: (id: string) =>
-    apiJson<{ jobs?: Array<{ id: string; status: string; title?: string; error?: string }> }>(
+    apiJson<{ jobs?: ImporterJob[] }>(
       `/api/v1/importers/${encodeURIComponent(id)}/jobs`,
     ),
 };

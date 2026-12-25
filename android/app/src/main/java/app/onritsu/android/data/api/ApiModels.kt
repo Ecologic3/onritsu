@@ -279,6 +279,7 @@ data class ImporterSearchItemDto(
     val artist: String? = null,
     val album: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
+    @SerialName("has_cover") val hasCover: Boolean = false,
 )
 
 @Serializable
@@ -293,6 +294,8 @@ data class ImporterJobDto(
     val title: String? = null,
     val artist: String? = null,
     val error: String? = null,
+    /** The song of a finished job. */
+    @SerialName("track_id") val trackId: String? = null,
 )
 
 @Serializable

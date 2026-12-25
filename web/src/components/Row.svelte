@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ComponentProps } from 'svelte';
+  import type { ComponentProps, Snippet } from 'svelte';
   import type { Reorder } from '../lib/reorder.svelte';
   import Cover from './Cover.svelte';
   import Grip from './Grip.svelte';
@@ -8,6 +8,8 @@
   interface Props {
     title: string;
     sub?: string;
+    /** Stands in place of `sub`. */
+    failed?: string;
     cover: Omit<ComponentProps<typeof Cover>, 'size'>;
     favorite?: boolean;
     /** Text at the right end. */
@@ -17,6 +19,8 @@
     selected?: boolean;
     onOpen: (e: MouseEvent) => void;
     onMenu?: (at: Element | DOMRect) => void;
+    /** Stands in place of the menu button. */
+    action?: Snippet;
     /** Set while the rows can be moved. */
     reorder?: Reorder;
     index?: number;
@@ -27,6 +31,7 @@
   let {
     title,
     sub,
+    failed,
     cover,
     favorite = false,
     end,
@@ -34,6 +39,7 @@
     selected,
     onOpen,
     onMenu,
+    action,
     reorder,
     index = 0,
     lifted = false,
@@ -68,7 +74,9 @@
     <Cover {...cover} size={128} />
     <span class="text">
       <span class="title cut">{title}</span>
-      {#if sub}
+      {#if failed}
+        <span class="sub fail"><span class="cut">{failed}</span></span>
+      {:else if sub}
         <span class="sub">
           {#if favorite}<Icon name="favorite" />{/if}
           <span class="cut">{sub}</span>
@@ -79,6 +87,8 @@
   </button>
   {#if reorder}
     <Grip {reorder} {index} label={title} />
+  {:else if action}
+    {@render action()}
   {:else if onMenu}
     <button
       class="icon-btn"
@@ -96,7 +106,7 @@
     align-items: center;
     padding-inline: var(--inset) 4px;
   }
-  .row:not(:has(.icon-btn)) {
+  .row:not(:has(> :nth-child(2))) {
     padding-inline-end: var(--inset);
   }
   .row:hover:not(.still),
@@ -135,6 +145,9 @@
     gap: 5px;
     color: var(--muted);
     font-size: 12.5px;
+  }
+  .sub.fail {
+    color: var(--danger);
   }
   .sub :global(svg) {
     --icon: 13px;

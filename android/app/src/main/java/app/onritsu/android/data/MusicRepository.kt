@@ -221,6 +221,8 @@ class MusicRepository(
     /** Follows changes of one song. Null once it is gone. */
     fun observeTrack(trackId: String): Flow<TrackEntity?> = dao.observeTrack(trackId)
 
+    suspend fun serverTrack(remoteId: String): TrackEntity? = dao.getTrackById("$REMOTE_ID_PREFIX$remoteId")
+
     private fun report(message: String, isError: Boolean = true) {
         _messages.tryEmit(Notice(message, isError))
     }

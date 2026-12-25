@@ -240,8 +240,8 @@ class Page {
   }
 
   /** Loads what may have changed elsewhere since the page was loaded. */
-  refresh() {
-    if (this.loading || this.inMode || Date.now() - this.loadedAt < REFRESH_MS) return;
+  refresh(minAge = REFRESH_MS) {
+    if (this.loading || this.inMode || Date.now() - this.loadedAt < minAge) return;
     void this.load(true);
   }
 

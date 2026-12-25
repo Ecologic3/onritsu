@@ -73,16 +73,20 @@ pub fn internal_error(context: &str, err: impl std::fmt::Display) -> Response {
 /// Longest JSON answer read from importers and LRCLIB.
 const MAX_REMOTE_JSON_BYTES: usize = 2 * 1024 * 1024;
 
-/// Reads the JSON answer of another service, which may be broken or hostile.
-async fn remote_json<T: DeserializeOwned>(mut res: reqwest::Response) -> anyhow::Result<T> {
+/// Reads the answer of another service, which may be broken or hostile.
+async fn remote_body(mut res: reqwest::Response, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = res.chunk().await? {
-        if body.len() + chunk.len() > MAX_REMOTE_JSON_BYTES {
-            anyhow::bail!("answer is longer than {MAX_REMOTE_JSON_BYTES} bytes");
+        if body.len() + chunk.len() > max_bytes {
+            anyhow::bail!("answer is longer than {max_bytes} bytes");
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(serde_json::from_slice(&body)?)
+    Ok(body)
+}
+
+async fn remote_json<T: DeserializeOwned>(res: reqwest::Response) -> anyhow::Result<T> {
+    Ok(serde_json::from_slice(&remote_body(res, MAX_REMOTE_JSON_BYTES).await?)?)
 }
 
 async fn security_headers_middleware(req: Request, next: Next) -> Response {
@@ -294,6 +298,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/importers/{id}", delete(importers::delete_importer))
         .route("/importers/{id}/capabilities", get(importers::proxy_capabilities))
         .route("/importers/{id}/search", get(importers::proxy_search))
+        .route("/importers/{id}/cover", get(importers::proxy_cover))
         .route("/importers/{id}/import", post(importers::proxy_trigger_import))
         .route("/importers/{id}/jobs", get(importers::proxy_jobs))
         .route("/artists", get(tracks::list_artists))

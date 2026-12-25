@@ -112,7 +112,8 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET/POST /now-playing`: includes `public_cover_url`. `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
 
 - `GET/POST /importers`, `DELETE /importers/{id}` (adding and removing: admins): `name`, `base_url`, `shared_secret`, `enabled`. `base_url` is empty for members.
-- `GET /importers/{id}/capabilities`, `/importers/{id}/search?q=`, `/importers/{id}/jobs`, `POST /importers/{id}/import` with `library_id` and `id` or `url`. 502 if the importer does not answer, 403 `cannot_write_to_library`. Redirects are not followed, an answer may be 2 MiB.
+- `GET /importers/{id}/capabilities`, `/importers/{id}/search?q=`, `/importers/{id}/jobs`, `POST /importers/{id}/import` with `library_id` and `id` or `url`. 502 if the importer does not answer, 403 `cannot_write_to_library`. Redirects are not followed, an answer may be 2 MiB. Finished jobs get the `track_id` of their song, for users who can hear it. The server knows it from the upload with the job's token, in memory only, so not after a restart.
+- `GET /importers/{id}/cover?id=`: the cover of a search result, for results with `has_cover`. 404 for anything that is not a JPEG, PNG or WebP. Apps never load pictures from other servers.
 
 ### Subsonic API (`/rest`)
 
@@ -127,7 +128,7 @@ Outside of `/api/v1`, for other music apps: version 1.16.1 with OpenSubsonic (`a
 
 The server contains no downloaders. Admins can register an external HTTP service, and Onritsu calls it with `Authorization: Bearer <shared_secret>`:
 
-- `GET <importer>/capabilities`, `GET <importer>/search?q=...`, `POST <importer>/import`, `GET <importer>/jobs`
+- `GET <importer>/capabilities`, `GET <importer>/search?q=...`, `GET <importer>/cover?id=...`, `POST <importer>/import`, `GET <importer>/jobs`
 
 The importer sends finished files back to the upload endpoint with a callback token. That token has the scope `upload`, works for one library only and is valid for 24 hours. The full protocol is in [SELF_HOSTING.md](SELF_HOSTING.md#external-http-sidecar-importer-protocol).
 

@@ -239,6 +239,17 @@ fn store_cover_url(db: &Database, library_id: &str, outcome: &UploadOutcome, url
     })
 }
 
+fn track_id_at(db: &Database, library_id: &str, rel_path: &str) -> rusqlite::Result<Option<String>> {
+    db.with_conn(|c| {
+        c.query_row(
+            "SELECT id FROM tracks WHERE library_id = ?1 AND rel_path = ?2 AND missing_since IS NULL",
+            params![library_id, rel_path],
+            |r| r.get(0),
+        )
+        .optional()
+    })
+}
+
 /// Bare file name of an upload, or `None` when the scanner would ignore it.
 fn sanitize_file_name(raw: &str) -> Option<String> {
     let name = raw.replace('\\', "/");
@@ -547,6 +558,7 @@ pub async fn upload_to_library(
 
     let db = state.db.clone();
     let cache = state.config.cache_dir();
+    let imports = state.imports.clone();
     let finished = tokio::task::spawn_blocking(move || {
         finish_upload(&root_path, &subfolder, staged, &mut outcome);
         let scan = if outcome.uploaded.is_empty() {
@@ -560,6 +572,13 @@ pub async fn upload_to_library(
             && let Err(err) = store_cover_url(&db, &id, &outcome, &url)
         {
             tracing::error!("Could not store the cover link of an upload: {err}");
+        }
+        if let Some(rel_path) = outcome.uploaded.first().or(outcome.duplicates.first()) {
+            match track_id_at(&db, &id, rel_path) {
+                Ok(Some(track_id)) => imports.uploaded(&user.session_hash, track_id),
+                Ok(None) => {}
+                Err(err) => tracing::error!("Could not look up an upload: {err}"),
+            }
         }
         (outcome, scan)
     })

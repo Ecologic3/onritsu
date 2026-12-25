@@ -122,9 +122,7 @@ internal fun SongsPage(
         if (shown == null) return@Column
         if (shown.items.isEmpty() && shownFolders.isEmpty()) {
             EmptyText(if (entry.filter.isBlank()) "No songs" else "No matches")
-            if (page == Page.Fixed.ALL && entry.filter.isBlank()) {
-                TextAction(Page.Fixed.ADD.label, onClick = { shell.open(Page.Fixed.ADD) }, Modifier.padding(start = inset - TEXT_ACTION_SIDES))
-            }
+            if (page == Page.Fixed.ALL) AddMusic(shell, entry.filter)
             return@Column
         }
 
@@ -292,6 +290,29 @@ private fun SelectionStrip(shell: Shell, shown: ShownSongs, chosen: List<TrackEn
 }
 
 /** Title and summary of a page with its buttons. Filtering is a field on wide screens and opens below on narrow ones. */
+/** Leads to the page for new songs. After a filter without a match it searches there with the same words. */
+@Composable
+private fun AddMusic(shell: Shell, filter: String) {
+    val finder = shell.model.finder
+    val canFind = shell.model.serverConnected && finder.isReady
+    LaunchedEffect(filter.isNotBlank()) {
+        if (filter.isNotBlank() && shell.model.serverConnected && !finder.isReady) finder.load(quiet = true)
+    }
+    if (filter.isNotBlank() && !canFind) return
+    TextAction(
+        Page.Fixed.ADD.label,
+        onClick = {
+            shell.open(Page.Fixed.ADD)
+            if (filter.isNotBlank()) {
+                finder.clear()
+                finder.query = filter
+                finder.search()
+            }
+        },
+        Modifier.padding(start = inset - TEXT_ACTION_SIDES),
+    )
+}
+
 @Composable
 internal fun PageHeader(
     shell: Shell,

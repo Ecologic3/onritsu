@@ -225,9 +225,12 @@ docker compose exec onritsu onritsu-server migrate-legacy /data/music.db <userna
 Onritsu contains no media downloaders. Admins can register an external HTTP service in **Add music** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
 
 - `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true}` (optional, the apps do not use it yet)
-- `GET /search?q=<query>` -> `{"items": [{"id": "...", "title": "...", "artist": "...", "duration_ms": 180000}]}`
+- `GET /search?q=<query>` -> `{"items": [{"id": "...", "title": "...", "artist": "...", "album": "...", "duration_ms": 180000, "has_cover": true}]}`. Only `id` and `title` are required.
+- `GET /cover?id=<id>` -> the cover of a result as JPEG, PNG or WebP, at most 2 MiB (optional, asked only for results with `has_cover`)
 - `POST /import` receives `{"id": "...", "url": "...", "library_id": "...", "callback_upload_url": "...", "callback_token": "..."}` and returns `{"job_id": "..."}`
-- `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "...", "error": "..."}]}`
+- `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "...", "error": "..."}]}`. The apps show `error` as it is. Keep finished jobs for a few minutes: one that is missing here counts as failed.
+
+Set a job to `done` only after its upload was answered, so that the song is in the library when the apps ask for it.
 
 The importer sends finished files as multipart `POST` to `callback_upload_url` with `Authorization: Bearer <callback_token>`. The token can only upload, only to that library, and expires after 24 hours. The upload never overwrites: a file that already exists with the same content is listed in `duplicates`, one with other content is stored as `name (2).ext`. Treat both as success.
 

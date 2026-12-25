@@ -7,47 +7,57 @@ import android.os.Build
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.onritsu.android.data.UploadState
-import app.onritsu.android.data.api.ImporterJobDto
-import app.onritsu.android.data.api.ImporterSearchItemDto
-import app.onritsu.android.data.api.ImporterSummaryDto
-import app.onritsu.android.data.api.LibraryRecordDto
-import kotlinx.coroutines.delay
-
-private const val POLL_MS = 2_500L
-
-private fun ImporterJobDto.isPending(): Boolean = status == "queued" || status == "running"
 
 @Composable
 internal fun AddMusicPage(shell: Shell, entry: NavEntry) {
     val model = shell.model
+    LaunchedEffect(model.serverConnected) {
+        if (model.serverConnected) model.finder.load()
+    }
+    DisposableEffect(model) {
+        model.finder.isOpen = true
+        onDispose { model.finder.isOpen = false }
+    }
     Column(Modifier.fillMaxSize()) {
         PageHeader(shell, entry, Page.Fixed.ADD.label)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            val finder = model.finder
+            if (finder.isReady) FindSongs(model)
+            if (finder.isReady && finder.isAsked) return@Column
             ThisPhone(model)
             if (model.serverConnected) ServerImports(model) else PlaylistFile(model)
         }
@@ -132,31 +142,106 @@ private fun PlaylistFile(model: MainViewModel) {
 
 @Composable
 private fun ServerImports(model: MainViewModel) {
-    var libraries by remember { mutableStateOf<List<LibraryRecordDto>?>(null) }
-    var targetId by rememberSaveable { mutableStateOf("") }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var loads by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(loads) {
-        loadError = null
-        model.repository.fetchServerLibraries()
-            .onSuccess {
-                libraries = it
-                targetId = pickUploadTarget(it, targetId)
-            }
-            .onFailure { loadError = errorText(it) }
-    }
-
-    loadError?.let { LoadError(it, onRetry = { loads++ }) }
-    val loaded = libraries.orEmpty()
-    if (loaded.any { it.canWrite }) Upload(model, loaded, targetId, onTarget = { targetId = it })
+    val finder = model.finder
+    finder.librariesError?.let { LoadError(it, onRetry = { finder.load() }) }
+    if (finder.libraries.orEmpty().any { it.canWrite }) Upload(model)
     PlaylistFile(model)
-    if (libraries != null) Importers(model, targetId)
+    if (finder.libraries != null) Importers(model)
+}
+
+/** Searches new songs and adds them. */
+@Composable
+private fun FindSongs(model: MainViewModel) {
+    val finder = model.finder
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = remember { FocusRequester() }
+    val canSearch = finder.query.isNotBlank() && finder.targetId.isNotEmpty() && !finder.isSearching
+    fun search() {
+        if (!canSearch) return
+        keyboard?.hide()
+        finder.search()
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = inset, top = 4.dp, end = inset - TEXT_ACTION_SIDES, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BareField(
+            value = finder.query,
+            onValueChange = { finder.query = it },
+            label = "Song or link",
+            modifier = Modifier.weight(1f).focusRequester(focus),
+            placeholder = "Song or link",
+            minHeight = 44.dp,
+            options = KeyboardOptions(imeAction = ImeAction.Search),
+            onAction = ::search,
+            trailing = {
+                if (finder.query.isNotEmpty() || finder.isAsked) {
+                    IconAction(Glyph.CLOSE, "Clear", onClick = {
+                        finder.clear()
+                        focus.requestFocus()
+                    })
+                }
+            },
+        )
+        TextAction(if (isLink(finder.query)) "Add" else "Search", ::search, enabled = canSearch)
+    }
+    if (finder.choices.size > 1) {
+        ChoiceRow("Importer", finder.choices.map { it.id to it.name }, finder.importerId, onChoose = finder::choose)
+    }
+    val usable = finder.libraries.orEmpty().filter { acceptsUploads(it) }
+    if (usable.size > 1) ChoiceRow("Library", usable.map { it.id to it.name }, finder.targetId, onChoose = { finder.targetId = it })
+
+    val songs = finder.songs
+    val error = finder.error
+    when {
+        error != null -> LoadError(error, onRetry = finder::search)
+        finder.isSearching -> Box(Modifier.height(56.dp).padding(horizontal = inset), contentAlignment = Alignment.CenterStart) { Ring("Searching") }
+        songs == null -> finder.others.forEach { job ->
+            SettingRow(
+                job.title?.takeIf { it.isNotBlank() } ?: job.id,
+                value = if (job.status == "error") "Not added" else "Adding",
+                detail = job.error?.takeIf { it.isNotBlank() }?.let { errorCodeText(it) },
+                detailColor = colors.danger,
+            )
+        }
+        songs.isEmpty() -> EmptyText("No matches")
+        else -> songs.forEach { song -> key(song.key) { Found(model, song) } }
+    }
 }
 
 @Composable
-private fun Upload(model: MainViewModel, libraries: List<LibraryRecordDto>, targetId: String, onTarget: (String) -> Unit) {
+private fun Found(model: MainViewModel, song: FoundSong) {
+    val finder = model.finder
+    val playing by model.currentTrack.collectAsStateWithLifecycle()
+    val import = finder.imports[song.key]
+    val state = import?.state
+    val title = import?.title ?: song.title
+    FoundSongRow(
+        title = title,
+        detail = import?.error?.let { "Not added: $it" }
+            ?: listOfNotNull(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" - ").ifEmpty { null },
+        cover = song.cover,
+        length = song.durationMs?.takeIf { it > 0L }?.let { formatMs(it) }.orEmpty(),
+        isCurrent = import?.trackId != null && playing?.remoteId == import.trackId,
+        isFailed = state == SongImport.State.FAILED,
+        onClick = { finder.open(song) },
+        trailing = {
+            when (state) {
+                null -> IconAction(Glyph.ADD, "Add $title", onClick = { finder.add(song) }, active = true)
+                SongImport.State.ADDING -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Ring("Adding") }
+                SongImport.State.ADDED -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CHECK, label = "Added") }
+                SongImport.State.FAILED -> TextAction("Retry", onClick = { finder.add(song) }, description = "Retry $title")
+            }
+        },
+    )
+}
+
+@Composable
+private fun Upload(model: MainViewModel) {
     val repository = model.repository
+    val finder = model.finder
+    val targetId = finder.targetId
     val rows by repository.uploadRows.collectAsStateWithLifecycle()
     var subfolder by rememberSaveable { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -166,9 +251,9 @@ private fun Upload(model: MainViewModel, libraries: List<LibraryRecordDto>, targ
     SectionHeading("Upload")
     ChoiceRow(
         label = "Library",
-        options = libraries.filter { acceptsUploads(it) }.map { it.id to it.name },
+        options = finder.libraries.orEmpty().filter { acceptsUploads(it) }.map { it.id to it.name },
         chosen = targetId,
-        onChoose = onTarget,
+        onChoose = { finder.targetId = it },
         enabled = targetId.isNotBlank(),
         otherwise = "Unavailable",
     )
@@ -187,148 +272,18 @@ private fun Upload(model: MainViewModel, libraries: List<LibraryRecordDto>, targ
 }
 
 @Composable
-private fun Importers(model: MainViewModel, targetId: String) {
-    val repository = model.repository
-    val isAdmin = repository.prefs.userRole in setOf("owner", "admin")
-    var importers by remember { mutableStateOf<List<ImporterSummaryDto>>(emptyList()) }
-    var activeId by rememberSaveable { mutableStateOf("") }
-    var query by rememberSaveable { mutableStateOf("") }
-    var link by rememberSaveable { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<ImporterSearchItemDto>>(emptyList()) }
-    var jobs by remember { mutableStateOf<List<ImporterJobDto>>(emptyList()) }
-
-    suspend fun reloadJobs() {
-        val id = activeId
-        if (id.isBlank()) return
-        repository.fetchImporterJobs(id)
-            .onSuccess { if (id == activeId) jobs = it }
-            .onFailure { model.fail("Jobs not loaded: ${errorText(it)}") }
-    }
-
-    fun trigger(itemId: String? = null, url: String? = null) = model.launch {
-        repository.triggerImporter(activeId, targetId, itemId = itemId, url = url)
-            .onSuccess {
-                if (url != null) link = ""
-                model.show("Import started")
-                reloadJobs()
-            }
-            .onFailure { model.fail("Import failed: ${errorText(it)}") }
-    }
-
-    LaunchedEffect(model.importersVersion) {
-        repository.fetchImporters()
-            .onSuccess { loaded ->
-                importers = loaded
-                if (loaded.none { it.id == activeId }) {
-                    activeId = loaded.firstOrNull()?.id.orEmpty()
-                    results = emptyList()
-                    jobs = emptyList()
-                }
-                reloadJobs()
-            }
-            .onFailure { model.fail("Importers not loaded: ${errorText(it)}") }
-    }
-
-    // Polls while a job is queued or running. A failed request is skipped, so polling survives it.
-    val hasPendingJobs = jobs.any { it.isPending() }
-    LaunchedEffect(activeId, hasPendingJobs) {
-        val id = activeId
-        while (id.isNotBlank() && hasPendingJobs) {
-            delay(POLL_MS)
-            repository.fetchImporterJobs(id).onSuccess { next ->
-                val finished = next.count { it.status == "done" } > jobs.count { it.status == "done" }
-                if (finished) model.launch { repository.syncFromServer() }
-                jobs = next
-            }
-        }
-    }
-
-    if (importers.isEmpty() && !isAdmin) return
+private fun Importers(model: MainViewModel) {
+    if (model.repository.prefs.userRole !in setOf("owner", "admin")) return
     SectionHeading("Importers")
-    if (importers.isNotEmpty()) {
-        ChoiceRow(
-            label = "Importer",
-            options = importers.map { it.id to it.name },
-            chosen = activeId,
-            onChoose = { id ->
-                activeId = id
-                results = emptyList()
-                jobs = emptyList()
-                model.launch { reloadJobs() }
-            },
-        )
-        FieldRow(
-            value = query,
-            onValueChange = { query = it },
-            label = "Search",
-            action = if (searching) "Searching" else "Search",
-            enabled = !searching,
-            onAction = {
-                val id = activeId
-                searching = true
-                model.launch {
-                    repository.searchImporter(id, query.trim())
-                        .onSuccess { if (id == activeId) results = it }
-                        .onFailure { model.fail("Search failed: ${errorText(it)}") }
-                    searching = false
-                }
-            },
-        )
-        FieldRow(
-            value = link,
-            onValueChange = { link = it },
-            label = "Import from link",
-            action = "Import",
-            enabled = targetId.isNotBlank(),
-            keyboardType = KeyboardType.Uri,
-            onAction = { trigger(url = link.trim()) },
-        )
-        results.forEach { item ->
-            val length = item.durationMs?.takeIf { it > 0L }?.let { formatMs(it) }
-            SettingRow(
-                item.title,
-                detail = listOfNotNull(item.artist, length).filter { it.isNotBlank() }.joinToString(" / ").ifEmpty { null },
-                trailing = {
-                    TextAction(
-                        "Import",
-                        onClick = { trigger(itemId = item.id) },
-                        enabled = targetId.isNotBlank(),
-                        description = "Import ${item.title}",
-                    )
-                },
+    model.finder.importers.forEach { importer ->
+        SettingRow(importer.name, detail = importer.baseUrl, trailing = {
+            TextAction(
+                "Remove",
+                onClick = { model.dialog = OpenDialog.RemoveImporter(importer) },
+                color = colors.danger,
+                description = "Remove ${importer.name}",
             )
-        }
-        if (jobs.isNotEmpty()) {
-            SectionHeading("Jobs") {
-                TextAction("Refresh", onClick = {
-                    model.launch {
-                        reloadJobs()
-                        repository.syncFromServer().onFailure { model.fail("Sync failed: ${errorText(it)}") }
-                    }
-                })
-            }
-            jobs.forEach { job ->
-                SettingRow(
-                    job.title?.takeIf { it.isNotBlank() } ?: job.id,
-                    value = job.status.replaceFirstChar { it.uppercase() },
-                    detail = job.error?.takeIf { it.isNotBlank() },
-                    detailColor = colors.danger,
-                )
-            }
-        }
+        })
     }
-    if (isAdmin) {
-        importers.forEach { importer ->
-            SettingRow(importer.name, detail = importer.baseUrl, trailing = {
-                TextAction(
-                    "Remove",
-                    onClick = { model.dialog = OpenDialog.RemoveImporter(importer) },
-                    color = colors.danger,
-                    description = "Remove ${importer.name}",
-                )
-            })
-        }
-        ActionRow("Add importer", onClick = { model.dialog = OpenDialog.AddImporter })
-    }
+    ActionRow("Add importer", onClick = { model.dialog = OpenDialog.AddImporter })
 }
