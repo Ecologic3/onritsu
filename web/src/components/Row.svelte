@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte';
+  import type { Reorder } from '../lib/reorder.svelte';
   import Cover from './Cover.svelte';
+  import Grip from './Grip.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -15,6 +17,11 @@
     selected?: boolean;
     onOpen: (e: MouseEvent) => void;
     onMenu?: (at: Element | DOMRect) => void;
+    /** Set while the rows can be moved. */
+    reorder?: Reorder;
+    index?: number;
+    /** This is the copy that follows the pointer. */
+    lifted?: boolean;
   }
 
   let {
@@ -27,21 +34,35 @@
     selected,
     onOpen,
     onMenu,
+    reorder,
+    index = 0,
+    lifted = false,
   }: Props = $props();
 
+  const shift = $derived(lifted ? 0 : reorder?.shift(index));
+  const away = $derived(!lifted && reorder?.from === index);
+
   function handleContextMenu(e: MouseEvent) {
-    if (!onMenu) return;
+    if (!onMenu || reorder) return;
     e.preventDefault();
     onMenu(new DOMRect(e.clientX, e.clientY, 0, 0));
   }
 </script>
 
-<div class={['row', { playing, selected }]} role="listitem" oncontextmenu={handleContextMenu}>
+<div
+  class={['row', { playing, selected, still: reorder }]}
+  role="listitem"
+  style:translate={shift ? `0 ${shift}px` : undefined}
+  style:visibility={away ? 'hidden' : undefined}
+  oncontextmenu={handleContextMenu}
+>
   <button
     class="main"
     aria-pressed={selected}
     aria-current={playing ? 'true' : undefined}
-    onclick={onOpen}
+    aria-disabled={reorder ? 'true' : undefined}
+    tabindex={reorder ? -1 : undefined}
+    onclick={(e) => { if (!reorder) onOpen(e); }}
   >
     {#if selected !== undefined}<span class="check"></span>{/if}
     <Cover {...cover} size={128} />
@@ -56,7 +77,9 @@
     </span>
     <span class="end num">{end}</span>
   </button>
-  {#if onMenu}
+  {#if reorder}
+    <Grip {reorder} {index} label={title} />
+  {:else if onMenu}
     <button
       class="icon-btn"
       aria-label="More"
@@ -76,7 +99,7 @@
   .row:not(:has(.icon-btn)) {
     padding-inline-end: var(--inset);
   }
-  .row:hover,
+  .row:hover:not(.still),
   .row.selected {
     background: var(--hover);
   }
@@ -89,6 +112,9 @@
     inset: 0 auto 0 0;
     width: 3px;
     background: var(--accent);
+  }
+  .still .main {
+    cursor: default;
   }
   .main {
     flex: 1;

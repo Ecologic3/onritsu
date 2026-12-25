@@ -63,8 +63,6 @@ internal class MenuEntry(
     val active: Boolean = chosen == true,
     val enabled: Boolean = true,
     val danger: Boolean = false,
-    /** The menu stays open after a tap, for things that are tapped several times. */
-    val stays: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -196,7 +194,7 @@ private fun Popover(menus: MenuHost, menu: ActionMenu) {
                 .padding(vertical = 5.dp),
         ) {
             MenuContent(menu, entryHeight = 38.dp, sides = 16.dp) { entry ->
-                if (!entry.stays) menus.close()
+                menus.close()
                 entry.onClick()
             }
         }
@@ -228,7 +226,7 @@ private fun Sheet(menus: MenuHost, menu: ActionMenu) {
         ) {
             MenuContent(menu, entryHeight = 48.dp, sides = 20.dp) { entry ->
                 entry.onClick()
-                if (!entry.stays) scope.launch { state.hide() }.invokeOnCompletion { menus.close() }
+                scope.launch { state.hide() }.invokeOnCompletion { menus.close() }
             }
         }
     }

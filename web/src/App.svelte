@@ -127,6 +127,7 @@
     setupRequired = false;
     signedOutBy = null;
     player.startSession(user.id);
+    page.start(user.id);
     void page.load();
     void library.loadLibraries().catch((err: unknown) => ui.fail(err, 'Libraries not loaded'));
     void library.loadPlaylists().catch((err: unknown) => ui.fail(err, 'Playlists not loaded'));
@@ -165,7 +166,7 @@
     }
     const target = e.target instanceof HTMLElement ? e.target : null;
     if (e.key === 'Escape') {
-      if (page.selected) page.selected = null;
+      if (page.inMode) page.endModes();
       else target?.blur();
       return;
     }
@@ -210,7 +211,7 @@
   function swipe(node: HTMLElement) {
     let start: Touch | null = null;
     function handleStart(e: TouchEvent) {
-      const usable = e.touches.length === 1 && !(e.target as Element).closest('input, canvas');
+      const usable = e.touches.length === 1 && !(e.target as Element).closest('input, canvas, .grip');
       start = usable ? e.touches[0] : null;
     }
     function handleEnd(e: TouchEvent) {

@@ -15,6 +15,7 @@ import {
   matcher,
   sortSongs,
   summary,
+  SORTS,
   type SongRow,
   type SortKey,
 } from './songs';
@@ -45,6 +46,8 @@ class Page {
   error = $state<unknown>(null);
   /** Keys of the selected rows, or null while not selecting. */
   selected = $state.raw<Set<string | number> | null>(null);
+  /** The rows have handles to move them. */
+  reordering = $state(false);
   statsRange = $state<StatsRange>('month');
 
   /** The own playlist that is open. */
@@ -112,6 +115,7 @@ class Page {
   });
 
   private sorts = $state.raw<Record<string, SortKey | null>>({});
+  private sortsKey = '';
   /** Lists without an order of their own go by artist. */
   defaultSort = $derived<SortKey | null>(
     this.route.tab === 'songs' || this.route.playlist === 'never-played' ? 'artist' : null,
@@ -167,8 +171,46 @@ class Page {
     return route.settings ? settings[route.settings] : 'Settings';
   }
 
+  /** Every user of a browser has orders of their own. */
+  start(userId: string) {
+    this.sortsKey = `onritsu.sorts.${userId}`;
+    this.sorts = {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.sortsKey) ?? '{}') as Record<string, unknown>;
+      const known = Object.entries(saved).flatMap(([id, key]) => {
+        const sort = SORTS.find(([k]) => k !== null && k === key);
+        return sort ? [[id, sort[0]] as const] : [];
+      });
+      this.sorts = Object.fromEntries(known);
+    } catch {
+      // Unreadable or no storage: every list starts with its default.
+    }
+  }
+
   setSort(key: SortKey | null) {
-    this.sorts = { ...this.sorts, [this.id]: key };
+    this.reordering = false;
+    const { [this.id]: _, ...others } = this.sorts;
+    this.sorts = key === this.defaultSort ? others : { ...others, [this.id]: key };
+    try {
+      localStorage.setItem(this.sortsKey, JSON.stringify(this.sorts));
+    } catch {
+      // Without storage the order lasts until the page is loaded again.
+    }
+  }
+
+  /** The songs have an order of their own, which can be changed. */
+  canReorder = $derived(
+    (this.route.tab === 'queue' ? player.entries.length : this.playlist ? this.tracks.length : 0) > 1,
+  );
+
+  /** Selecting or moving songs. Back ends it before it leaves the page. */
+  get inMode(): boolean {
+    return this.selected !== null || this.reordering;
+  }
+
+  endModes() {
+    this.selected = null;
+    this.reordering = false;
   }
 
   /** Shows a route. A new filter on the same page loads nothing, unless it is opened again. */
@@ -176,7 +218,7 @@ class Page {
     const samePage = pageOf(route) === this.id;
     this.route = route;
     if (samePage) return again ? this.load() : Promise.resolve();
-    this.selected = null;
+    this.endModes();
     this.tracks = [];
     this.folder = EMPTY_FOLDER;
     return this.load();
@@ -187,7 +229,7 @@ class Page {
     this.route = { tab: 'songs' };
     this.sorts = {};
     this.statsRange = 'month';
-    this.selected = null;
+    this.endModes();
     this.tracks = [];
     this.artists = [];
     this.albums = [];
@@ -345,9 +387,14 @@ class Page {
     }
   }
 
-  async moveTrack(track: Track, delta: number) {
-    const from = this.tracks.findIndex((t) => t.id === track.id);
-    const next = moved(this.tracks, from, from + delta);
+  /** Moves a song of the queue or of an own playlist, shown in its own order. */
+  moveSong(from: number, to: number) {
+    if (this.route.tab === 'queue') player.moveQueueItem(from, to);
+    else void this.moveTrack(from, to);
+  }
+
+  private async moveTrack(from: number, to: number) {
+    const next = moved(this.tracks, from, to);
     if (!next) return;
     const ids = next.map((t) => t.id);
     await this.savePlaylist(next, (id) => api.replacePlaylistTracks(id, ids), 'Order not saved');

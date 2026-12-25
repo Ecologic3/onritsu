@@ -145,6 +145,33 @@ it('the selection survives a filter and Now playing', async () => {
   expect(page.route.playlist).toBe('a');
 });
 
+it('moving songs shows the own order without a filter, and Back ends it first', async () => {
+  await open('a');
+  await open('b');
+  page.setSort('title');
+  nav.filter('x');
+  nav.reorder();
+  await settle();
+  expect([page.reordering, page.sort, page.route.query]).toEqual([true, null, undefined]);
+  await back();
+  expect([page.reordering, page.route.playlist]).toEqual([false, 'b']);
+  await back();
+  expect(page.route.playlist).toBe('a');
+});
+
+it('moving songs ends with a filter, another order or the selection', async () => {
+  await open('b');
+  const ways = [() => nav.filter('x'), () => page.setSort('album'), () => nav.select()];
+  for (const end of ways) {
+    nav.reorder();
+    await settle();
+    end();
+    await settle();
+    expect(page.reordering).toBe(false);
+  }
+  expect(page.selected).toEqual(new Set());
+});
+
 it('opening a page ends the selection and Back returns to the one before', async () => {
   await open('a');
   nav.select();

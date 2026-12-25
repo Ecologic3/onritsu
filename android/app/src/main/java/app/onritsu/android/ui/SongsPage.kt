@@ -56,7 +56,7 @@ internal fun SongsPage(
     val page = entry.page
     val isQueue = page == Page.Fixed.QUEUE
     val queue = shell.queue
-    val sort = model.sortOrders[page.key] ?: page.defaultSort
+    val sort = model.sortOrder(page)
     val shown = if (tracks == null) null else rememberComputed(tracks, entry.filter, sort) { shownSongs(tracks, entry.filter, sort) }
     val shownFolders = remember(folders, entry.filter) { filterFolders(folders, entry.filter) }
     val selection = model.selection
@@ -68,7 +68,10 @@ internal fun SongsPage(
     // A folder may hold only other folders.
     val hasSongs = folders.isEmpty() || !tracks.isNullOrEmpty()
 
-    BackHandler(enabled = selection != null && !shell.isDrawerOpen()) { model.selection = null }
+    val canReorder = (isQueue || playlist != null) && (tracks?.size ?: 0) > 1
+    val isReordering = model.reordering && canReorder && canMove
+
+    BackHandler(enabled = (selection != null || isReordering) && !shell.isDrawerOpen()) { model.endModes() }
 
     Column(Modifier.fillMaxSize()) {
         PageHeader(
@@ -87,7 +90,10 @@ internal fun SongsPage(
                 IconAction(
                     Glyph.SELECT,
                     "Select",
-                    onClick = { model.selection = if (selection == null) emptySet() else null },
+                    onClick = {
+                        model.reordering = false
+                        model.selection = if (selection == null) emptySet() else null
+                    },
                     active = selection != null,
                 )
             }
@@ -96,8 +102,9 @@ internal fun SongsPage(
                     ActionMenu(
                         "Sort by",
                         SortOrder.entries.filter { it != SortOrder.DEFAULT || it == page.defaultSort }.map { order ->
-                            MenuEntry(null, order.label, order == sort) { model.sortOrders[page.key] = order }
+                            MenuEntry(null, order.label, order == sort) { model.setSortOrder(page, order) }
                         },
+                        if (canReorder) listOf(MenuEntry(null, "Reorder") { shell.reorder() }) else emptyList(),
                     )
                 }
             }
@@ -110,6 +117,7 @@ internal fun SongsPage(
         }
 
         if (selection != null && shown != null) SelectionStrip(shell, shown, chosen)
+        if (isReordering) ReorderStrip(onDone = { model.reordering = false })
 
         if (shown == null) return@Column
         if (shown.items.isEmpty() && shownFolders.isEmpty()) {
@@ -120,25 +128,25 @@ internal fun SongsPage(
             return@Column
         }
 
-        // Read while the menu is open, since moving a song changes its place.
+        // A song that stays in view when its page goes back to the order it has of its own.
+        var stayAt by remember { mutableStateOf<String?>(null) }
+
+        // Read while the menu is open, since the queue can change meanwhile.
         fun ownEntries(item: SongItem): List<MenuEntry> {
-            val all = latest.orEmpty()
-            val index = occurrenceKeys(all.map { it.id }).indexOf(item.key)
+            val reorder = MenuEntry(Glyph.DRAG, "Reorder") {
+                stayAt = item.key.takeIf { !canMove }
+                shell.reorder()
+            }.takeIf { canReorder }
             return when {
                 isQueue -> {
-                    val moves = moveEntries(index, all.size) { step ->
-                        if (model.isQueued(item.track, index)) model.playback.moveQueueItem(index, index + step)
-                    }
+                    val index = occurrenceKeys(latest.orEmpty().map { it.id }).indexOf(item.key)
                     val remove = MenuEntry(Glyph.REMOVE, "Remove from queue") {
                         if (model.isQueued(item.track, index)) model.playback.removeFromQueue(index)
                     }
-                    if (canMove) moves + remove else listOf(remove)
+                    listOfNotNull(reorder, remove)
                 }
-                playlist != null -> {
-                    val moves = moveEntries(index, all.size) { step -> model.reorderPlaylist(playlist, all.withMoved(index, index + step)) }
-                    val remove = MenuEntry(Glyph.REMOVE, "Remove from \"${playlist.name}\"") { model.removeFromPlaylist(playlist, item.track) }
-                    if (canMove) moves + remove else listOf(remove)
-                }
+                playlist != null ->
+                    listOfNotNull(reorder, MenuEntry(Glyph.REMOVE, "Remove from \"${playlist.name}\"") { model.removeFromPlaylist(playlist, item.track) })
                 else -> emptyList()
             }
         }
@@ -149,36 +157,65 @@ internal fun SongsPage(
         val listState = rememberLazyListState(
             initialFirstVisibleItemIndex = if (isQueue && canMove) (queue.index - (window * 0.5f - 90.dp).div(58.dp).toInt()).coerceAtLeast(0) else 0,
         )
+        val reorder = rememberReorder<SongItem>(listState, keyOf = { it.key }, idOf = { it.track.id })
+        val rows = reorder.rows(shown.items) { rows, from, to ->
+            val song = rows[from].track
+            when {
+                playlist != null -> model.reorderPlaylist(playlist, rows.map { it.track }.withMoved(from, to), onFailed = reorder::restore)
+                model.isQueued(song, from) -> model.playback.moveQueueItem(from, to)
+                else -> reorder.restore()
+            }
+        }
         // Another filter or order starts at the top. Coming back to the page does not.
         val order = "$sort ${entry.filter}"
         var shownOrder by rememberSaveable { mutableStateOf(order) }
         LaunchedEffect(shown) {
+            reorder.saved(shown.items)
             if (shownOrder != order) {
                 shownOrder = order
-                listState.scrollToItem(0)
+                val stay = shown.items.indexOfFirst { it.key == stayAt }
+                stayAt = null
+                val row = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+                listState.scrollToItem(stay.coerceAtLeast(0), if (stay > 0) (row - listState.layoutInfo.viewportSize.height) / 2 else 0)
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
-            items(shownFolders, key = { "folder:${it.name}" }, contentType = { "folder" }) { folder ->
-                FolderRow(shell, folder, page as? Page.Folder)
-            }
-            itemsIndexed(shown.items, key = { _, item -> item.key }, contentType = { _, _ -> "song" }) { position, item ->
-                SongRow(
-                    track = item.track,
-                    cover = remember(item.track) { model.repository.resolveCoverModel(item.track) },
-                    isCurrent = if (isQueue) item.index == queue.index else item.track.id == currentId,
-                    markKept = model.serverConnected || item.track.source == "remote",
-                    isSelected = selection?.contains(item.key),
-                    onClick = {
-                        when {
-                            selection != null ->
-                                model.selection = if (item.key in selection) selection - item.key else selection + item.key
-                            isQueue -> if (model.isQueued(item.track, item.index)) model.playback.jumpToQueueIndex(item.index)
-                            else -> model.playback.playList(shown.tracks, position, PlaySource(page.key, title))
-                        }
-                    },
-                    onMenu = { anchor -> shell.menus.show(anchor) { shell.songMenu(item.track, ownEntries(item)) } },
-                )
+
+        @Composable
+        fun Song(item: SongItem, position: Int, modifier: Modifier = Modifier) {
+            // A song that was just moved still has its old index.
+            val index = if (canMove) position else item.index
+            SongRow(
+                track = item.track,
+                cover = remember(item.track) { model.repository.resolveCoverModel(item.track) },
+                isCurrent = if (isQueue) index == queue.index else item.track.id == currentId,
+                markKept = model.serverConnected || item.track.source == "remote",
+                isSelected = selection?.contains(item.key),
+                onClick = {
+                    when {
+                        selection != null ->
+                            model.selection = if (item.key in selection) selection - item.key else selection + item.key
+                        isQueue -> if (model.isQueued(item.track, index)) model.playback.jumpToQueueIndex(index)
+                        else -> model.playback.playList(rows.map { it.track }, position, PlaySource(page.key, title))
+                    }
+                },
+                onMenu = { anchor -> shell.menus.show(anchor) { shell.songMenu(item.track, ownEntries(item)) } },
+                modifier = modifier,
+                handle = if (isReordering) ({ Handle(reorder, position, rows.size, item.track.title, Modifier.padding(end = 4.dp)) }) else null,
+            )
+        }
+        MovableRows(
+            reorder,
+            enabled = isReordering && shownOrder == order,
+            Modifier.weight(1f).fillMaxWidth(),
+            lifted = { at -> rows.getOrNull(at)?.let { Song(it, at) } },
+        ) {
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                items(shownFolders, key = { "folder:${it.name}" }, contentType = { "folder" }) { folder ->
+                    FolderRow(shell, folder, page as? Page.Folder)
+                }
+                itemsIndexed(rows, key = { _, item -> item.key }, contentType = { _, _ -> "song" }) { position, item ->
+                    Song(item, position, Modifier.movable(reorder, position))
+                }
             }
         }
     }
@@ -203,16 +240,8 @@ internal fun EmptyText(text: String) {
 }
 
 @Composable
-private fun SelectionStrip(shell: Shell, shown: ShownSongs, chosen: List<TrackEntity>) {
-    val model = shell.model
+private fun Strip(content: @Composable RowScope.() -> Unit) {
     val colors = colors
-    val any = chosen.isNotEmpty()
-
-    /** An action ends the selection. */
-    fun act(action: (List<TrackEntity>) -> Unit): () -> Unit = {
-        action(chosen)
-        model.selection = null
-    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -220,7 +249,27 @@ private fun SelectionStrip(shell: Shell, shown: ShownSongs, chosen: List<TrackEn
             .heightIn(min = 44.dp)
             .padding(start = inset, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-    ) {
+        content = content,
+    )
+}
+
+@Composable
+private fun ReorderStrip(onDone: () -> Unit) = Strip {
+    Line("Reorder", Modifier.weight(1f))
+    TextAction("Done", onClick = onDone)
+}
+
+@Composable
+private fun SelectionStrip(shell: Shell, shown: ShownSongs, chosen: List<TrackEntity>) {
+    val model = shell.model
+    val any = chosen.isNotEmpty()
+
+    /** An action ends the selection. */
+    fun act(action: (List<TrackEntity>) -> Unit): () -> Unit = {
+        action(chosen)
+        model.selection = null
+    }
+    Strip {
         Line("${chosen.size} selected", Modifier.weight(1f), digits = true, maxLines = 2)
         IconAction(
             Glyph.CHECK,

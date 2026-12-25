@@ -477,4 +477,166 @@ class AppTest : UiHarness() {
         }
         return frames
     }
+
+    private fun mix(vararg ids: String): String = runBlocking {
+        val songs = serverSongs(*ids)
+        app.repository.createPlaylist("Mix", songs).getOrThrow().id
+    }
+
+    private fun songsOf(playlist: String) = runBlocking { dao.getPlaylistEntries(playlist).map { it.trackId } }
+
+    private fun rowHeight() = await("Title two").node.boundsInWindow.height
+
+    private fun openMix() {
+        openPage("Mix")
+        await("Title one")
+    }
+
+    @Test
+    fun songsMoveOnlyByTheirHandlesAndOnlyWhileReordering() {
+        val mix = mix("one", "two", "three", "four")
+        launch()
+        openMix()
+        assertFalse(nodes().any { it.text.startsWith("Move ") })
+        tap("Sort")
+        tap("Title")
+        assertEquals(SortOrder.TITLE, model.sortOrder(Page.Playlist(mix)))
+        tap("Sort")
+        tap("Reorder")
+        assertEquals(SortOrder.DEFAULT, model.sortOrder(Page.Playlist(mix)))
+        await("Move Title one, place 1")
+        await("Done")
+
+        // A tap plays nothing, and a finger on the song itself moves nothing.
+        tap("Title two")
+        assertNull(playback.state.value.currentTrack)
+        val row = rowHeight()
+        drag("Title one") { it.y + 2 * row }
+        assertEquals(listOf("one", "two", "three", "four"), songsOf(mix))
+
+        drag("Move Title one, place 1") { it.y + 2.2f * row }
+        assertEquals(listOf("two", "three", "one", "four"), songsOf(mix))
+        await("Move Title one, place 3")
+        drag("Move Title four, place 4") { it.y - 10 * row }
+        assertEquals(listOf("four", "two", "three", "one"), songsOf(mix))
+        await("Move Title four, place 1")
+
+        back()
+        assertFalse(has("Done"))
+        assertTrue(has("Title four"))
+    }
+
+    @Test
+    fun aFilterAnotherOrderOrPageEndsReordering() {
+        mix("one", "two", "three")
+        launch()
+        openMix()
+        fun start() {
+            tap("Sort")
+            tap("Reorder")
+            assertTrue(model.reordering)
+        }
+        start()
+        tap("Filter")
+        type("Filter", "two")
+        assertFalse(model.reordering)
+        // The order and all songs come back, with the song still in view.
+        tap("More", nth = 1)
+        tap("Reorder")
+        await("Move Title two, place 2")
+        await("Title three")
+        tap("Sort")
+        tap("Album")
+        assertFalse(model.reordering)
+        start()
+        tap("Select")
+        assertFalse(model.reordering)
+        tap("Close")
+        start()
+        openPage("Favorites")
+        assertFalse(model.reordering)
+    }
+
+    @Test
+    fun theListScrollsWhenASongIsHeldAtItsEdge() {
+        val ids = (1..40).map { "s$it" }.toTypedArray()
+        val mix = mix(*ids)
+        launch()
+        openPage("Mix")
+        await("Title s1")
+        tap("Sort")
+        tap("Reorder")
+        drag("Move Title s1, place 1", holdMs = 6_000L) { (activity.get().window.decorView.height - 30).toFloat() }
+        assertEquals(ids.drop(1) + "s1", songsOf(mix))
+        await("Move Title s1, place 40")
+    }
+
+    @Test
+    fun aScreenReaderMovesSongsWithActions() {
+        val mix = mix("one", "two", "three")
+        launch()
+        openMix()
+        tap("Sort")
+        tap("Reorder")
+        fun actions(label: String) = await(label).node.config[SemanticsActions.CustomActions]
+        assertEquals(listOf("Move down"), actions("Move Title one, place 1").map { it.label })
+        assertEquals(listOf("Move up"), actions("Move Title three, place 3").map { it.label })
+        actions("Move Title two, place 2").single { it.label == "Move up" }.action()
+        settle()
+        assertEquals(listOf("two", "one", "three"), songsOf(mix))
+    }
+
+    @Test
+    fun theQueueCanBeReorderedWhileItPlays() {
+        loadPaused(serverSongs("one", "two", "three"), index = 1)
+        launch()
+        openPage("Queue")
+        await("Title three")
+        tap("More")
+        tap("Reorder")
+        drag("Move Title one, place 1") { it.y + 2 * rowHeight() }
+        val state = playback.state.value
+        assertEquals(listOf("two", "three", "one"), state.queue.map { it.id })
+        assertEquals("two", state.currentTrack?.id)
+        assertEquals(0, state.currentIndex)
+    }
+
+    @Test
+    fun playlistsMoveInTheMenu() {
+        runBlocking { listOf("Red", "Green", "Blue").forEach { app.repository.createPlaylist(it).getOrThrow() } }
+        launch()
+        tap("Menu")
+        tap("Reorder playlists")
+        val row = await("Move Green, place 2").node.boundsInWindow.top - await("Move Red, place 1").node.boundsInWindow.top
+        drag("Move Red, place 1") { it.y + 2 * row }
+        assertEquals(listOf("Green", "Blue", "Red"), runBlocking { dao.getPlaylists().sortedBy { it.sortOrder }.map { it.name } })
+        await("Move Red, place 3")
+        tap("Done")
+        assertFalse(nodes().any { it.text.startsWith("Move ") })
+        tap("Reorder playlists")
+        back()
+        tap("Menu")
+        await("Reorder playlists")
+    }
+
+    @Test
+    fun everyListKeepsItsOrderAfterARestart() {
+        val mix = mix("one", "two", "three")
+        launch()
+        openMix()
+        tap("Sort")
+        tap("Length")
+        openPage("All songs")
+        tap("Sort")
+        tap("Title")
+        relaunch()
+        assertEquals(SortOrder.LENGTH, model.sortOrder(Page.Playlist(mix)))
+        assertEquals(SortOrder.TITLE, model.sortOrder(Page.Fixed.ALL))
+        tap("Sort")
+        tap("Artist")
+        assertEquals(setOf("playlist:$mix"), app.repository.prefs.sortOrders.keys)
+        app.repository.prefs.sortOrders = mapOf("all" to "COLOR")
+        relaunch()
+        assertEquals(SortOrder.ARTIST, model.sortOrder(Page.Fixed.ALL))
+    }
 }

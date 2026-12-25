@@ -173,6 +173,32 @@ input::placeholder {
   flex: 1;
 }
 
+/* A list whose rows can be moved, see lib/reorder.svelte.ts. */
+.movable {
+  position: relative;
+}
+
+.movable.dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.movable.dragging [role='listitem'] {
+  transition: translate 150ms;
+}
+
+.lifted {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  background: var(--hover);
+  box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.lifted.landing {
+  transition: translate 150ms;
+}
+
 /* One line of a page that is not a song list. */
 .entry {
   display: flex;

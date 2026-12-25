@@ -3,11 +3,18 @@
   import { page } from '../lib/page.svelte';
   import { player } from '../lib/player.svelte';
   import { formatDurationMs } from '../lib/format';
+  import { Reorder } from '../lib/reorder.svelte';
   import { artistAlbum, type SongRow } from '../lib/songs';
   import Row from './Row.svelte';
   import VirtualList from './VirtualList.svelte';
 
   const inQueue = page.route.tab === 'queue';
+
+  const reorder = new Reorder({
+    count: () => page.rows.length,
+    key: (i) => page.rows[i]?.key,
+    move: (from, to) => page.moveSong(from, to),
+  });
 
   // The row that Shift selects from.
   let anchor = 0;
@@ -32,21 +39,38 @@
   }
 </script>
 
-<div role="list" aria-label={page.title}>
+{#snippet song(row: SongRow, i: number, lifted: boolean)}
+  {@const { track } = row}
+  <Row
+    title={track.title}
+    sub={artistAlbum(track)}
+    favorite={track.is_favorite}
+    cover={{ id: track.has_cover ? track.id : null, hash: track.cover_hash }}
+    end={formatDurationMs(track.duration_ms)}
+    playing={isPlaying(row)}
+    selected={page.selected?.has(row.key)}
+    onOpen={(e) => (page.selected ? select(i, e.shiftKey) : void page.play(row))}
+    onMenu={(at) => openSongMenu(at, track, row)}
+    reorder={page.reordering ? reorder : undefined}
+    index={i}
+    {lifted}
+  />
+{/snippet}
+
+<div
+  class={['movable', { dragging: reorder.from !== null && !reorder.landing }]}
+  role="list"
+  aria-label={page.title}
+  {@attach reorder.attach}
+>
   <VirtualList items={page.rows} key={(row) => row.key} rowHeight={56} initial={inQueue ? player.index : 0}>
-    {#snippet children(row, i)}
-      {@const { track } = row}
-      <Row
-        title={track.title}
-        sub={artistAlbum(track)}
-        favorite={track.is_favorite}
-        cover={{ id: track.has_cover ? track.id : null, hash: track.cover_hash }}
-        end={formatDurationMs(track.duration_ms)}
-        playing={isPlaying(row)}
-        selected={page.selected?.has(row.key)}
-        onOpen={(e) => (page.selected ? select(i, e.shiftKey) : void page.play(row))}
-        onMenu={(at) => openSongMenu(at, track, row)}
-      />
-    {/snippet}
+    {#snippet children(row, i)}{@render song(row, i, false)}{/snippet}
   </VirtualList>
+  {#if reorder.from !== null && page.rows[reorder.from]}
+    <div
+      class={['lifted', { landing: reorder.landing }]}
+      style:translate={`0 ${reorder.top}px`}
+      inert
+    >{@render song(page.rows[reorder.from], reorder.from, true)}</div>
+  {/if}
 </div>

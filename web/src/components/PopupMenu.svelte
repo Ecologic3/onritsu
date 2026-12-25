@@ -9,7 +9,7 @@
   const entries = $derived((ui.menu?.entries() ?? []).filter((entry) => entry !== false));
 
   function run(item: MenuItem) {
-    if (!item.stays) ui.closeMenu();
+    ui.closeMenu();
     item.run();
   }
 

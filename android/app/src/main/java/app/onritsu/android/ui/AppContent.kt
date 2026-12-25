@@ -101,7 +101,8 @@ fun AppContent(model: MainViewModel) {
             navigate = { next ->
                 val old = navState.value
                 old.entries.filter { gone -> next.entries.none { it.id == gone.id } }.forEach { pages.removeState(it.id) }
-                if (old.entry.id != next.entry.id) model.selection = null
+                if (old.entry.id != next.entry.id) model.endModes()
+                if (next.entry.filter.isNotEmpty()) model.reordering = false
                 navState.value = next
                 if (drawer.isOpen) scope.launch { drawer.close() }
             },

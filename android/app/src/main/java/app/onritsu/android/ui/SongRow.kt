@@ -35,6 +35,9 @@ internal fun SongRow(
     isSelected: Boolean?,
     onClick: () -> Unit,
     onMenu: (MenuAnchor) -> Unit,
+    modifier: Modifier = Modifier,
+    /** In place of the menu, while songs can be moved. Then a tap does nothing. */
+    handle: @Composable (() -> Unit)? = null,
 ) {
     val colors = colors
     val anchor = remember { MenuAnchor() }
@@ -44,7 +47,8 @@ internal fun SongRow(
         value = formatMs(track.durationMs),
         isCurrent = isCurrent,
         isSelected = isSelected,
-        onClick = onClick,
+        modifier = modifier,
+        onClick = onClick.takeIf { handle == null },
         onLongClick = if (isSelected == null) ({ onMenu(anchor) }) else null,
         leading = {
             if (isSelected != null) CheckBox(isSelected)
@@ -54,7 +58,7 @@ internal fun SongRow(
             if (markKept && track.isAvailableOffline) GlyphIcon(Glyph.PHONE, size = 13.dp, tint = colors.accent, label = "On this phone")
             if (track.isFavorite) GlyphIcon(Glyph.FAVORITE, size = 13.dp, tint = colors.heart, label = "Favorite")
         },
-        trailing = {
+        trailing = handle ?: {
             IconAction(Glyph.MORE, "More", onClick = { onMenu(anchor) }, modifier = Modifier.menuAnchor(anchor))
         },
     )
@@ -84,8 +88,9 @@ private fun ListRow(
     title: String,
     detail: String?,
     value: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     leading: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
     isCurrent: Boolean = false,
     isSelected: Boolean? = null,
     onLongClick: (() -> Unit)? = null,
@@ -93,11 +98,17 @@ private fun ListRow(
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val colors = colors
-    Row(Modifier.fillMaxWidth().rowMark(colors, isCurrent, isSelected == true), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().rowMark(colors, isCurrent, isSelected == true), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier
                 .weight(1f)
-                .combinedClickable(role = Role.Button, onLongClickLabel = "More", onLongClick = onLongClick, onClick = onClick)
+                .then(
+                    if (onClick == null) {
+                        Modifier.semantics(mergeDescendants = true) {}
+                    } else {
+                        Modifier.combinedClickable(role = Role.Button, onLongClickLabel = "More", onLongClick = onLongClick, onClick = onClick)
+                    },
+                )
                 .semantics { if (isSelected != null) selected = isSelected }
                 .padding(start = inset, end = if (trailing == null) inset else 0.dp)
                 .padding(vertical = if (LocalWide.current) 7.dp else 8.dp),

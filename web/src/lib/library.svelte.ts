@@ -70,9 +70,8 @@ class Library {
     return result;
   }
 
-  async movePlaylist(id: string, delta: number) {
-    const from = this.playlists.findIndex((p) => p.id === id);
-    const next = moved(this.playlists, from, from + delta);
+  async movePlaylist(from: number, to: number) {
+    const next = moved(this.playlists, from, to);
     if (!next) return;
     this.playlistSeq += 1;
     this.playlists = next;

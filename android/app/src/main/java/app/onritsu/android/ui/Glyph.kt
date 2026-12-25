@@ -53,9 +53,9 @@ enum class Glyph(val stroke: String?, val fill: String? = null) {
     REMOVE("M5 12h14"),
     NEXT1("M4 6h10M4 11h10M4 16h6M17 8v10M14 15l3 3 3-3"),
     LOGO("M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3"),
-    UP("M5 15l7-7 7 7"),
     MUTE("M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"),
     CHECK("M5 12.5l4.5 4.5L19 7.5"),
+    DRAG("M5 9h14M5 15h14"),
     ;
 
     val vector: ImageVector by lazy(LazyThreadSafetyMode.NONE) {

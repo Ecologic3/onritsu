@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -135,6 +137,11 @@ class Prefs(context: Context) {
     var themeMode: String
         get() = sp.getString("theme_mode", "dark") ?: "dark"
         set(value) = sp.edit().putString("theme_mode", if (value == "light") "light" else "dark").apply()
+
+    /** Names of the chosen sort orders by the key of their page. */
+    var sortOrders: Map<String, String>
+        get() = runCatching { Json.decodeFromString<Map<String, String>>(sp.getString("sort_orders", null) ?: "{}") }.getOrDefault(emptyMap())
+        set(value) = sp.edit().putString("sort_orders", Json.encodeToString(value)).apply()
 
     /** [listener] is held weakly by Android, so the caller must keep a reference to it. */
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) =

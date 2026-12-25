@@ -1,23 +1,52 @@
 <script lang="ts">
+  import type { PlaylistSummary } from '../lib/api';
   import { library, SMART_PLAYLISTS } from '../lib/library.svelte';
-  import { newPlaylist } from '../lib/menus';
+  import { movePlaylist, newPlaylist } from '../lib/menus';
   import { nav } from '../lib/nav.svelte';
   import { page } from '../lib/page.svelte';
   import { player } from '../lib/player.svelte';
+  import { Reorder } from '../lib/reorder.svelte';
   import { pageOf, type Route } from '../lib/route';
   import type { IconName } from '../lib/ui.svelte';
+  import Grip from './Grip.svelte';
   import Icon from './Icon.svelte';
 
   function isOpen(route: Route): boolean {
     return page.id === pageOf(route) || page.id.startsWith(`${pageOf(route)}/`);
   }
 
+  const marks = (route: Route) => ({
+    open: isOpen(route),
+    playing: player.source?.page === pageOf(route),
+  });
+
   const playlist = (id: string): Route => ({ tab: 'playlists', playlist: id });
+
+  let moving = $state(false);
+  const canMove = $derived(library.playlists.length > 1);
+  const reorder = new Reorder({
+    count: () => library.playlists.length,
+    key: (i) => library.playlists[i]?.id,
+    move: movePlaylist,
+  });
+
+  $effect(() => {
+    void nav.visits;
+    void page.id;
+    moving = false;
+  });
+  $effect(() => {
+    if (!canMove) moving = false;
+  });
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !e.defaultPrevented) moving = false;
+  }
 </script>
 
 {#snippet link(route: Route, icon: IconName, label: string, count: string | number = '')}
   <button
-    class={['link', { open: isOpen(route), playing: player.source?.page === pageOf(route) }]}
+    class={['link', marks(route)]}
     aria-current={isOpen(route) ? 'page' : undefined}
     onclick={() => nav.go(route)}
   >
@@ -26,6 +55,21 @@
     <i class="num">{count}</i>
   </button>
 {/snippet}
+
+{#snippet movable(own: PlaylistSummary, i: number, lifted: boolean)}
+  <div
+    class={['link still', marks(playlist(own.id))]}
+    role="listitem"
+    style:translate={lifted ? undefined : `0 ${reorder.shift(i)}px`}
+    style:visibility={!lifted && reorder.from === i ? 'hidden' : undefined}
+  >
+    <Icon name="list" />
+    <span class="cut">{own.name}</span>
+    <Grip {reorder} index={i} label={own.name} />
+  </div>
+{/snippet}
+
+<svelte:window onkeydown={handleKeydown} />
 
 <div class="brand"><Icon name="logo" />Onritsu</div>
 <nav aria-label="Menu">
@@ -44,15 +88,45 @@
 
     <h2 class="heading">
       <span>Playlists</span>
-      <button class="icon-btn" aria-label="New playlist" onclick={() => void newPlaylist()}>
-        <Icon name="plus" />
-      </button>
+      {#if moving}
+        <button class="text-btn" onclick={() => { moving = false; }}>Done</button>
+      {:else}
+        {#if canMove}
+          <button
+            class="icon-btn"
+            aria-label="Reorder playlists"
+            title="Reorder playlists"
+            onclick={() => { moving = true; }}
+          ><Icon name="sort" /></button>
+        {/if}
+        <button class="icon-btn" aria-label="New playlist" title="New playlist" onclick={() => void newPlaylist()}>
+          <Icon name="plus" />
+        </button>
+      {/if}
     </h2>
     {@render link({ tab: 'songs' }, 'all', 'All songs', library.songs ?? '')}
     {@render link(playlist('favorites'), 'heart', SMART_PLAYLISTS.favorites, library.favorites ?? '')}
-    {#each library.playlists as own (own.id)}
-      {@render link(playlist(own.id), 'list', own.name, own.track_count)}
-    {/each}
+    {#if moving}
+      <div
+        class={['movable', { dragging: reorder.from !== null && !reorder.landing }]}
+        role="list"
+        aria-label="Playlists"
+        {@attach reorder.attach}
+      >
+        {#each library.playlists as own, i (own.id)}{@render movable(own, i, false)}{/each}
+        {#if reorder.from !== null && library.playlists[reorder.from]}
+          <div
+            class={['lifted', { landing: reorder.landing }]}
+            style:translate={`0 ${reorder.top}px`}
+            inert
+          >{@render movable(library.playlists[reorder.from], reorder.from, true)}</div>
+        {/if}
+      </div>
+    {:else}
+      {#each library.playlists as own (own.id)}
+        {@render link(playlist(own.id), 'list', own.name, own.track_count)}
+      {/each}
+    {/if}
     {@render link(playlist('recently-added'), 'recent', SMART_PLAYLISTS['recently-added'])}
     {@render link(playlist('most-played'), 'top', SMART_PLAYLISTS['most-played'])}
     {@render link(playlist('never-played'), 'never', SMART_PLAYLISTS['never-played'])}
@@ -112,6 +186,9 @@
     font-size: 13px;
     font-style: normal;
   }
+  .link.still {
+    padding-inline-end: 6px;
+  }
   .link:hover:enabled {
     background: var(--hover);
   }
@@ -126,9 +203,9 @@
     background: var(--accent);
   }
   .link.open span,
-  .link.open :global(svg),
+  .link.open > :global(svg),
   .link.playing span,
-  .link.playing :global(svg) {
+  .link.playing > :global(svg) {
     color: var(--accent);
   }
   .heading {

@@ -4,6 +4,7 @@ import { library } from './library.svelte';
 import { page } from './page.svelte';
 import { player } from './player.svelte';
 import { formatRoute, pageOf, parseRoute, type Route } from './route';
+import type { SongRow } from './songs';
 import { ui } from './ui.svelte';
 
 /** What lies over the page. It has a history entry of its own, so Back closes it. */
@@ -39,8 +40,8 @@ class Nav {
     return openModals() > (this.overlay ? 1 : 0);
   }
 
-  private get selecting(): boolean {
-    return page.selected !== null && !this.overlay;
+  private get inMode(): boolean {
+    return page.inMode && !this.overlay;
   }
 
   start() {
@@ -84,14 +85,34 @@ class Nav {
   }
 
   private guard() {
-    if (this.guarded || !(this.covered || this.selecting)) return;
+    if (this.guarded || !(this.covered || this.inMode)) return;
     this.push({ guard: true, overlay: this.overlay ?? undefined }, window.location.hash);
   }
 
   /** Starts to select songs. */
   select() {
+    page.reordering = false;
     page.selected = new Set();
     this.guard();
+  }
+
+  /** Starts to move songs, in the order the list has of its own. A given row stays in view. */
+  reorder(key?: SongRow['key']) {
+    const wasOther = page.sort !== null || Boolean(page.route.query);
+    page.selected = null;
+    page.setSort(null);
+    if (page.route.query) this.filter('');
+    page.reordering = true;
+    this.guard();
+    if (key !== undefined && wasOther) void this.showRow(key);
+  }
+
+  private async showRow(key: SongRow['key']) {
+    await tick();
+    const height = this.scroller?.querySelector('[role="listitem"]')?.getBoundingClientRect().height;
+    if (!this.scroller || !height) return;
+    const index = page.rows.findIndex((row) => row.key === key);
+    this.scroller.scrollTop = (index + 0.5) * height - this.scroller.clientHeight / 2;
   }
 
   get narrow(): boolean {
@@ -116,7 +137,7 @@ class Nav {
     if (this.overlay || this.guarded || replace) this.replace(route);
     else if (url !== formatRoute(page.route)) this.push({}, url);
     this.overlay = null;
-    page.selected = null;
+    page.endModes();
     ui.closeAll();
     this.visits += 1;
     void page.open(route, true);
@@ -127,7 +148,7 @@ class Nav {
 
   /** Back to where the user came from. A page opened by its address has only its parent. */
   back(parent: Route) {
-    page.selected = null;
+    page.endModes();
     if (this.entry > (this.guarded ? 1 : 0)) window.history.back();
     else this.go(parent, true);
   }
@@ -140,6 +161,7 @@ class Nav {
   }
 
   filter(query: string) {
+    page.reordering = false;
     const route = { ...page.route, query: query || undefined };
     page.route = route;
     if (this.guarded && !this.dropping) {
@@ -155,7 +177,7 @@ class Nav {
     if (this.overlay === overlay) return;
     if (this.guarded && !this.overlay) this.saveScroll(this.entry - 1);
     // The guard of a selection stays below for later.
-    if (this.overlay || (this.guarded && !page.selected)) {
+    if (this.overlay || (this.guarded && !page.inMode)) {
       this.guarded = false;
       window.history.replaceState({ id: this.entry, overlay }, '');
     } else {
@@ -206,17 +228,17 @@ class Nav {
       const others = openModals() - 1 > (this.overlay ? 1 : 0);
       closeTopModal();
       // Another dialog or the selection is open below and needs the guard again.
-      if (others || this.selecting) window.history.forward();
+      if (others || this.inMode) window.history.forward();
       return;
     }
-    if (back && wasGuarded && this.selecting && !state.overlay) {
-      page.selected = null;
+    if (back && wasGuarded && this.inMode && !state.overlay) {
+      page.endModes();
       return;
     }
     // The guard is back below what is still open.
-    if (!back && state.guard && (this.covered || this.selecting)) return;
+    if (!back && state.guard && (this.covered || this.inMode)) return;
     // Skips a guard that is not needed any more and an overlay that was left for another page.
-    const unused = state.guard && !page.selected;
+    const unused = state.guard && !page.inMode;
     if (back && (wasGuarded || unused || (state.overlay && !this.overlay))) {
       this.guarded = false;
       window.history.back();

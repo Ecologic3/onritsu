@@ -9,8 +9,6 @@ export interface MenuItem {
   active?: boolean;
   disabled?: boolean;
   danger?: boolean;
-  /** Stays open after a tap, for things that are tapped several times. */
-  stays?: boolean;
   run: () => void;
 }
 

@@ -16,40 +16,27 @@ export function addToQueue(tracks: Track[]) {
   ui.say(`Added ${countOf(tracks.length, 'song')} to the queue`);
 }
 
-function moveEntries(index: number, count: number, move: (delta: number) => void): MenuEntry[] {
-  return [
-    { icon: 'up', label: 'Move up', stays: true, disabled: index <= 0, run: () => move(-1) },
-    {
-      icon: 'down',
-      label: 'Move down',
-      stays: true,
-      disabled: index < 0 || index >= count - 1,
-      run: () => move(1),
-    },
-  ];
+function reorderEntry(row?: SongRow): MenuEntry {
+  return page.canReorder && { icon: 'drag', label: 'Reorder', run: () => nav.reorder(row?.key) };
 }
 
-function placeEntries({ key, track }: SongRow): MenuEntry[] {
-  const canMove = !page.sort && !page.route.query;
+function placeEntries(row: SongRow): MenuEntry[] {
   if (page.route.tab === 'queue') {
-    const index = player.entries.findIndex((e) => e.key === key);
-    const move = (delta: number) => player.moveQueueItem(index, index + delta);
+    const index = player.entries.findIndex((e) => e.key === row.key);
     return [
       null,
-      ...(canMove ? moveEntries(index, player.entries.length, move) : []),
+      reorderEntry(row),
       { icon: 'remove', label: 'Remove from queue', run: () => player.removeFromQueue(index) },
     ];
   }
   if (!page.playlist) return [];
-  const index = page.tracks.findIndex((t) => t.id === track.id);
-  const move = (delta: number) => void page.moveTrack(track, delta);
   return [
     null,
-    ...(canMove ? moveEntries(index, page.tracks.length, move) : []),
+    reorderEntry(row),
     {
       icon: 'remove',
       label: `Remove from "${page.playlist.name}"`,
-      run: () => void page.removeFromPlaylist(track),
+      run: () => void page.removeFromPlaylist(row.track),
     },
   ];
 }
@@ -138,6 +125,7 @@ export function openListMenu(at: Element) {
   if (page.route.tab === 'queue') {
     ui.openMenu(at, page.title, () => [
       { icon: 'list', label: 'Save as playlist', run: () => void saveQueue() },
+      reorderEntry(),
       { icon: 'close', label: 'Clear queue', run: () => player.clearQueue() },
     ]);
     return;
@@ -168,15 +156,6 @@ export function openListMenu(at: Element) {
             label: 'Rename',
             run: () => void renamePlaylist(playlist.id, playlist.name),
           },
-          ...moveEntries(
-            library.playlists.findIndex((p) => p.id === playlist.id),
-            library.playlists.length,
-            (delta) => {
-              library
-                .movePlaylist(playlist.id, delta)
-                .catch((err: unknown) => ui.fail(err, 'Order not saved'));
-            },
-          ),
           {
             icon: 'remove',
             label: 'Delete',
@@ -189,11 +168,16 @@ export function openListMenu(at: Element) {
 }
 
 export function openSortMenu(at: Element) {
-  ui.openMenu(at, 'Sort by', () =>
-    SORTS.filter(([key]) => key || !page.defaultSort).map(([key, label]) => ({
+  ui.openMenu(at, 'Sort by', () => [
+    ...SORTS.filter(([key]) => key || !page.defaultSort).map(([key, label]) => ({
       label,
       active: page.sort === key,
       run: () => page.setSort(key),
     })),
-  );
+    ...(page.canReorder ? [null, { label: 'Reorder', run: () => nav.reorder() }] : []),
+  ]);
+}
+
+export function movePlaylist(from: number, to: number) {
+  library.movePlaylist(from, to).catch((err: unknown) => ui.fail(err, 'Order not saved'));
 }

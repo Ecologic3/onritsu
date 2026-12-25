@@ -142,11 +142,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var scanning by mutableStateOf(false)
         private set
 
-    /** Sort order by [Page.key], for as long as the app runs. */
-    val sortOrders = mutableStateMapOf<String, SortOrder>()
+    /** Chosen orders by [Page.key]. */
+    private val sortOrders = mutableStateMapOf<String, SortOrder>().apply {
+        for ((page, name) in repository.prefs.sortOrders) SortOrder.entries.find { it.name == name }?.let { put(page, it) }
+    }
 
     /** Keys of the selected songs on the open page, null while nothing can be selected. */
     var selection by mutableStateOf<Set<String>?>(null)
+
+    /** The songs of the open page have handles to move them. */
+    var reordering by mutableStateOf(false)
     private var openDialog by mutableStateOf<OpenDialog?>(null)
 
     /** Every dialog starts without the error of the one before. */
@@ -199,6 +204,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { block() }
     }
 
+    // Lists
+
+    fun sortOrder(page: Page): SortOrder = sortOrders[page.key] ?: page.defaultSort
+
+    fun setSortOrder(page: Page, order: SortOrder) {
+        reordering = false
+        if (order == page.defaultSort) sortOrders -= page.key else sortOrders[page.key] = order
+        repository.prefs.sortOrders = sortOrders.mapValues { it.value.name }
+    }
+
+    fun endModes() {
+        selection = null
+        reordering = false
+    }
+
     // Songs
 
     fun playNext(tracks: List<TrackEntity>) {
@@ -243,9 +263,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { fail("Not removed from \"${playlist.name}\": ${errorText(it)}") }
     }
 
-    fun reorderPlaylist(playlist: PlaylistEntity, tracks: List<TrackEntity>) = launch {
-        repository.reorderPlaylistTracks(playlist, tracks)
-            .onFailure { fail("Order not saved: ${errorText(it)}") }
+    fun reorderPlaylist(playlist: PlaylistEntity, tracks: List<TrackEntity>, onFailed: () -> Unit) = launch {
+        repository.reorderPlaylistTracks(playlist, tracks).onFailure {
+            onFailed()
+            fail("Order not saved: ${errorText(it)}")
+        }
     }
 
     fun createPlaylist(name: String, tracks: List<TrackEntity>, onCreated: (PlaylistEntity) -> Unit) = launch {
@@ -257,12 +279,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { fail("Playlist not created: ${errorText(it)}") }
     }
 
-    /** [step] is -1 for up and 1 for down. */
-    fun movePlaylist(playlist: PlaylistEntity, step: Int) = launch {
-        val current = playlists.value.orEmpty()
-        val from = current.indexOfFirst { it.id == playlist.id }
-        repository.orderPlaylists(current.withMoved(from, from + step))
-            .onFailure { fail("Order not saved: ${errorText(it)}") }
+    fun orderPlaylists(ordered: List<PlaylistEntity>, onFailed: () -> Unit) = launch {
+        repository.orderPlaylists(ordered).onFailure {
+            onFailed()
+            fail("Order not saved: ${errorText(it)}")
+        }
     }
 
     fun renamePlaylist(playlist: PlaylistEntity, name: String) = launch {

@@ -32,6 +32,14 @@ internal class Shell(
         nav.back()?.let(navigate)
     }
 
+    /** Starts to move songs, in the order the list has of its own. */
+    fun reorder() {
+        model.selection = null
+        model.setSortOrder(nav.page, SortOrder.DEFAULT)
+        navigate(nav.filter("", open = false))
+        model.reordering = true
+    }
+
     fun showNowPlaying() = navigate(nav.copy(showNowPlaying = true))
 
     /** Actions for one song. [own] are those of the list it is in. */
@@ -82,24 +90,19 @@ internal class Shell(
         if (playlist == null) {
             emptyList()
         } else {
-            val all = playlists.orEmpty()
-            listOf(MenuEntry(Glyph.EDIT, "Rename") { model.dialog = OpenDialog.RenamePlaylist(playlist) }) +
-                moveEntries(all.indexOfFirst { it.id == playlist.id }, all.size) { step -> model.movePlaylist(playlist, step) } +
-                MenuEntry(Glyph.REMOVE, "Delete", danger = true) { model.dialog = OpenDialog.DeletePlaylist(playlist) }
+            listOf(
+                MenuEntry(Glyph.EDIT, "Rename") { model.dialog = OpenDialog.RenamePlaylist(playlist) },
+                MenuEntry(Glyph.REMOVE, "Delete", danger = true) { model.dialog = OpenDialog.DeletePlaylist(playlist) },
+            )
         },
     )
 
     fun queueMenu(): ActionMenu = ActionMenu(
         Page.Fixed.QUEUE.label,
-        listOf(
+        listOfNotNull(
             MenuEntry(Glyph.LIST, "Save as playlist") { model.dialog = OpenDialog.SaveQueue(queue.tracks) },
+            MenuEntry(Glyph.DRAG, "Reorder") { reorder() }.takeIf { queue.tracks.size > 1 },
             MenuEntry(Glyph.CLOSE, "Clear queue") { model.playback.clearQueue() },
         ),
     )
 }
-
-/** For the entry at [index] of [count]. [onMove] gets -1 for up and 1 for down. */
-internal fun moveEntries(index: Int, count: Int, onMove: (Int) -> Unit): List<MenuEntry> = listOf(
-    MenuEntry(Glyph.UP, "Move up", enabled = index > 0, stays = true) { onMove(-1) },
-    MenuEntry(Glyph.DOWN, "Move down", enabled = index in 0 until count - 1, stays = true) { onMove(1) },
-)

@@ -188,6 +188,28 @@ abstract class UiHarness : PlayerHarness() {
         settle()
     }
 
+    /** Puts a finger on the middle of [label] and moves it to [y], where it stays for [holdMs] before it is lifted. */
+    protected fun drag(label: String, holdMs: Long = 200L, y: (Offset) -> Float) {
+        val found = await(label)
+        val from = found.node.boundsInWindow.center
+        val to = y(from)
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int, at: Float) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, from.x, at, 0)
+            found.window.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, from.y)
+        settle(40)
+        for (i in 1..5) {
+            send(MotionEvent.ACTION_MOVE, from.y + (to - from.y) * i / 5)
+            settle(20)
+        }
+        settle(holdMs)
+        send(MotionEvent.ACTION_UP, to)
+        settle()
+    }
+
     protected fun tap(label: String, nth: Int = 0) = await(label, nth).let { touch(it.window, it.node.boundsInWindow.center) }
 
     protected fun scrollToTheEnd() {

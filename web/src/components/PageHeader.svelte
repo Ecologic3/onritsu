@@ -26,6 +26,7 @@
 
   $effect(() => {
     void page.id;
+    void page.reordering;
     filterOpen = false;
   });
 
@@ -148,6 +149,11 @@
     <button class="icon-btn" aria-label="Close" title="Close" onclick={() => { page.selected = null; }}>
       <Icon name="close" />
     </button>
+  </div>
+{:else if page.reordering}
+  <div class="selection">
+    <span>Reorder</span>
+    <button class="text-btn" onclick={() => { page.reordering = false; }}>Done</button>
   </div>
 {/if}
 

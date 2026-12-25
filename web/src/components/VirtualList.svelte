@@ -1,5 +1,6 @@
 <script lang="ts" generics="T">
   import { onMount, tick, type Snippet } from 'svelte';
+  import { scrollParent } from '../lib/scroll';
 
   interface Props {
     items: T[];
@@ -24,13 +25,6 @@
   const start = $derived(Math.max(0, Math.min(firstRow, items.length - 1)));
   const end = $derived(Math.max(start, Math.min(lastRow, items.length)));
   const visible = $derived(items.slice(start, end));
-
-  function scrollParent(node: HTMLElement): HTMLElement | null {
-    for (let p = node.parentElement; p && p !== document.body; p = p.parentElement) {
-      if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
-    }
-    return null;
-  }
 
   $effect(() => {
     const node = el;
