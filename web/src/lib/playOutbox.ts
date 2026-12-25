@@ -15,7 +15,8 @@ export function newEventId(): string {
 /** Play events of one user, kept in localStorage until the server has them. */
 export class PlayOutbox {
   private readonly key: string;
-  private memory: PlayEvent[] = [];
+  /** What did not fit into localStorage. */
+  private memory: PlayEvent[] | null = null;
   private sending = false;
   private closed = false;
 
@@ -24,13 +25,14 @@ export class PlayOutbox {
   }
 
   pending(): PlayEvent[] {
+    if (this.memory) return this.memory;
     try {
       const parsed = JSON.parse(localStorage.getItem(this.key) ?? '[]') as unknown;
       if (Array.isArray(parsed)) return parsed as PlayEvent[];
     } catch {
       // ignore storage errors
     }
-    return this.memory;
+    return [];
   }
 
   add(event: PlayEvent) {
@@ -64,12 +66,12 @@ export class PlayOutbox {
   }
 
   private store(events: PlayEvent[]) {
-    this.memory = events;
+    this.memory = null;
     try {
       if (events.length === 0) localStorage.removeItem(this.key);
       else localStorage.setItem(this.key, JSON.stringify(events));
     } catch {
-      // ignore storage errors
+      this.memory = events;
     }
   }
 }

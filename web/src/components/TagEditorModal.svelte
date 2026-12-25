@@ -174,7 +174,7 @@
   <div class="three">
     <label class="field">
       Year
-      <input type="number" min="0" max="2999" bind:value={year} oninput={(e) => check('year', e.currentTarget)} />
+      <input type="number" min="1000" max="9999" bind:value={year} oninput={(e) => check('year', e.currentTarget)} />
     </label>
     <label class="field">
       Track

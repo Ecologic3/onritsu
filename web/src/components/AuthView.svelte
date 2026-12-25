@@ -82,7 +82,6 @@
         onAuthenticated(createdOwner);
       } else if (mode === 'register') {
         const res = await api.register(inviteCode, username, password);
-        window.history.replaceState({}, '', '/');
         onAuthenticated(res.user);
       } else {
         const res = await api.login(username, password);

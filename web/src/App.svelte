@@ -99,6 +99,8 @@
     ui.clearMessages();
     shortcutsOpen = false;
     passwordOpen = false;
+    tool = null;
+    lyrics = false;
     library.reset(null);
     finder.reset();
     nav.reset();
@@ -137,6 +139,8 @@
     finder.reset();
     setupRequired = false;
     signedOutBy = null;
+    // An invite link was used, or is of no use with an account.
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
     player.startSession(user.id);
     page.start(user.id);
     void page.load();

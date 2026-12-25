@@ -527,6 +527,17 @@ describe('a broken song', () => {
     for (const deck of decks()) deck.error = null;
   });
 
+  it('counts as played as far as it went', async () => {
+    player.playList(list(2, 60), 0);
+    await flush();
+    active().duration = 60;
+    active().playTo(10);
+    await breakSong();
+    expect(player.currentTrack?.id).toBe('t1');
+    expect(plays()).toMatchObject([{ track_id: 't0', completed: false, skipped: true }]);
+    for (const deck of decks()) deck.error = null;
+  });
+
   it('is not skipped while the server is away', async () => {
     player.playList(list(3), 0);
     await flush();

@@ -93,13 +93,16 @@ class Library {
     await this.loadPlaylists();
   }
 
-  /** Creates a playlist, with songs or empty. */
+  /** Creates a playlist, with all of the songs or not at all. */
   async createPlaylist(name: string, tracks: Track[] = []): Promise<PlaylistSummary> {
     const { playlist } = await api.createPlaylist(name);
     try {
       if (tracks.length > 0) await addToPlaylist(playlist.id, tracks);
+    } catch (err) {
+      await api.deletePlaylist(playlist.id).catch(() => {});
+      throw err;
     } finally {
-      await this.loadPlaylists();
+      await this.loadPlaylists().catch(() => {});
     }
     return playlist;
   }

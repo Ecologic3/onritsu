@@ -30,6 +30,7 @@ export interface Group {
   title: string;
   sub?: string;
   coverId: string | null;
+  coverHash?: string | null;
   songs: number;
   route: Route;
 }
@@ -70,6 +71,7 @@ class Page {
         key: a.name,
         title: a.name,
         coverId: a.cover_track_id,
+        coverHash: a.cover_hash,
         songs: a.track_count,
         route: { tab, artist: a.name },
       }));
@@ -80,6 +82,7 @@ class Page {
         title: a.is_singles ? 'Singles' : a.name,
         sub: a.artist,
         coverId: a.cover_track_id,
+        coverHash: a.cover_hash,
         songs: a.track_count,
         route: { tab, album: { artist: a.artist, name: a.is_singles ? null : a.name } },
       }));

@@ -362,6 +362,7 @@ class PlayerStore {
     const next = reachable && skip && this.broken < MAX_BROKEN ? this.planNext() : null;
     if (next) {
       this.broken += 1;
+      this.flushPlayEvent(false, true);
       this.startTrack(next, true);
     }
     this.error = reachable ? 'This song cannot be played' : 'Server unreachable';
@@ -490,7 +491,6 @@ class PlayerStore {
             {
               src: api.coverUrl(track.id, 512, track.cover_hash),
               sizes: '512x512',
-              type: 'image/jpeg',
             },
           ]
         : [],

@@ -199,6 +199,7 @@ export interface ArtistSummary {
   track_count: number;
   album_count: number;
   cover_track_id: string | null;
+  cover_hash: string | null;
 }
 
 export interface AlbumSummary {
@@ -208,6 +209,7 @@ export interface AlbumSummary {
   track_count: number;
   total_duration_ms: number;
   cover_track_id: string | null;
+  cover_hash: string | null;
   is_singles: boolean;
 }
 
@@ -394,6 +396,12 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     if (init?.signal?.aborted) throw err;
     throw new ApiError(res.status, 'bad_response');
   }
+}
+
+let uploads = 0;
+
+export function isUploading(): boolean {
+  return uploads > 0;
 }
 
 export const api = {
@@ -667,6 +675,7 @@ export const api = {
       fd.append('file', f, f.name);
     }
     const seq = sessionSeq;
+    uploads += 1;
     // fetch() does not report upload progress.
     return new Promise<UploadResponse>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -691,6 +700,8 @@ export const api = {
       };
       xhr.onerror = () => reject(new ApiError(0, 'network_error'));
       xhr.send(fd);
+    }).finally(() => {
+      uploads -= 1;
     });
   },
   importers: () => apiJson<{ importers: ImporterSummary[] }>('/api/v1/importers'),

@@ -98,6 +98,18 @@ it('adds a song, says so once, and plays it with the next tap', async () => {
   expect(playList).toHaveBeenCalledWith([expect.objectContaining({ id: 't1' })]);
 });
 
+it('says so when the server no longer knows which song it was', async () => {
+  const fail = vi.spyOn(ui, 'fail').mockImplementation(() => {});
+  await search('glass');
+  finder.open(finder.songs![0]);
+  await wait(0);
+  jobs = [{ id: 'j1', status: 'done' }];
+  await wait();
+  finder.open(finder.songs![0]);
+  expect(fail).toHaveBeenCalledWith(null, 'Song not loaded');
+  fail.mockRestore();
+});
+
 it('keeps track of a song after another search', async () => {
   await search('glass');
   finder.open(finder.songs![0]);

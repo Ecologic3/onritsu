@@ -2,6 +2,7 @@
 import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
+import { isUploading } from './lib/api';
 import { player } from './lib/player.svelte';
 
 const app = mount(App, {
@@ -25,7 +26,8 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 
   function busy(): boolean {
     return (
-      player.currentTrack !== null ||
+      player.playing ||
+      isUploading() ||
       document.querySelector('[aria-modal="true"]') !== null ||
       document.activeElement instanceof HTMLInputElement ||
       document.activeElement instanceof HTMLTextAreaElement

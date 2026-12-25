@@ -135,6 +135,8 @@ class Finder {
   open(song: FoundSong) {
     if (song.state === 'new' || song.state === 'failed') void this.add(song);
     else if (song.trackId) void this.play(song.trackId);
+    // The server forgets which song it was when it restarts.
+    else if (song.state === 'added') ui.fail(null, 'Song not loaded');
   }
 
   async add({ key, title, source }: Item) {

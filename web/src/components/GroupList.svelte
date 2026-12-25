@@ -13,7 +13,7 @@
       <Row
         title={group.title}
         sub={group.sub}
-        cover={{ id: group.coverId, icon }}
+        cover={{ id: group.coverId, hash: group.coverHash, icon }}
         end={String(group.songs)}
         onOpen={() => nav.go(group.route)}
       />
