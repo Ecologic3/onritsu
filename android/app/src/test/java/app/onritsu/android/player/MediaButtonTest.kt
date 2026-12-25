@@ -176,6 +176,18 @@ class MediaButtonTest : PlayerHarness() {
     }
 
     @Test
+    fun aLostQueueFileIsNotOfferedAgain() {
+        playOnRepeat(songs("a", "b"))
+        waitFor("the saved queue") { PlaybackStore(app).hasQueue }
+        playback.togglePlayPause()
+        advance(1_000)
+        File(app.filesDir, "playback_queue.json").writeText("{")
+        restartProcess()
+        waitFor("the end of the search") { !PlaybackStore(app).hasQueue }
+        assertFalse(playback.canResume)
+    }
+
+    @Test
     fun playInANotificationWithoutAQueueEndsTheService() {
         press(KeyEvent.KEYCODE_MEDIA_PLAY)
         // Robolectric keeps the number after the service has left the foreground.

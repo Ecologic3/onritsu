@@ -11,6 +11,7 @@ import app.onritsu.android.data.local.LocalTagEdit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneId
@@ -87,6 +88,14 @@ class LibraryLogicTest {
     }
 
     @Test
+    fun topArtistsAreCutAndSortedLikeOnTheServer() {
+        val artists = List(13) { "A%02d".format(it) }
+        val tracks = artists.map { localTrack(it, artist = it) }.associateBy { it.id }
+        val events = artists.reversed().map { play(it, 1_000) } + play("A12", 1_001).copy(listenedMs = 0L)
+        assertEquals(listOf("A12") + artists.take(11), PlayStats.compute("all", events, tracks).topArtists.map { it.artist })
+    }
+
+    @Test
     fun serverAndDevicePlaysAddUp() {
         val server = StatsResponseDto(range = "week", totalPlays = 3L, topArtists = listOf(TopArtistStatDto("X", 3L, 30L)))
         val device = StatsResponseDto(
@@ -96,6 +105,14 @@ class LibraryLogicTest {
         val merged = PlayStats.merge(server, device)
         assertEquals(5L, merged.totalPlays)
         assertEquals(listOf(TopArtistStatDto("X", 4L, 40L), TopArtistStatDto("Y", 1L, 35L)), merged.topArtists)
+    }
+
+    @Test
+    fun playlistNamesAreAsLongAsOnTheServer() {
+        assertEquals("Mix", requirePlaylistName(" Mix "))
+        // Counted in characters, not in the two parts some have in memory.
+        assertEquals(240, requirePlaylistName("\uD83C\uDFB5".repeat(120)).length)
+        for (name in listOf(" ", "x".repeat(121))) assertThrows(UserMessageException::class.java) { requirePlaylistName(name) }
     }
 
     // Imported and scanned files

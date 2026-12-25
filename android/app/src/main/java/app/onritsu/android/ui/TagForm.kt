@@ -12,7 +12,8 @@ fun tagEditTarget(
     readOnlyLibraries: Set<String>,
     writerAvailable: Boolean,
 ): TagEditTarget? = when {
-    track.remoteId != null && serverConnected -> TagEditTarget.SERVER.takeIf { track.libraryId !in readOnlyLibraries }
+    // Signed out, a song kept from the server is only a copy. Signing in again would undo the edit.
+    track.remoteId != null -> TagEditTarget.SERVER.takeIf { serverConnected && track.libraryId !in readOnlyLibraries }
     track.isAvailableOffline && writerAvailable -> TagEditTarget.DEVICE
     else -> null
 }
@@ -32,7 +33,7 @@ data class TagForm(
         artist.isBlank() -> "Artist is required"
         !isNumberOrEmpty(trackNumber) -> "Track number is not valid"
         !isNumberOrEmpty(discNumber) -> "Disc number is not valid"
-        !isNumberOrEmpty(year) -> "Year is not valid"
+        year.isNotBlank() && year.trim().toIntOrNull() !in 1000..9999 -> "Year is not valid"
         else -> null
     }
 

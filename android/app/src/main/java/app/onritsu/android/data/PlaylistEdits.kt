@@ -66,7 +66,7 @@ class PlaylistEdits(
         val playlist = PlaylistEntity(
             id = "local_pl_${UUID.randomUUID()}",
             source = if (onServer) "remote" else "local",
-            name = requireName(name),
+            name = requirePlaylistName(name),
             sortOrder = (dao.getPlaylists().maxOfOrNull { it.sortOrder } ?: -1) + 1,
             updatedAt = nowSec(),
         )
@@ -77,7 +77,7 @@ class PlaylistEdits(
 
     suspend fun rename(playlistId: String, name: String) = db.withTransaction {
         val playlist = requirePlaylist(playlistId)
-        val clean = requireName(name)
+        val clean = requirePlaylistName(name)
         dao.renamePlaylist(playlist.id, clean, nowSec())
         queue(playlist, PlaylistEditKind.RENAME, name = clean)
     }
@@ -207,8 +207,10 @@ class PlaylistEdits(
     private suspend fun requirePlaylist(id: String): PlaylistEntity =
         dao.getPlaylistById(id) ?: throw UserMessageException("Playlist no longer exists")
 
-    private fun requireName(name: String): String =
-        name.trim().ifEmpty { throw UserMessageException("Playlist name cannot be empty") }
-
     private fun nowSec(): Long = System.currentTimeMillis() / 1000L
+}
+
+/** The limits of the server, so that no playlist stays behind on the phone. */
+internal fun requirePlaylistName(name: String): String = name.trim().also {
+    if (it.codePointCount(0, it.length) !in 1..120) throw UserMessageException("Playlist name must be 1 to 120 characters")
 }

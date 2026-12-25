@@ -134,6 +134,11 @@ class Prefs(context: Context) {
         get() = sp.getString("update_to_confirm", null)
         set(value) = sp.edit().putString("update_to_confirm", value).apply()
 
+    /** The version the user was asked about. */
+    var offeredUpdate: String?
+        get() = sp.getString("offered_update", null)
+        set(value) = sp.edit().putString("offered_update", value).apply()
+
     var localFolderUris: Set<String>
         get() = sp.getStringSet("local_folder_uris", emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet("local_folder_uris", value).apply()

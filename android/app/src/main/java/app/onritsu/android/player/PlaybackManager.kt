@@ -442,7 +442,12 @@ class PlaybackManager(
     suspend fun awaitRestored() = restoreJob.join()
 
     private suspend fun restoreSavedQueue() {
-        val saved = withContext(Dispatchers.IO) { store.readQueue() } ?: return
+        val saved = withContext(Dispatchers.IO) { store.readQueue() }
+        if (saved == null) {
+            // The file is lost, so there is nothing to offer for resumption either.
+            if (queue.entries.isEmpty()) store.hasQueue = false
+            return
+        }
         val index = store.index
         val positionMs = store.positionMs
         val heardMs = store.heardMs

@@ -23,8 +23,11 @@ class ImportedFiles(private val context: Context, private val dir: File) {
         return audioFileName(context.nameOf(uri), context.contentResolver.getType(uri))
     }
 
-    /** Never overwrites: other content under a known name is stored as "name (2).ext". */
-    fun import(uri: Uri) {
+    /**
+     * Never overwrites: other content under a known name is stored as "name (2).ext". Returns false
+     * for a file that is there already.
+     */
+    fun import(uri: Uri): Boolean {
         val name = nameOf(uri)
         require(LocalScanner.isAudio(name)) { "Unsupported format" }
         val temp = File(dir, ".${UUID.randomUUID()}.tmp")
@@ -33,8 +36,9 @@ class ImportedFiles(private val context: Context, private val dir: File) {
             input.use { from -> temp.outputStream().use { from.copyTo(it) } }
             require(temp.length() > 0L) { "File is empty" }
             val target = freeName(name) { File(dir, it).takeIf { file -> file.exists() }?.let { file -> sameContent(file, temp) } }
-                ?: return
+                ?: return false
             check(temp.renameTo(File(dir, target))) { "File could not be saved" }
+            return true
         } finally {
             temp.delete()
         }

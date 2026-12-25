@@ -10,7 +10,8 @@ import java.time.Instant
 import java.time.ZoneId
 
 object PlayStats {
-    private const val TOP = 15
+    private const val TOP_TRACKS = 15
+    private const val TOP_ARTISTS = 12
     private const val DAYS = 60
 
     /** Skipped plays only show up in `skippedPlays`. Tracks that are gone count nowhere, like on the server. */
@@ -75,7 +76,9 @@ object PlayStats {
     private fun List<DailyPlaysDto>.lastDays() = sortedBy { it.day }.takeLast(DAYS)
 
     private fun List<TopTrackStatDto>.topTracks() =
-        sortedWith(compareByDescending<TopTrackStatDto> { it.plays }.thenByDescending { it.listenedMs }).take(TOP)
+        sortedWith(compareByDescending<TopTrackStatDto> { it.plays }.thenByDescending { it.listenedMs }).take(TOP_TRACKS)
 
-    private fun List<TopArtistStatDto>.topArtists() = sortedByDescending { it.listenedMs }.take(TOP)
+    private fun List<TopArtistStatDto>.topArtists() =
+        sortedWith(compareByDescending<TopArtistStatDto> { it.listenedMs }.thenByDescending { it.plays }.thenBy { it.artist })
+            .take(TOP_ARTISTS)
 }

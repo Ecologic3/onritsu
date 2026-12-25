@@ -78,6 +78,9 @@ import okhttp3.OkHttpClient
 /** One short line for the user. */
 data class Notice(val text: String, val isError: Boolean = false)
 
+/** How many shared songs are new, were there already or could not be read. */
+data class SharedImport(val imported: Int, val known: Int, val failed: Int)
+
 class MusicRepository(
     private val context: Context,
     val db: OnritsuDatabase = OnritsuDatabase.get(context),
@@ -487,19 +490,21 @@ class MusicRepository(
         scanLocalLibrary()
     }
 
-    suspend fun importSharedAudioUris(uris: List<Uri>): Int = toTheEnd {
+    suspend fun importSharedAudioUris(uris: List<Uri>): SharedImport = toTheEnd {
         var imported = 0
+        var known = 0
         var failure: Throwable? = null
         withContext(Dispatchers.IO) {
             for (uri in uris) {
                 resultOf { importedFiles.import(uri) }
-                    .onSuccess { imported++ }
+                    .onSuccess { if (it) imported++ else known++ }
                     .onFailure { failure = it }
             }
         }
         if (imported > 0) scanLocalLibrary()
-        failure?.let { report("${uris.size - imported} not imported: ${it.readableMessage()}") }
-        imported
+        val failed = uris.size - imported - known
+        failure?.let { report("$failed not imported: ${it.readableMessage()}") }
+        SharedImport(imported, known, failed)
     }
 
     // Backup
@@ -720,8 +725,7 @@ class MusicRepository(
     }
 
     suspend fun importM3u8(name: String, content: String): Result<ImportM3u8ResponseDto> = resultOf {
-        val clean = name.trim()
-        if (clean.isEmpty()) throw UserMessageException("Playlist name cannot be empty")
+        val clean = requirePlaylistName(name)
         if (content.isBlank()) throw UserMessageException("Playlist file is empty")
         if (api.isConfigured()) {
             try {

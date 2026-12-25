@@ -55,7 +55,8 @@ class TagFormTest {
         assertNull(form.validate())
         assertEquals("Title is required", form.copy(title = "  ").validate())
         assertEquals("Artist is required", form.copy(artist = "").validate())
-        assertEquals("Year is not valid", form.copy(year = "20x0").validate())
+        for (year in listOf("20x0", "0", "999")) assertEquals("Year is not valid", form.copy(year = year).validate())
+        for (year in listOf("1000", "9999")) assertNull(form.copy(year = year).validate())
         assertNull(form.copy(year = "", trackNumber = "").validate())
     }
 
@@ -75,10 +76,7 @@ class TagFormTest {
         val kept = track.copy(libraryId = "lib", offlinePath = "/data/1.flac")
         assertNull(tagEditTarget(kept, serverConnected = true, readOnlyLibraries = setOf("lib"), writerAvailable = true))
         assertNull(tagEditTarget(track, serverConnected = false, readOnlyLibraries = emptySet(), writerAvailable = true))
-        assertEquals(
-            TagEditTarget.DEVICE,
-            tagEditTarget(track.copy(offlinePath = "/data/1.flac"), serverConnected = false, readOnlyLibraries = emptySet(), writerAvailable = true),
-        )
+        assertNull(tagEditTarget(kept, serverConnected = false, readOnlyLibraries = emptySet(), writerAvailable = true))
     }
 
     @Test

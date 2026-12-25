@@ -193,13 +193,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun <T> Flow<T>.held(): StateFlow<T?> =
         map<T, T?> { it }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
 
-    /** Asks for a new version that Android does not install unseen. */
+    /** Asks once for a new version that Android does not install unseen. */
     private suspend fun offerUpdate(updates: AppUpdates) {
-        if (!repository.prefs.autoUpdate) return
+        val prefs = repository.prefs
+        if (!prefs.autoUpdate) return
         val version = resultOf { updates.look(download = false) }.getOrNull() ?: return
-        if (!updates.needsUser(version)) return
+        if (!updates.needsUser(version) || prefs.offeredUpdate == version) return
         snapshotFlow { dialog }.first { it == null }
         dialog = OpenDialog.Update(version)
+        prefs.offeredUpdate = version
     }
 
     fun update() = launch {
@@ -386,7 +388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importShared(uris: List<Uri>) = launch {
         outcome { repository.importSharedAudioUris(uris) }
-            .onSuccess { if (it == uris.size) show(sharedImportMessage(it, uris.size)) else fail(sharedImportMessage(it, uris.size)) }
+            .onSuccess { if (it.failed == 0) show(sharedImportMessage(it)) else fail(sharedImportMessage(it)) }
             .onFailure { fail("Import failed: ${errorText(it)}") }
     }
 

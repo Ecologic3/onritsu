@@ -1,5 +1,6 @@
 package app.onritsu.android.ui
 
+import app.onritsu.android.data.SharedImport
 import app.onritsu.android.data.UploadRow
 import app.onritsu.android.data.UploadState
 import app.onritsu.android.data.api.ApiHttpException
@@ -34,10 +35,11 @@ fun playlistAddMessage(playlistName: String, asked: Int, added: Int): String = w
 fun playlistCreatedMessage(name: String, connected: Boolean, onServer: Boolean): String? =
     if (connected && !onServer) "Created on this phone only: $name" else null
 
-fun sharedImportMessage(imported: Int, total: Int): String = when {
-    imported <= 0 -> "Import failed"
-    imported < total -> "Imported $imported of ${countOf(total, "song")}"
-    else -> "Imported ${countOf(imported, "song")}"
+fun sharedImportMessage(result: SharedImport): String = when {
+    result.imported > 0 && result.failed > 0 -> "Imported ${result.imported} of ${countOf(result.imported + result.failed, "song")}"
+    result.imported > 0 -> "Imported ${countOf(result.imported, "song")}"
+    result.failed > 0 -> "Import failed"
+    else -> "Already in library"
 }
 
 fun deviceScanMessage(songs: Int, permissionGranted: Boolean): String {

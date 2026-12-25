@@ -1,5 +1,6 @@
 package app.onritsu.android.ui
 
+import app.onritsu.android.data.SharedImport
 import app.onritsu.android.data.UploadRow
 import app.onritsu.android.data.UploadState
 import app.onritsu.android.data.api.ApiHttpException
@@ -54,10 +55,12 @@ class MessageTextTest {
 
     @Test
     fun shareMessageCountsImportedFiles() {
-        assertEquals("Imported 1 song", sharedImportMessage(1, 1))
-        assertEquals("Imported 3 songs", sharedImportMessage(3, 3))
-        assertEquals("Imported 2 of 3 songs", sharedImportMessage(2, 3))
-        assertEquals("Import failed", sharedImportMessage(0, 3))
+        fun message(imported: Int, known: Int, failed: Int) = sharedImportMessage(SharedImport(imported, known, failed))
+        assertEquals("Imported 1 song", message(1, 0, 0))
+        assertEquals("Imported 3 songs", message(3, 1, 0))
+        assertEquals("Imported 2 of 3 songs", message(2, 1, 1))
+        assertEquals("Import failed", message(0, 1, 3))
+        assertEquals("Already in library", message(0, 2, 0))
     }
 
     @Test

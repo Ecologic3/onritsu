@@ -248,10 +248,10 @@ class MusicRepositoryTest : AndroidDataTest() {
     @Test
     fun sharedFilesWithTheSameNameAreBothKept() = runBlocking {
         val first = picked("song.mp3", "one")
-        assertEquals(1, repository.importSharedAudioUris(listOf(first)))
+        assertEquals(SharedImport(1, 0, 0), repository.importSharedAudioUris(listOf(first)))
         File(first.path!!).writeText("another")
-        assertEquals(1, repository.importSharedAudioUris(listOf(first)))
-        assertEquals(1, repository.importSharedAudioUris(listOf(first)))
+        assertEquals(SharedImport(1, 0, 0), repository.importSharedAudioUris(listOf(first)))
+        assertEquals(SharedImport(0, 1, 0), repository.importSharedAudioUris(listOf(first)))
         val stored = File(context.filesDir, "imported_audio").listFiles()!!.associate { it.name to it.readText() }
         assertEquals(mapOf("song.mp3" to "one", "song (2).mp3" to "another"), stored)
         assertEquals(2, repository.allTracks.first().size)

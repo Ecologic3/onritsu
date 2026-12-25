@@ -228,7 +228,8 @@ class SongFinder(
         val import = imports[song.key]
         when (import?.state) {
             null, SongImport.State.FAILED -> add(song)
-            SongImport.State.ADDED -> import.trackId?.let { play(it) }
+            // The server forgets which song it was when it restarts.
+            SongImport.State.ADDED -> import.trackId?.let { play(it) } ?: fail("Song not loaded")
             SongImport.State.ADDING -> Unit
         }
     }
