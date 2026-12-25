@@ -31,6 +31,7 @@ class DatabaseMigrationTest : AndroidDataTest() {
                 OnritsuDatabase.MIGRATION_2_3,
                 OnritsuDatabase.MIGRATION_3_4,
                 OnritsuDatabase.MIGRATION_4_5,
+                OnritsuDatabase.MIGRATION_5_6,
             )
             .allowMainThreadQueries()
             .build()
@@ -68,6 +69,7 @@ class DatabaseMigrationTest : AndroidDataTest() {
         assertNull(dao.getTrackById("remote_x")!!.publicCoverUrl)
         assertNull(dao.getCachedCover("song"))
         assertNull(dao.getTrackById("local_1")!!.twinId)
+        assertNull(dao.getTrackById("local_1")!!.tagsBefore)
         db.close()
     }
 

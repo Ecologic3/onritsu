@@ -83,7 +83,11 @@ object TwinMatcher {
     /** Both sides read the length from the same data, but not with the same program. */
     private const val MAX_LENGTH_DIFFERENCE_MS = 2_000L
 
-    fun keyOf(track: TrackEntity): String = "${plain(track.artist)}\n${plain(track.title)}"
+    fun keyOf(track: TrackEntity): String = "${plainText(track.artist)}\n${plainText(track.title)}"
+
+    /** The song as it was before it was edited on this phone. */
+    private fun unedited(song: TrackEntity): TrackEntity? =
+        song.editedFrom?.let { song.copy(title = it.title, artist = it.artist, album = it.album) }
 
     /** Ids of server songs by those of the same songs on the phone. */
     fun match(phone: List<TrackEntity>, server: Collection<TrackEntity>): Map<String, String> {
@@ -91,45 +95,50 @@ object TwinMatcher {
         val pairs = HashMap<String, String>()
         val taken = HashSet<String>()
         for (song in phone) {
-            val twin = byId[song.twinId ?: continue] ?: continue
-            // New tags on the server do not make it another song.
-            val same = sameLength(song, twin) && (song.twinKey == keyOf(song) || keyOf(song) == keyOf(twin))
+            val twin = byId[song.twinId ?: song.lastTwinId ?: continue] ?: continue
+            // New tags on the server do not make it another song, nor do edits made here.
+            val keys = listOfNotNull(song, unedited(song)).map { keyOf(it) }
+            val same = sameLength(song, twin) && (song.twinKey in keys || keyOf(twin) in keys)
             if (same && taken.add(twin.id)) pairs[song.id] = twin.id
         }
         val byKey = server.filter { it.id !in taken }.groupBy { keyOf(it) }
         for (song in phone) {
             if (song.id in pairs) continue
-            val twin = byKey[keyOf(song)].orEmpty()
-                .filter { it.id !in taken && sameLength(song, it) && sameAlbum(song, it) && isSure(song, it) }
-                .minWithOrNull(
-                    compareBy<TrackEntity>(
-                        { it.fileSize != song.fileSize },
-                        { plain(it.album) != plain(song.album) },
-                        { abs(it.durationMs - song.durationMs) },
-                        { it.id },
-                    ),
-                ) ?: continue
+            val twin = listOfNotNull(song, unedited(song))
+                .firstNotNullOfOrNull { best(it, byKey[keyOf(it)].orEmpty().filter { row -> row.id !in taken }) } ?: continue
             taken += twin.id
             pairs[song.id] = twin.id
         }
         return pairs
     }
 
+    private fun best(song: TrackEntity, server: List<TrackEntity>): TrackEntity? = server
+        .filter { sameLength(song, it) && sameAlbum(song, it) && isSure(song, it) }
+        .minWithOrNull(
+            compareBy<TrackEntity>(
+                { it.fileSize != song.fileSize },
+                { plainText(it.album) != plainText(song.album) },
+                { abs(it.durationMs - song.durationMs) },
+                { it.id },
+            ),
+        )
+
     private fun sameLength(a: TrackEntity, b: TrackEntity) =
         a.durationMs > 0L && abs(a.durationMs - b.durationMs) <= MAX_LENGTH_DIFFERENCE_MS
 
     /** The same recording on two albums stays two songs. */
     private fun sameAlbum(a: TrackEntity, b: TrackEntity): Boolean {
-        val (x, y) = plain(a.album) to plain(b.album)
+        val (x, y) = plainText(a.album) to plainText(b.album)
         return x == y || x.isEmpty() || y.isEmpty()
     }
 
     /** Without an artist the title is often just the name of the file. */
     private fun isSure(a: TrackEntity, b: TrackEntity) =
-        plain(a.artist) != plain(LocalScanner.UNKNOWN_ARTIST) || a.fileSize == b.fileSize
-
-    private fun plain(text: String?): String =
-        Normalizer.normalize(text.orEmpty(), Normalizer.Form.NFKC).lowercase().trim().replace(SPACES, " ")
-
-    private val SPACES = Regex("\\s+")
+        plainText(a.artist) != plainText(LocalScanner.UNKNOWN_ARTIST) || a.fileSize == b.fileSize
 }
+
+private val SPACES = Regex("\\s+")
+
+/** Text without the differences that two readers of the same tags can have. */
+internal fun plainText(text: String?): String =
+    Normalizer.normalize(text.orEmpty(), Normalizer.Form.NFKC).lowercase().trim().replace(SPACES, " ")

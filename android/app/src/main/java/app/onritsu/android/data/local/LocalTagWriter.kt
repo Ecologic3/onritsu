@@ -14,11 +14,13 @@ import app.onritsu.android.data.resultOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 
+@Serializable
 data class LocalTagEdit(
     val title: String,
     val artist: String,

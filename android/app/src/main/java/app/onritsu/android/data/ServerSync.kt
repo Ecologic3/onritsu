@@ -158,10 +158,14 @@ class ServerSync(
 
     suspend fun pushPlaylistEdits() = inSession { if (api.isConfigured()) pushPlaylistEditsLocked() }
 
+    suspend fun pushTagEdits() = inSession { if (api.isConfigured()) pushTagEditsLocked() }
+
     /** Takes over the server's answer to a tag edit. Returns false when the track is gone. */
-    suspend fun applyEditedTrack(dto: RemoteTrackDto): Boolean = inSession {
+    suspend fun applyEditedTrack(dto: RemoteTrackDto): Boolean = inSession { applyEditedTrackLocked(dto) }
+
+    private suspend fun applyEditedTrackLocked(dto: RemoteTrackDto): Boolean {
         val fields = dto.toUpdate()
-        val row = dao.getTrackById(fields.id) ?: return@inSession false
+        val row = dao.getTrackById(fields.id) ?: return false
         dao.updateRemoteTracks(listOf(fields))
         // Only the tags changed, so the saved audio is still good.
         dao.setOfflineServerSize(fields.id, fields.fileSize)
@@ -170,7 +174,7 @@ class ServerSync(
             dao.setCoverPath(fields.id, null)
             offline.deleteCover(row.coverPath)
         }
-        true
+        return true
     }
 
     /** What the server refuses stays pending and must not keep everything else from syncing. */
@@ -380,6 +384,25 @@ class ServerSync(
                 onMessage("${track.title}: ${e.readableMessage()}")
             }
             dao.clearPendingFavoriteSync(track.id, track.isFavorite)
+        }
+    }
+
+    /** Edits of songs on this phone from the time before the server's copy was known. */
+    private suspend fun pushTagEditsLocked() {
+        for (song in dao.getUnsentTagEdits()) {
+            val twin = dao.getTrackById(song.twinId ?: continue) ?: continue
+            val merged = song.editedFrom?.let { mergeTags(it, song.tags, twin.tags) } ?: twin.tags
+            if (merged != twin.tags) {
+                try {
+                    applyEditedTrackLocked(api.patchTrack(twin.remoteId ?: continue, MusicRepository.tagPatch(twin, merged)))
+                } catch (e: ApiHttpException) {
+                    if (e.isTransient()) throw e
+                    // The library is not there right now.
+                    if (e.statusCode == 409) continue
+                    onMessage("${song.title}: ${e.readableMessage()}")
+                }
+            }
+            dao.setTagsBefore(song.id, null)
         }
     }
 

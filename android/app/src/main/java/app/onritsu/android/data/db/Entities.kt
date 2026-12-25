@@ -59,6 +59,10 @@ data class TrackEntity(
     val twinId: String? = null,
     /** Artist and title of this song when it got its [twinId]. */
     val twinKey: String? = null,
+    /** The last [twinId], to find the same song again after signing out and in. */
+    val lastTwinId: String? = null,
+    /** Tags of an on-device song before it was edited here, until the server has the edit. */
+    val tagsBefore: String? = null,
 ) {
     /** Songs of the server have a [localUri] when the same song is on this phone anyway. */
     val isAvailableOffline: Boolean

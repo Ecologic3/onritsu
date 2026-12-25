@@ -3,8 +3,11 @@ package app.onritsu.android.data
 import android.net.Uri
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.db.TrackEntity
+import app.onritsu.android.data.local.LocalTagEdit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -193,6 +196,85 @@ class TwinsTest : AndroidDataTest() {
         assertEquals(setOf("remote_a", "local_1"), shown().toSet())
         assertFalse(row("local_1").isFavorite)
         assertNull(row("remote_a").localUri)
+    }
+
+    private suspend fun editOnPhone(id: String, change: (LocalTagEdit) -> LocalTagEdit) =
+        repository.saveLocalTags(id, change(row(id).tags))
+
+    private fun eventually(what: String, isTrue: suspend () -> Boolean) = runBlocking {
+        withTimeoutOrNull(5_000L) { while (!isTrue()) delay(20) } ?: throw AssertionError(what)
+    }
+
+    @Test
+    fun tagsEditedWhileSignedOutMoveToTheServer() = runBlocking {
+        dao.insertTracks(listOf(onPhone(title = "Tidal Wave", artist = "Uploader", album = "Music")))
+        onServer("a", "Tidal Wave", "Uploader")
+        editOnPhone("local_1") { it.copy(title = "First try") }
+        editOnPhone("local_1") { it.copy(title = "Shiawase", artist = "Dion Timmer") }
+        signIn()
+
+        assertEquals(listOf("remote_a"), shown())
+        eventually("The server got the tags") { server.tracks["a"]!!.title == "Shiawase" && row("local_1").tagsBefore == null }
+        // Only what was edited. The phone's idea of the album is not.
+        assertEquals("Dion Timmer", server.tracks["a"]!!.artist)
+        assertNull(server.tracks["a"]!!.album)
+        repository.syncFromServer().getOrThrow()
+        assertEquals(listOf("Shiawase"), repository.allTracks.first().map { it.title })
+        assertEquals(1, server.patches.size)
+    }
+
+    @Test
+    fun aRefusedEditEndsAndAnUnreachableServerGetsItLater() = runBlocking {
+        dao.insertTracks(listOf(onPhone(), onPhone("local_2", "Other")))
+        onServer("a")
+        onServer("b", "Other")
+        editOnPhone("local_1") { it.copy(title = "Better") }
+        var code = 503
+        server.answer = { if (it == "PATCH /tracks/a") code to "{}" else null }
+        signIn()
+        eventually("Asked") { "PATCH /tracks/a" in server.requests }
+        repository.syncFromServer().getOrThrow()
+        assertEquals(setOf("remote_a", "remote_b"), shown().toSet())
+        assertTrue(row("local_1").tagsBefore != null)
+
+        code = 403
+        repository.syncFromServer().getOrThrow()
+        eventually("Given up") { row("local_1").tagsBefore == null }
+        assertEquals(setOf("remote_a", "remote_b"), shown().toSet())
+        assertEquals("Song", server.tracks["a"]!!.title)
+    }
+
+    @Test
+    fun theSameSongIsFoundAgainAfterItsTagsChangedOnTheServer() = runBlocking {
+        dao.insertTracks(listOf(onPhone()))
+        onServer("a")
+        signIn()
+        onServer("a", "Better title", "Better band")
+        repository.syncFromServer().getOrThrow()
+        repository.disconnectServer()
+        assertEquals(listOf("local_1"), shown())
+        signIn()
+        assertEquals(listOf("remote_a"), shown())
+        assertEquals("Better title", server.tracks["a"]!!.title)
+
+        // Edited here meanwhile: the title of the server stays, since it is newer than what was edited.
+        repository.disconnectServer()
+        editOnPhone("local_1") { it.copy(title = "Mine", genre = "Rock") }
+        signIn()
+        assertEquals(listOf("remote_a"), shown())
+        eventually("Sent") { row("local_1").tagsBefore == null }
+        assertEquals("Better title", server.tracks["a"]!!.title)
+        assertTrue(server.patches.single().contains("\"genre\":\"Rock\""))
+    }
+
+    @Test
+    fun onlyEditedFieldsAreMerged() {
+        val before = LocalTagEdit("Song", "Band", "Album", null, 1, null, 2020, "Pop")
+        val edited = before.copy(title = "New", album = null, trackNumber = 2, year = 2021)
+        assertEquals(edited, mergeTags(before, edited, before.copy(title = " SONG")))
+        val server = LocalTagEdit("Song", "Someone", "Other album", "Various", 7, 3, 2020, null)
+        assertEquals(server.copy(title = "New", year = 2021), mergeTags(before, edited, server))
+        assertEquals(server, mergeTags(before, before, server))
     }
 
     @Test

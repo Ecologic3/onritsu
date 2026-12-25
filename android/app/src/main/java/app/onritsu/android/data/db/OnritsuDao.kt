@@ -127,8 +127,22 @@ interface OnritsuDao {
     suspend fun addLoudnessFailure(trackId: String)
 
     // Songs that are both on the phone and on the server
-    @Query("UPDATE tracks SET twinId = :twinId, twinKey = :twinKey WHERE id = :id")
+    @Query(
+        """
+        UPDATE tracks SET
+            lastTwinId = COALESCE(:twinId, twinId, lastTwinId),
+            twinId = :twinId,
+            twinKey = COALESCE(:twinKey, twinKey)
+        WHERE id = :id
+        """,
+    )
     suspend fun setTwin(id: String, twinId: String?, twinKey: String?)
+
+    @Query("UPDATE tracks SET tagsBefore = :tags WHERE id = :id")
+    suspend fun setTagsBefore(id: String, tags: String?)
+
+    @Query("SELECT * FROM tracks WHERE tagsBefore IS NOT NULL AND twinId IS NOT NULL")
+    suspend fun getUnsentTagEdits(): List<TrackEntity>
 
     @Query("UPDATE tracks SET localUri = :localUri, lyricsUri = :lyricsUri WHERE id = :id")
     suspend fun setPhoneFile(id: String, localUri: String?, lyricsUri: String?)

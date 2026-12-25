@@ -83,6 +83,9 @@ class FakeServer : Interceptor {
     /** The bodies of `POST /plays`. */
     val plays: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
+    /** The bodies of `PATCH /tracks/x`. */
+    val patches: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
     @Volatile
     var uploads = 0
 
@@ -153,6 +156,13 @@ class FakeServer : Interceptor {
                 if (request.method == "POST") favorites.add(0, parts[1])
                 200 to "{}"
             }
+            request.method == "PATCH" && parts[0] == "tracks" -> tracks[parts[1]]?.let { old ->
+                fun field(name: String) = Regex("\"$name\":\"(.*?)\"").find(body)?.groupValues?.get(1)
+                patches += body
+                val new = old.copy(title = field("title")!!, artist = field("artist")!!, album = field("album"))
+                tracks[old.id] = new
+                200 to json(new)
+            } ?: NOT_FOUND
             parts[0] == "tracks" && parts.size == 2 -> tracks[parts[1]]?.let { 200 to json(it) } ?: NOT_FOUND
             parts[0] == "tracks" && parts[2] == "file" ->
                 tracks[parts[1]]?.let { 200 to "x".repeat(it.size.toInt()) } ?: NOT_FOUND

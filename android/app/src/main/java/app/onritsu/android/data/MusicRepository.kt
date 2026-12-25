@@ -412,6 +412,7 @@ class MusicRepository(
         sync.pushFavorites()
         sync.pushPlays()
         sync.pushPlaylistEdits()
+        sync.pushTagEdits()
     }
 
     // On-device folders
@@ -699,23 +700,28 @@ class MusicRepository(
     suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit): TagWriteResult {
         val clean = edit.normalized()
         val result = tagWriter.write(track, clean)
-        if (result == TagWriteResult.Done) {
-            dao.updateTags(
-                TagUpdate(
-                    id = track.id,
-                    title = clean.title,
-                    artist = clean.artist,
-                    albumArtist = clean.albumArtist,
-                    album = clean.album,
-                    trackNumber = clean.trackNumber,
-                    discNumber = clean.discNumber,
-                    year = clean.year,
-                    genre = clean.genre,
-                    updatedAt = System.currentTimeMillis() / 1000L,
-                ),
-            )
-        }
+        if (result == TagWriteResult.Done) saveLocalTags(track.id, clean)
         return result
+    }
+
+    /** The server gets them too once it turns out to have this song. */
+    internal suspend fun saveLocalTags(trackId: String, tags: LocalTagEdit) = db.withTransaction {
+        val row = dao.getTrackById(trackId) ?: return@withTransaction
+        dao.setTagsBefore(trackId, (row.editedFrom ?: row.tags).takeIf { it != tags }?.toSaved())
+        dao.updateTags(
+            TagUpdate(
+                id = trackId,
+                title = tags.title,
+                artist = tags.artist,
+                albumArtist = tags.albumArtist,
+                album = tags.album,
+                trackNumber = tags.trackNumber,
+                discNumber = tags.discNumber,
+                year = tags.year,
+                genre = tags.genre,
+                updatedAt = System.currentTimeMillis() / 1000L,
+            ),
+        )
     }
 
     /** Edits a server track. Null in [edit] clears the field. */
