@@ -1,9 +1,13 @@
 package app.onritsu.android.ui
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
+import android.os.Build
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.LocalContentColor
@@ -71,6 +75,18 @@ internal val colors: OnritsuColors
 /** True above 860 dp: the menu stays open and the player bar is tall. */
 internal val LocalWide = staticCompositionLocalOf { false }
 
+/** Tells Android the chosen theme, so that the app also starts in it. */
+private fun Context.setNightMode(themeMode: String) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    getSystemService(UiModeManager::class.java).setApplicationNightMode(
+        when (themeMode) {
+            "dark" -> UiModeManager.MODE_NIGHT_YES
+            "light" -> UiModeManager.MODE_NIGHT_NO
+            else -> UiModeManager.MODE_NIGHT_AUTO // follows the system
+        },
+    )
+}
+
 /** Mixes the stored channels like CSS does. Compose's own lerp goes through another color space. */
 internal fun mixSrgb(from: Color, to: Color, amount: Float): Color = Color(
     red = from.red + (to.red - from.red) * amount,
@@ -85,7 +101,10 @@ private val BaseText = TextStyle(
 )
 
 @Composable
-fun OnritsuTheme(coverAccent: Int?, darkTheme: Boolean, content: @Composable () -> Unit) {
+fun OnritsuTheme(coverAccent: Int?, themeMode: String, content: @Composable () -> Unit) {
+    // Read with every theme: enableEdgeToEdge() sets the colors of the system bars again whenever it changes.
+    val systemIsDark = isSystemInDarkTheme()
+    val darkTheme = if (themeMode == "system") systemIsDark else themeMode == "dark"
     val target = Color(AccentColor.forTheme(coverAccent, darkTheme))
     val accent = remember { mutableStateOf(target) }
     LaunchedEffect(target) {
@@ -105,6 +124,7 @@ fun OnritsuTheme(coverAccent: Int?, darkTheme: Boolean, content: @Composable () 
     }
 
     val view = LocalView.current
+    LaunchedEffect(themeMode) { view.context.setNightMode(themeMode) }
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect

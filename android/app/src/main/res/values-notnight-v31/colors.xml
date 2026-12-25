@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Older versions of Android cannot be told the theme chosen in the app, so they always start dark. -->
+    <color name="window_bg">#F6F8FB</color>
+</resources>

@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.core.view.WindowCompat
 import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.player.PlaySource
@@ -22,6 +23,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
@@ -60,6 +62,39 @@ class AppTest : UiHarness() {
         launch()
         openPage("Settings")
         await("Appearance")
+    }
+
+    @Test
+    fun theThemeFollowsTheSystemUntilOneIsChosen() {
+        fun isLight() = activity.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
+        fun system(night: Boolean) {
+            RuntimeEnvironment.setQualifiers(if (night) "+night" else "+notnight")
+            activity.configurationChange()
+            settle()
+        }
+        fun choose(from: String, to: String) {
+            tap("Theme $from")
+            tap(to)
+            await("Theme $to")
+        }
+        launch()
+        openPage("Settings")
+        await("Theme System")
+        system(night = true)
+        assertFalse(isLight())
+        system(night = false)
+        assertTrue(isLight())
+        choose("System", "Dark")
+        assertFalse(isLight())
+        choose("Dark", "Light")
+        system(night = true)
+        assertTrue(isLight())
+        relaunch()
+        await("Theme Light")
+        assertTrue(isLight())
+        choose("Light", "System")
+        system(night = true)
+        assertFalse(isLight())
     }
 
     @Test

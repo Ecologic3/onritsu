@@ -50,8 +50,6 @@
   const { tab, settings } = $derived(page.route);
   const nowOpen = $derived(nav.overlay === 'now' && player.currentTrack !== null);
 
-  appearance.apply();
-
   $effect(() => {
     nav.scroller = scroller;
     nav.focusPage();
@@ -262,6 +260,7 @@
 
   onMount(() => {
     setUnauthorizedHandler(handleUnauthorized);
+    appearance.start();
     nav.start();
     void bootstrap();
     window.addEventListener('keydown', handleKeydown);
@@ -269,6 +268,7 @@
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       setUnauthorizedHandler(null);
+      appearance.stop();
       nav.stop();
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('click', handleClick);

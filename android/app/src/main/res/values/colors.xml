@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="onritsu_bg">#0C0E13</color>
+    <color name="window_bg">@color/onritsu_bg</color>
     <color name="widget_background">#141821</color>
     <color name="widget_cover">#1C2230</color>
     <color name="widget_text">#F2F4F8</color>

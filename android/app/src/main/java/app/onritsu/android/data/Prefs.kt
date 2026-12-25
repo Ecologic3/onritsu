@@ -148,9 +148,10 @@ class Prefs(context: Context) {
         get() = sp.getStringSet("read_only_libraries", emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet("read_only_libraries", value).apply()
 
+    /** "system", "dark" or "light". */
     var themeMode: String
-        get() = sp.getString("theme_mode", "dark") ?: "dark"
-        set(value) = sp.edit().putString("theme_mode", if (value == "light") "light" else "dark").apply()
+        get() = sp.getString("theme_mode", null)?.takeIf { it == "dark" || it == "light" } ?: "system"
+        set(value) = sp.edit().putString("theme_mode", value).apply()
 
     /** Names of the chosen sort orders by the key of their page. */
     var sortOrders: Map<String, String>

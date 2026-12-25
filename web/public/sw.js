@@ -3,6 +3,7 @@ const CACHE_PREFIX = 'onritsu-shell-';
 const CACHE_NAME = CACHE_PREFIX + '__BUILD__';
 const SHELL_URLS = [
   '/',
+  '/theme.js',
   '/manifest.webmanifest',
   '/icon.svg',
   '/icon-192.png',

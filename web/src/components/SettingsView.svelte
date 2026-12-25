@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type StreamQuality } from '../lib/api';
-  import { appearance } from '../lib/appearance.svelte';
+  import { appearance, type ThemeChoice } from '../lib/appearance.svelte';
   import { library, ROLES } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
   import { player } from '../lib/player.svelte';
@@ -16,7 +16,7 @@
 
   let { onPassword, onShortcuts, onSignOut }: Props = $props();
 
-  const THEMES = { dark: 'Dark', light: 'Light' };
+  const THEMES: Record<ThemeChoice, string> = { system: 'System', dark: 'Dark', light: 'Light' };
   const QUALITIES: Record<StreamQuality, string> = {
     original: 'Original',
     high: '192k Opus',
@@ -61,10 +61,10 @@
 <h2 class="heading">Appearance</h2>
 {@render row(
   'Theme',
-  THEMES[appearance.theme],
+  THEMES[appearance.choice],
   (at) =>
-    choose(at, 'Theme', Object.entries(THEMES) as Array<['dark' | 'light', string]>, appearance.theme, (t) =>
-      appearance.setTheme(t),
+    choose(at, 'Theme', Object.entries(THEMES) as Array<[ThemeChoice, string]>, appearance.choice, (t) =>
+      appearance.choose(t),
     ),
   true,
 )}

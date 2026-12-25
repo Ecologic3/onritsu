@@ -1,22 +1,42 @@
 import { BASE, mix, pickAccent, readable, shrink, toHex, type Rgb, type Theme } from './accent';
 
-const THEME_KEY = 'onritsu.theme';
+export type ThemeChoice = 'system' | Theme;
 
-function readStoredTheme(): Theme {
+const THEME_KEY = 'onritsu.theme';
+const LIGHT = '(prefers-color-scheme: light)';
+
+function readStoredChoice(): ThemeChoice {
   try {
-    return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+    const stored = localStorage.getItem(THEME_KEY);
+    return stored === 'dark' || stored === 'light' ? stored : 'system';
   } catch {
-    return 'dark';
+    return 'system';
   }
 }
 
 class Appearance {
-  theme = $state<Theme>(readStoredTheme());
+  choice = $state<ThemeChoice>(readStoredChoice());
   private cover: Rgb | null = null;
   private requestSeq = 0;
 
-  setTheme(next: Theme) {
-    this.theme = next;
+  private readonly handleSystemChange = () => this.apply();
+
+  start() {
+    window.matchMedia(LIGHT).addEventListener('change', this.handleSystemChange);
+    this.apply();
+  }
+
+  stop() {
+    window.matchMedia(LIGHT).removeEventListener('change', this.handleSystemChange);
+  }
+
+  private get theme(): Theme {
+    if (this.choice !== 'system') return this.choice;
+    return window.matchMedia(LIGHT).matches ? 'light' : 'dark';
+  }
+
+  choose(next: ThemeChoice) {
+    this.choice = next;
     try {
       localStorage.setItem(THEME_KEY, next);
     } catch {
@@ -27,12 +47,13 @@ class Appearance {
 
   apply() {
     const root = document.documentElement;
-    const accent = readable(this.cover, this.theme);
-    root.dataset.theme = this.theme;
+    const theme = this.theme;
+    const accent = readable(this.cover, theme);
+    root.dataset.theme = theme;
     root.style.setProperty('--accent', toHex(accent));
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', toHex(mix(BASE[this.theme], accent, 0.04)));
+      ?.setAttribute('content', toHex(mix(BASE[theme], accent, 0.04)));
   }
 
   /** Takes the accent from a cover, or goes back to the default without one. */

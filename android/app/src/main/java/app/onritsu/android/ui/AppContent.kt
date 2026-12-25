@@ -82,7 +82,7 @@ fun AppContent(model: MainViewModel) {
     val currentTrack by model.currentTrack.collectAsStateWithLifecycle()
     val navState = rememberSaveable(stateSaver = NavStateSaver) { mutableStateOf(NavState()) }
     var coverAccent by remember { mutableStateOf<Int?>(null) }
-    var darkTheme by remember(model.importedSettings) { mutableStateOf(model.repository.prefs.themeMode != "light") }
+    var themeMode by remember(model.importedSettings) { mutableStateOf(model.repository.prefs.themeMode) }
     var panel by rememberSaveable { mutableStateOf(PlayerPanel.NONE) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
@@ -128,7 +128,7 @@ fun AppContent(model: MainViewModel) {
         coverAccent = AccentExtractor.fromCover(context, cover)
     }
 
-    OnritsuTheme(coverAccent, darkTheme) {
+    OnritsuTheme(coverAccent, themeMode) {
         val message = remember { mutableStateOf<Notice?>(null) }
         ShowMessages(model.messages, message)
         // Takes the focus the system gives to a new window, which would otherwise go to the filter field.
@@ -152,9 +152,9 @@ fun AppContent(model: MainViewModel) {
                             shell.showNowPlaying()
                         },
                     ) {
-                        OpenPage(shell, pages, darkTheme) { isDark ->
-                            darkTheme = isDark
-                            model.repository.prefs.themeMode = if (isDark) "dark" else "light"
+                        OpenPage(shell, pages, themeMode) { chosen ->
+                            themeMode = chosen
+                            model.repository.prefs.themeMode = chosen
                         }
                     }
                 }
@@ -166,10 +166,10 @@ fun AppContent(model: MainViewModel) {
 }
 
 @Composable
-private fun OpenPage(shell: Shell, pages: SaveableStateHolder, darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
+private fun OpenPage(shell: Shell, pages: SaveableStateHolder, themeMode: String, onThemeChange: (String) -> Unit) {
     val entry = shell.nav.entry
     pages.SaveableStateProvider(entry.id) {
-        PageContent(shell, entry, darkTheme, onThemeChange)
+        PageContent(shell, entry, themeMode, onThemeChange)
     }
 }
 

@@ -44,7 +44,7 @@ import app.onritsu.android.data.resultOf
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 
-private val THEMES = listOf(true to "Dark", false to "Light")
+private val THEMES = listOf("system" to "System", "dark" to "Dark", "light" to "Light")
 private val QUALITIES = listOf("original" to "Original", "high" to "192k Opus", "medium" to "128k Opus", "low" to "64k Opus")
 
 @Composable
@@ -56,10 +56,10 @@ private fun SettingsFrame(shell: Shell, entry: NavEntry, content: @Composable Co
 }
 
 @Composable
-internal fun SettingsPage(shell: Shell, entry: NavEntry, darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
+internal fun SettingsPage(shell: Shell, entry: NavEntry, themeMode: String, onThemeChange: (String) -> Unit) {
     SettingsFrame(shell, entry) {
         SectionHeading("Appearance")
-        ChoiceRow("Theme", THEMES, darkTheme, onThemeChange)
+        ChoiceRow("Theme", THEMES, themeMode, onThemeChange)
         PlaybackSettings(shell.model)
         DiscordSettings(shell.model)
         ServerSettings(shell)

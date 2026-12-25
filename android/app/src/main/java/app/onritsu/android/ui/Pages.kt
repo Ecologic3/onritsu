@@ -18,7 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
-internal fun PageContent(shell: Shell, entry: NavEntry, darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
+internal fun PageContent(shell: Shell, entry: NavEntry, themeMode: String, onThemeChange: (String) -> Unit) {
     val model = shell.model
     when (val page = entry.page) {
         Page.Fixed.ALL -> StoredSongs(shell, entry, model.allTracks)
@@ -33,7 +33,7 @@ internal fun PageContent(shell: Shell, entry: NavEntry, darkTheme: Boolean, onTh
         Page.Fixed.FOLDERS -> FoldersPage(shell, entry)
         Page.Fixed.ADD -> AddMusicPage(shell, entry)
         Page.Fixed.STATS -> StatsPage(shell, entry)
-        Page.Fixed.SETTINGS -> SettingsPage(shell, entry, darkTheme, onThemeChange)
+        Page.Fixed.SETTINGS -> SettingsPage(shell, entry, themeMode, onThemeChange)
         Page.Fixed.LIBRARIES -> LibrariesPage(shell, entry)
         Page.Fixed.STATUS -> StatusPage(shell, entry)
         Page.Fixed.SIGN_IN -> SignInPage(shell, entry)

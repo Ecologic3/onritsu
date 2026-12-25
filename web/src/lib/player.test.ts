@@ -137,6 +137,7 @@ beforeEach(() => {
   vi.stubGlobal('Audio', FakeAudio);
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('window', globalThis);
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('addEventListener', (type: string, run: () => void) => listeners.set(type, run));
   vi.stubGlobal('removeEventListener', () => {});
   vi.stubGlobal('navigator', {});
