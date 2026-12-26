@@ -192,7 +192,7 @@ private fun TopRow(shell: Shell, track: TrackEntity) {
     val name = shell.playlists?.firstOrNull { Page.Playlist(it.id).key == source?.key }?.name ?: source?.name ?: Page.Fixed.QUEUE.label
     Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(Glyph.DOWN, "Close", onClick = shell::back, tint = colors.text)
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
             Line("Playing from", size = 13.sp, color = colors.muted, align = TextAlign.Center)
             Line(name, weight = FontWeight.Medium, align = TextAlign.Center)
         }

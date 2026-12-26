@@ -290,7 +290,14 @@ internal fun SettingRow(
     Row(
         modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                } else {
+                    // A screen reader says the label and the value in one go.
+                    Modifier.semantics(mergeDescendants = true) {}
+                },
+            )
             .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else DISABLED)
             .padding(start = sides, end = if (trailing == null) sides else sides - TEXT_ACTION_SIDES),
