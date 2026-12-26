@@ -8,6 +8,8 @@ const SNAPSHOT = '/keep/snapshot';
 const FILES = '/keep/files';
 /** The id of the user whose songs are kept. */
 const USER_KEY = 'onritsu.keep';
+/** Set while songs may also come over mobile data. */
+const MOBILE_KEY = 'onritsu.keep.mobile';
 const PARALLEL = 3;
 const SAVE_EVERY = 10;
 const MIN_AGE_MS = 60_000;
@@ -22,18 +24,18 @@ interface Kept {
 }
 type Files = Record<string, Kept>;
 
-function readUser(): string | null {
+function readKey(key: string): string | null {
   try {
-    return localStorage.getItem(USER_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function writeUser(id: string | null) {
+function writeKey(key: string, value: string | null) {
   try {
-    if (id) localStorage.setItem(USER_KEY, id);
-    else localStorage.removeItem(USER_KEY);
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
   } catch {
     // Without storage it lasts until the page is loaded again.
   }
@@ -50,16 +52,15 @@ const write = (cache: Cache, key: string, value: unknown) => cache.put(key, new 
 const songPath = (id: string) => `/api/v1/tracks/${encodeURIComponent(id)}`;
 const coverPath = (id: string, hash: string) => `${songPath(id)}/cover?v=${encodeURIComponent(hash)}`;
 
-function isMetered(): boolean {
-  const { connection } = navigator as Navigator & { connection?: { type?: string; saveData?: boolean } };
-  return connection?.type === 'cellular' || connection?.saveData === true;
-}
+const connection = () =>
+  (navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }).connection;
 
 const isFull = (err: unknown) => err instanceof DOMException && err.name === 'QuotaExceededError';
 
 /** Keeps every song of the server on this device, also those that are added later. */
 class Keep {
   isOn = $state(false);
+  onMobileData = $state(readKey(MOBILE_KEY) !== null);
   /** How many songs are here while the rest is downloaded. */
   progress = $state.raw<{ done: number; total: number } | null>(null);
 
@@ -77,9 +78,19 @@ class Keep {
     return import.meta.env.PROD && 'caches' in window && 'serviceWorker' in navigator;
   }
 
+  /** Only browsers on phones say whether it is mobile data. */
+  get knowsMobileData(): boolean {
+    return connection()?.type !== undefined;
+  }
+
+  private get waitsForWifi(): boolean {
+    const network = connection();
+    return !this.onMobileData && (network?.type === 'cellular' || network?.saveData === true);
+  }
+
   /** Lets the lists open without the server. */
   async open() {
-    if (!this.isPossible || !readUser()) return;
+    if (!this.isPossible || !readKey(USER_KEY)) return;
     const known = await caches
       .open(CACHE)
       .then((cache) => read<Snapshot>(cache, SNAPSHOT))
@@ -103,6 +114,7 @@ class Keep {
 
   /** Another tab turned it on or off. */
   private handleStorage = (e: StorageEvent) => {
+    if (e.key === MOBILE_KEY) this.onMobileData = e.newValue !== null;
     if (e.key !== USER_KEY || !this.user) return;
     this.isOn = e.newValue === this.user.id;
     if (this.isOn) {
@@ -116,7 +128,7 @@ class Keep {
   start(user: UserInfo) {
     if (!this.isPossible) return;
     this.user = user;
-    this.isOn = readUser() === user.id;
+    this.isOn = readKey(USER_KEY) === user.id;
     // Also what is left of another user.
     if (!this.isOn) void this.forget();
     this.timer = window.setInterval(() => void this.sync(0), SYNC_MS);
@@ -135,7 +147,7 @@ class Keep {
 
   /** Removes everything from this device. */
   async forget() {
-    writeUser(null);
+    writeKey(USER_KEY, null);
     setOffline(null);
     this.running?.abort();
     await caches.delete(CACHE).catch(() => {});
@@ -146,13 +158,19 @@ class Keep {
     if (!this.user) return;
     this.isOn = isOn;
     if (!isOn) return this.forget();
-    writeUser(this.user.id);
+    writeKey(USER_KEY, this.user.id);
     this.fullReported = false;
     // Otherwise the browser may delete the songs when the disk gets full.
     void navigator.storage?.persist?.().catch(() => {});
-    if (isMetered()) ui.say('Waiting for Wi-Fi');
+    if (this.waitsForWifi) ui.say('Waiting for Wi-Fi');
     this.asked = true;
     await this.sync(0);
+  }
+
+  async setMobileData(isOn: boolean) {
+    this.onMobileData = isOn;
+    writeKey(MOBILE_KEY, isOn ? '1' : null);
+    if (isOn) await this.sync(0);
   }
 
   private tellWorker() {
@@ -241,7 +259,7 @@ class Keep {
 
   private async fetchSongs(cache: Cache, known: Snapshot, files: Files, asked: boolean, signal: AbortSignal) {
     const waiting = known.tracks.filter((t) => files[t.id]?.size !== t.file_size || files[t.id].cover !== t.cover_hash);
-    if ((waiting.length === 0 && !asked) || isMetered()) return;
+    if ((waiting.length === 0 && !asked) || this.waitsForWifi) return;
 
     const total = known.tracks.length;
     let done = total - waiting.length;
@@ -249,7 +267,7 @@ class Keep {
     let reason: unknown = null;
     this.progress = { done, total };
     const work = async () => {
-      while (waiting.length > 0 && !isMetered()) {
+      while (waiting.length > 0 && !this.waitsForWifi) {
         const track = waiting.shift()!;
         try {
           await this.fetchSong(cache, track, files[track.id], signal);

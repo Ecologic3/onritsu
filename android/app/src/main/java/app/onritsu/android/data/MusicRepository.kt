@@ -203,7 +203,7 @@ class MusicRepository(
         },
         transfer = {
             // It can have been asked for since it was queued.
-            if (it.isAutomatic && isNetworkMetered() && it.track.id !in wantedDownloads.all()) throw WaitingForWifiException()
+            if (it.isAutomatic && waitsForWifi() && it.track.id !in wantedDownloads.all()) throw WaitingForWifiException()
             offline.download(it.track)
             wantedDownloads.remove(listOf(it.track.id))
         },
@@ -225,14 +225,16 @@ class MusicRepository(
         onItemFailed = { item, error ->
             setUploadState(item, UploadState.FAILED, uploadError(error))
             context.releaseReadAccess(item.uri)
-            // After a lost connection the next sync tries it again.
-            if (item.newSongId != null && !error.isTransient()) {
+            // After a lost connection, or without Wi-Fi, a later sync tries it again.
+            if (item.newSongId != null && !error.isTransient() && error !is WaitingForWifiException) {
                 newSongs.remove(listOf(item.newSongId))
                 report("${item.name}: ${uploadError(error)}")
             }
         },
         onBatchDone = { finishUploads() },
         transfer = { item ->
+            // The Wi-Fi can have gone since it was queued.
+            if (item.newSongId != null && waitsForWifi()) throw WaitingForWifiException()
             setUploadState(item, UploadState.UPLOADING)
             setUploadState(item, upload(item))
             context.releaseReadAccess(item.uri)
@@ -430,6 +432,8 @@ class MusicRepository(
     private fun isNetworkMetered(): Boolean =
         context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
 
+    private fun waitsForWifi(): Boolean = !prefs.syncOnMobileData && isNetworkMetered()
+
     suspend fun scanLocalLibrary(): Int = toTheEnd {
         _foldersWithoutAccess.value = withContext(Dispatchers.IO) { scanner.withoutAccess(prefs.localFolderUris) }
         resultOf { localLibrary.scan(prefs.localFolderUris).also { linkTwins() } }
@@ -455,7 +459,7 @@ class MusicRepository(
         }
         prefs.readOnlyLibraries = outcome.readOnlyLibraries
         pushAll()
-        if (!prefs.keepAll || !isNetworkMetered()) {
+        if (!prefs.keepAll || !waitsForWifi()) {
             enqueueUnlessCancelled {
                 withContext(Dispatchers.IO) { dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) } }
                     .map { DownloadItem(it, isAutomatic = prefs.keepAll) }
@@ -487,7 +491,7 @@ class MusicRepository(
 
     /** What is not on this phone yet although all songs are to be kept on it. */
     private suspend fun songsToKeep(): List<TrackEntity> {
-        if (!prefs.keepAll || isKeepAllPaused || isNetworkMetered()) return emptyList()
+        if (!prefs.keepAll || isKeepAllPaused || waitsForWifi()) return emptyList()
         return dao.getTracksBySource("remote").filter { it.isDownloadable }
     }
 
@@ -691,7 +695,7 @@ class MusicRepository(
     /** Sends the songs that were fetched on this phone into a library of this user, never into somebody else's. */
     private suspend fun uploadNewSongs(ownLibraries: List<LibraryRecordDto>) {
         val waiting = newSongs.all()
-        if (waiting.isEmpty() || isNetworkMetered()) return
+        if (waiting.isEmpty() || waitsForWifi()) return
         val songs = if (ownLibraries.isEmpty()) emptyList() else waiting.chunked(MAX_SQL_IDS).flatMap { dao.getTracksByIds(it) }
         // The server can have got the song in another way by now.
         val open = songs.filter { it.twinId == null && it.missingSince == null }
@@ -762,11 +766,17 @@ class MusicRepository(
         if (!isOn) return cancelDownloads()
         isKeepAllPaused = false
         isStorageReported = false
-        if (isNetworkMetered()) report(WaitingForWifiException().readableMessage(), isError = false)
+        if (waitsForWifi()) report(WaitingForWifiException().readableMessage(), isError = false)
         appScope.launch {
             if (songsToKeep().isNotEmpty()) downloadsRequested.set(true)
             if (resumeDownloads()) TransferJobService.schedule(context)
         }
+    }
+
+    fun setSyncOnMobileData(isOn: Boolean) {
+        prefs.syncOnMobileData = isOn
+        KeepJobService.changeNetwork(context)
+        if (isOn) appScope.launch { syncFromServer() }
     }
 
     fun cancelDownloads() = synchronized(downloadQueue) {

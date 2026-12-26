@@ -139,6 +139,7 @@ private fun ServerSettings(shell: Shell) {
     var syncing by remember { mutableStateOf(false) }
     var keepAll by remember { mutableStateOf(repository.prefs.keepAll) }
     var uploadNew by remember { mutableStateOf(repository.prefs.uploadNewSongs) }
+    var mobileData by remember { mutableStateOf(repository.prefs.syncOnMobileData) }
     LaunchedEffect(sessionExpired) {
         if (sessionExpired) return@LaunchedEffect
         repository.fetchServerLibraries().onSuccess { libraries = "${it.size}" }
@@ -164,6 +165,11 @@ private fun ServerSettings(shell: Shell) {
             repository.setUploadNewSongs(it)
         })
     }
+    val syncsSongs = keepAll || (uploadNew && repository.phoneSource != null)
+    SwitchRow("Sync songs over mobile data", checked = mobileData, enabled = syncsSongs, onCheckedChange = {
+        mobileData = it
+        repository.setSyncOnMobileData(it)
+    })
     SettingRow(Page.Fixed.LIBRARIES.label, value = libraries, onClick = { shell.open(Page.Fixed.LIBRARIES) })
     SettingRow(Page.Fixed.STATUS.label, value = version, onClick = { shell.open(Page.Fixed.STATUS) })
 

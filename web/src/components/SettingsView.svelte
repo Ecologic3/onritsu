@@ -112,6 +112,14 @@
     value={keep.progress ? `${keep.progress.done} / ${keep.progress.total}` : undefined}
     onChange={(on) => void keep.set(on)}
   />
+  {#if keep.knowsMobileData}
+    <SwitchRow
+      label="Sync songs over mobile data"
+      checked={keep.onMobileData}
+      disabled={!keep.isOn}
+      onChange={(on) => void keep.setMobileData(on)}
+    />
+  {/if}
 {/if}
 {@render link('Libraries', library.loaded ? String(library.libraries.length) : '', 'libraries')}
 {@render link('Server status', version, 'status')}

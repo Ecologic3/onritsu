@@ -3,13 +3,14 @@
     label: string;
     checked: boolean;
     value?: string;
+    disabled?: boolean;
     onChange: (checked: boolean) => void;
   }
 
-  let { label, checked, value, onChange }: Props = $props();
+  let { label, checked, value, disabled = false, onChange }: Props = $props();
 </script>
 
-<button class="entry" role="switch" aria-checked={checked} onclick={() => onChange(!checked)}>
+<button class="entry" role="switch" aria-checked={checked} {disabled} onclick={() => onChange(!checked)}>
   <span class="grow">{label}</span>
   {#if value}<span class="value num">{value}</span>{/if}
   <span class="switch"></span>

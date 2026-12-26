@@ -135,6 +135,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("upload_new_songs", true)
         set(value) = sp.edit().putBoolean("upload_new_songs", value).apply()
 
+    /** What the app transfers by itself does not wait for Wi-Fi. */
+    var syncOnMobileData: Boolean
+        get() = sp.getBoolean("sync_on_mobile_data", false)
+        set(value) = sp.edit().putBoolean("sync_on_mobile_data", value).apply()
+
     var autoUpdate: Boolean
         get() = sp.getBoolean("auto_update", true)
         set(value) = sp.edit().putBoolean("auto_update", value).apply()

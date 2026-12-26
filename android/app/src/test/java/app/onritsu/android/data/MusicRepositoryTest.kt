@@ -3,6 +3,7 @@ package app.onritsu.android.data
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import app.onritsu.android.data.local.LocalTagEdit
 import kotlinx.coroutines.Dispatchers
@@ -323,6 +324,35 @@ class MusicRepositoryTest : AndroidDataTest() {
         listening.cancel()
     }
 
+    @Test
+    fun songsAreSyncedOverMobileDataWhenThatIsAllowed() = runBlocking {
+        val jobs = context.getSystemService(JobScheduler::class.java)
+        fun waitsForWifi() =
+            jobs.getPendingJob(1_800_000_003)!!.requiredNetwork!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        network(isWifi = false)
+        signIn()
+        repository.setKeepAll(true)
+        val song = File(context.filesDir, "imported_audio/Copper.mp3").apply { parentFile!!.mkdirs() }.apply { writeText("copper") }
+        repository.addStored(Uri.fromFile(song))
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertEquals(emptySet<String>(), kept())
+        assertEquals(0, server.uploads)
+        assertTrue(waitsForWifi())
+
+        repository.setSyncOnMobileData(true)
+        awaitKept("a", "b", "c")
+        withTimeout(10_000L) { while (server.uploads != 1) delay(20) }
+        assertFalse(waitsForWifi())
+
+        repository.setSyncOnMobileData(false)
+        assertTrue(waitsForWifi())
+        server.tracks["d"] = FakeServer.Track("d")
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertFalse("d" in kept())
+    }
+
     private fun fileRequests() = server.requests.count { it.endsWith("/file") }
 
     private suspend fun keepAllOf(count: Int) {
@@ -490,6 +520,27 @@ class MusicRepositoryTest : AndroidDataTest() {
         repository.syncFromServer().getOrThrow()
         delay(200)
         assertEquals(2, server.uploads)
+    }
+
+    @Test
+    fun aSongIsNotSentOverMobileDataWhenTheWifiGoesMeanwhile() = runBlocking {
+        network(isWifi = true)
+        signIn()
+        server.onRequest = { if (it.endsWith("/upload")) network(isWifi = false) }
+        server.answer = { if (it.endsWith("/upload")) 503 to "{}" else null }
+        val song = File(context.filesDir, "imported_audio/Copper.mp3").apply { parentFile!!.mkdirs() }.apply { writeText("copper") }
+        val id = repository.addStored(Uri.fromFile(song))!!
+        withTimeout(5_000L) { while (server.requests.none { it.endsWith("/upload") }) delay(20) }
+        server.answer = { null }
+
+        // The next attempt is due after two seconds.
+        withTimeout(10_000L) { repository.uploads.first { !it.isActive } }
+        assertEquals(0, server.uploads)
+        assertEquals(setOf(id), WaitingSongs(context, WaitingSongs.UPLOADS).all())
+        server.onRequest = {}
+        network(isWifi = true)
+        repository.syncFromServer().getOrThrow()
+        withTimeout(10_000L) { while (server.uploads != 1 || repository.hasServerWork()) delay(20) }
     }
 
     @Test

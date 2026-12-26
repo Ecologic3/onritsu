@@ -108,6 +108,21 @@ it('keeps all songs and removes them again', async () => {
   expect(stores.has('onritsu-keep')).toBe(false);
 });
 
+it('waits for Wi-Fi unless mobile data is allowed', async () => {
+  expect(keep.knowsMobileData).toBe(false);
+  Object.assign(navigator, { connection: { type: 'cellular' } });
+  expect(keep.knowsMobileData).toBe(true);
+  await keep.set(true);
+  expect(files()).toBe(0);
+  expect(ui.message?.text).toBe('Waiting for Wi-Fi');
+  await keep.setMobileData(true);
+  expect(kept()).toHaveLength(8);
+  await keep.setMobileData(false);
+  songs = [...songs, { id: 't8', file_size: 3, cover_hash: null } as Track];
+  await keep.sync(0);
+  expect(kept()).toHaveLength(8);
+});
+
 it('goes on after a song that is missing or breaks off', async () => {
   const broken = () => new Response(new ReadableStream({ start: (c) => c.error(new TypeError('broken')) }));
   file = (id) => {

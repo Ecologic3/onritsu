@@ -10,6 +10,7 @@ import android.content.Context
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import app.onritsu.android.data.Prefs
 import app.onritsu.android.data.isTransient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-/** A few times a day, on Wi-Fi: saves what is new on the server while all songs are to be kept on this phone. */
+/** A few times a day, on Wi-Fi unless mobile data is allowed: saves what is new on the server while all songs are to be kept on this phone. */
 @SuppressLint("SpecifyJobSchedulerIdRange")
 class KeepJobService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -65,9 +66,18 @@ class KeepJobService : JobService() {
             }
         }
 
-        /** As soon as there is Wi-Fi, for songs that were interrupted. */
+        /** As soon as there is a network for them, for songs that were interrupted. */
         fun goOn(context: Context) = schedule(context, GO_ON_JOB_ID) {
             setBackoffCriteria(TimeUnit.MINUTES.toMillis(1), JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+        }
+
+        /** Mobile data was allowed or not any more. A job keeps the network that it was scheduled with. */
+        fun changeNetwork(context: Context) {
+            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+            val (isOn, goesOn) = listOf(JOB_ID, GO_ON_JOB_ID).map { scheduler.getPendingJob(it) != null }
+            update(context, isOn = false)
+            if (isOn) update(context, isOn = true)
+            if (goesOn) goOn(context)
         }
 
         private fun schedule(context: Context, id: Int, whenever: JobInfo.Builder.() -> Unit) {
@@ -76,14 +86,15 @@ class KeepJobService : JobService() {
             if (scheduler.getPendingJob(id) != null) return
             val builder = JobInfo.Builder(id, ComponentName(context, KeepJobService::class.java)).setPersisted(true)
             builder.whenever()
+            val isMobileDataAllowed = Prefs(context).syncOnMobileData
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-                builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                builder.setRequiredNetworkType(if (isMobileDataAllowed) JobInfo.NETWORK_TYPE_ANY else JobInfo.NETWORK_TYPE_UNMETERED)
             } else {
                 // The server can be behind a VPN.
                 val network = NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                if (!isMobileDataAllowed) network.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 builder.setRequiredNetwork(network.build())
             }
             scheduler.schedule(builder.build())

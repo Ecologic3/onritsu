@@ -54,7 +54,7 @@ class TransferJobService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         work?.cancel()
         isRunning = false
-        // This one also runs on mobile data, so it is not for songs that are only to be kept.
+        // This one always runs on mobile data too, so it is not for songs that are only to be kept.
         if (repository.hasUnfinishedKeeping()) KeepJobService.goOn(this)
         return repository.hasUnfinishedDownloads()
     }
