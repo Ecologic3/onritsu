@@ -498,9 +498,12 @@ internal fun AppDialog(
     sides: Dp = 20.dp,
     content: @Composable (ColumnScope.() -> Unit)? = null,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // Since Android 15 the window is not made smaller for the keyboard any more, and the buttons would be behind it.
+    val properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    Dialog(onDismissRequest = onDismiss, properties = properties) {
         Column(
             Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(20.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
