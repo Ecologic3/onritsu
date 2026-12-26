@@ -36,7 +36,7 @@ Both apps look the same and use the same library, playlists, favorites and stats
 
 The Android app and the server for x86-64 and ARM64 Linux are on the [releases page](https://github.com/Ecologic3/onritsu/releases), the server also comes as a Docker image. [Self-Hosting](docs/SELF_HOSTING.md) has the setup, reverse proxies, settings and backups.
 
-To build the server yourself you need a current stable Rust, Node.js 22 with `npm`, and `ffmpeg` and `ffprobe` on `PATH` (loudness, waveforms, transcoding). A server you built does not update itself.
+To build the server yourself you need a current stable Rust, Node.js 26 with `npm`, and `ffmpeg` and `ffprobe` on `PATH` (loudness, waveforms, transcoding). A server you built does not update itself.
 
 ```bash
 npm --prefix web ci && npm --prefix web run build
