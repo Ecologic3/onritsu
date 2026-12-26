@@ -49,6 +49,7 @@ private val QUALITIES = listOf("original" to "Original", "high" to "192k Opus", 
 
 @Composable
 private fun SettingsFrame(shell: Shell, entry: NavEntry, content: @Composable ColumnScope.() -> Unit) {
+private val CROSSFADES = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12).map { it to if (it == 0) "Off" else "$it s" }
     Column(Modifier.fillMaxSize()) {
         PageHeader(shell, entry, (entry.page as Page.Fixed).label)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
@@ -101,6 +102,7 @@ private fun PlaybackSettings(model: MainViewModel) {
     SwitchRow("Even volume", checked = state.evenVolume, onCheckedChange = model.playback::setEvenVolume)
     SwitchRow("Online lyrics (LRCLIB)", checked = onlineLyrics, onCheckedChange = {
         onlineLyrics = it
+    ChoiceRow("Crossfade", CROSSFADES, state.crossfadeSecs, onChoose = model.playback::setCrossfade)
         prefs.allowLrclib = it
         model.playback.reloadLyrics()
     })

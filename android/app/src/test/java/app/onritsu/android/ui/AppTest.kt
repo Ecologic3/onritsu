@@ -74,6 +74,7 @@ class AppTest : UiHarness() {
         openPage("Settings")
         tap("Keep all songs on this phone")
         assertTrue(app.repository.prefs.keepAll)
+        scroll(200f)
         tap("Sync songs over mobile data")
         assertTrue(app.repository.prefs.syncOnMobileData)
         openPage("All songs")

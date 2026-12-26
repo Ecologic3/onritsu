@@ -70,6 +70,7 @@ data class PlaybackUiState(
     val shuffle: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val speed: Float = 1.0f,
+    val crossfadeSecs: Int = 0,
     val evenVolume: Boolean = true,
     val eqEnabled: Boolean = false,
     val eqBands: List<EqBandInfo> = emptyList(),
@@ -106,7 +107,7 @@ class PlaybackManager(
     private val context: Context,
     private val repository: MusicRepository,
 ) {
-    private class Host(val service: OnritsuPlaybackService, val player: ExoPlayer)
+    private class Host(val service: OnritsuPlaybackService, val player: ExoPlayer, val crossfade: Crossfade)
 
     private data class NowPlaying(
         val track: TrackEntity?,
@@ -129,6 +130,7 @@ class PlaybackManager(
             shuffle = store.shuffle,
             repeatMode = store.repeatMode,
             speed = repository.prefs.playbackSpeed,
+            crossfadeSecs = repository.prefs.crossfadeSecs,
             evenVolume = repository.prefs.evenVolume,
             eqEnabled = repository.prefs.eqEnabled,
         ),
@@ -158,6 +160,9 @@ class PlaybackManager(
     /** Where a stream that cannot seek yet has to go. Shown as the position until it is there. */
     private var pendingSeekMs: Long? = null
     private var isReloading = false
+
+    /** What Even Volume makes of the current song. */
+    private var songVolume = 1f
     private var visibleActivities = 0
 
     /** The last track of the round for which [planNextRound] has chosen. */
@@ -221,6 +226,11 @@ class PlaybackManager(
                 }
             }
         }
+        scope.launch {
+            combine(audible, _state.map { it.crossfadeSecs > 0 }) { playing, isOn -> playing && isOn }
+                .distinctUntilChanged()
+                .collectLatest { while (it) delay(crossfadeWhenDue()) }
+        }
         scope.launch { repository.replacedTracks.collect { replaceTracks(it) } }
         scope.launch {
             nowPlaying.filterNotNull().collect {
@@ -253,6 +263,7 @@ class PlaybackManager(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val player = player ?: return
             if (mediaItem == null || isReloading) return
+            host.value?.crossfade?.end()
             val index = player.currentMediaItemIndex
             val completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
@@ -260,12 +271,7 @@ class PlaybackManager(
             if (completed || queue.entries.getOrNull(index)?.uid != heardEntry?.uid) {
                 flushPlay(completed = completed, skipped = !completed)
             }
-            if (index == 0 && queue.currentIndex > 0 && queue.currentIndex == queue.entries.lastIndex) {
-                startNewRound(player)
-            } else {
-                setQueue(queue.withCurrent(index))
-            }
-            beginTrack()
+            arriveAt(player, index)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -340,6 +346,9 @@ class PlaybackManager(
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
+                runCrossfade(player)
+            }
             if (isLoaded && events.containsAny(
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED,
@@ -354,21 +363,30 @@ class PlaybackManager(
     // Service and connection
 
     internal fun bindService(service: OnritsuPlaybackService, player: ExoPlayer) {
+        setUp(player)
+        isLoaded = false
+        val crossfade = Crossfade(
+            scope = scope,
+            newPlayer = { service.newPlayer().also { effects.attach(it.audioSessionId) } },
+            onLevelChanged = ::applyVolume,
+        )
+        host.value = Host(service, player, crossfade)
+        attachEffects(player.audioSessionId)
+    }
+
+    private fun setUp(player: ExoPlayer) {
         // The queue is shuffled by itself, so the player must play it in order: shuffling twice
         // would break "Play next" and the visible order.
-        player.setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(0))
+        player.setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(player.mediaItemCount))
         player.shuffleModeEnabled = queue.shuffle
         player.repeatMode = _state.value.repeatMode.toPlayerMode()
         player.playbackParameters = PlaybackParameters(_state.value.speed)
         player.pauseAtEndOfMediaItems = _state.value.sleepEndOfTrack
         player.addListener(listener)
-        isLoaded = false
-        host.value = Host(service, player)
-        attachEffects(player.audioSessionId)
     }
 
     internal fun unbindService() {
-        val player = host.value?.player ?: return
+        val (player, crossfade) = host.value?.let { it.player to it.crossfade } ?: return
         listenClock.pause()
         healthClock.pause()
         if (isLoaded) {
@@ -378,6 +396,7 @@ class PlaybackManager(
         retryJob?.cancel()
         cancelPendingSeek()
         player.removeListener(listener)
+        crossfade.release()
         audible.value = false
         isLoaded = false
         host.value = null
@@ -536,6 +555,7 @@ class PlaybackManager(
         cancelPendingSeek()
         isLoaded = false
         host.value?.player?.pause()
+        host.value?.crossfade?.reset()
         playWhenLoaded = true
         _position.value = PlaybackPosition(positionMs, current.track.durationMs)
         setPlaying(true)
@@ -644,6 +664,7 @@ class PlaybackManager(
         val player = host.value?.player
         isLoaded = false
         player?.pause()
+        host.value?.crossfade?.reset()
         cancelPendingSeek()
         val start = if (songs.isShuffled) songs.tracks.indices.random() else songs.index
         setQueue(PlayQueue.of(songs.tracks, start, queue.shuffle || songs.isShuffled))
@@ -660,6 +681,16 @@ class PlaybackManager(
     }
 
     // Track changes
+
+    /** [player] went on to another song by itself. */
+    private fun arriveAt(player: ExoPlayer, index: Int) {
+        if (index == 0 && queue.currentIndex > 0 && queue.currentIndex == queue.entries.lastIndex) {
+            startNewRound(player)
+        } else {
+            setQueue(queue.withCurrent(index))
+        }
+        beginTrack()
+    }
 
     private fun beginTrack() {
         cancelPendingSeek()
@@ -692,8 +723,8 @@ class PlaybackManager(
         applyOutput()
     }
 
-    private fun flushPlay(completed: Boolean, skipped: Boolean) {
-        val heardMs = listenClock.take()
+    private fun flushPlay(completed: Boolean, skipped: Boolean, stillHeardMs: Long = 0L) {
+        val heardMs = listenClock.take() + stillHeardMs
         val started = startedAtSec
         startedAtSec = nowSec()
         store.clearHeard()
@@ -935,6 +966,7 @@ class PlaybackManager(
         listenClock.pause()
         isLoaded = false
         host.value?.let { host ->
+            host.crossfade.reset()
             host.player.pause()
             host.player.stop()
             host.player.clearMediaItems()
@@ -1299,6 +1331,51 @@ class PlaybackManager(
         withTimeoutOrNull(ENCODE_WAIT_MS) { EncodedStream.awaitWholeFile(repository.api.httpClient, uri) }
     }
 
+    // Crossfade
+
+    /** Gets the next song ready, and lets it in when the current one is about to end. Returns when to look again. */
+    private fun crossfadeWhenDue(): Long {
+        val host = host.value ?: return CROSSFADE_TICK_MS
+        val player = player ?: return CROSSFADE_TICK_MS
+        val state = _state.value
+        val next = player.nextMediaItemIndex
+        val durationMs = player.duration.takeIf { it > 0L } ?: state.currentTrack?.durationMs ?: 0L
+        val restMs = ((durationMs - player.currentPosition) / state.speed).toLong()
+        if (next == C.INDEX_UNSET || restMs !in MIN_CROSSFADE_MS..CROSSFADE_PRELOAD_MS || pendingSeekMs != null ||
+            state.repeatMode == RepeatMode.ONE || state.sleepEndOfTrack || host.crossfade.isRunning
+        ) {
+            return CROSSFADE_TICK_MS
+        }
+        host.crossfade.prepare(player.getMediaItemAt(next))
+        val waitMs = restMs - state.crossfadeSecs * 1_000L
+        if (waitMs > 0L) return waitMs.coerceAtMost(CROSSFADE_TICK_MS)
+        if (host.crossfade.isPrepared) startCrossfade(host, next, restMs)
+        return CROSSFADE_RETRY_MS
+    }
+
+    /** The next song takes over, with a player of its own. The rest of the current one is still heard. */
+    private fun startCrossfade(host: Host, index: Int, restMs: Long) {
+        host.player.removeListener(listener)
+        val player = host.crossfade.start(host.player, restMs)
+        setUp(player)
+        this.host.value = Host(host.service, player, host.crossfade)
+        flushPlay(completed = true, skipped = false, stillHeardMs = restMs)
+        arriveAt(player, index)
+        player.play()
+        host.service.show(player)
+        runCrossfade(player)
+    }
+
+    private fun runCrossfade(player: Player) {
+        val isPlaying = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        host.value?.crossfade?.run(isPlaying)
+    }
+
+    fun setCrossfade(secs: Int) {
+        repository.prefs.crossfadeSecs = secs
+        _state.update { it.copy(crossfadeSecs = repository.prefs.crossfadeSecs) }
+    }
+
     // Sound
 
     private fun attachEffects(audioSessionId: Int) {
@@ -1310,13 +1387,20 @@ class PlaybackManager(
     /** Sets the Even Volume gain for the current track and keeps Wi-Fi awake only for streams. */
     private fun applyOutput() {
         val player = host.value?.player ?: return
-        player.volume = effects.applyGain(queue.current?.track?.replayGainDb?.takeIf { _state.value.evenVolume })
+        val gainDb = queue.current?.track?.replayGainDb?.takeIf { _state.value.evenVolume }
+        songVolume = effects.applyGain(player.audioSessionId, gainDb)
+        applyVolume()
         val upcoming = listOf(player.currentMediaItemIndex, player.nextMediaItemIndex)
             .filter { it in 0 until player.mediaItemCount }
             .map { player.getMediaItemAt(it).localConfiguration?.uri?.scheme }
         player.setWakeMode(
             if (upcoming.any { it == "http" || it == "https" }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL,
         )
+    }
+
+    private fun applyVolume() {
+        val host = host.value ?: return
+        host.player.volume = songVolume * host.crossfade.level
     }
 
     fun setSpeed(raw: Float) {
@@ -1355,6 +1439,7 @@ class PlaybackManager(
         val prefs = repository.prefs
         effects.restoreLevels(prefs.eqBandLevelsMb)
         _state.update { it.copy(eqBands = effects.bands) }
+        setCrossfade(prefs.crossfadeSecs)
         setEvenVolume(prefs.evenVolume)
         setSpeed(prefs.playbackSpeed)
         setEqEnabled(prefs.eqEnabled)
@@ -1416,6 +1501,10 @@ class PlaybackManager(
         private const val RELEASE_DELAY_MS = 5_000L
         private const val CONNECT_TIMEOUT_MS = 10_000L
         private const val ENCODE_WAIT_MS = 8_000L
+        private const val CROSSFADE_TICK_MS = 1_000L
+        private const val CROSSFADE_RETRY_MS = 100L
+        private const val CROSSFADE_PRELOAD_MS = 20_000L
+        private const val MIN_CROSSFADE_MS = 300L
         private const val WAVEFORM_ATTEMPTS = 3
         private const val WAVEFORM_RETRY_MS = 15_000L
         private const val SMALL_QUEUE = 100

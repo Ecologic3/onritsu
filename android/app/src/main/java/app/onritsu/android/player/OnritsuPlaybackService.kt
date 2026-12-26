@@ -9,7 +9,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.service.media.MediaBrowserService
 import android.view.KeyEvent
@@ -19,7 +21,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
 import androidx.core.graphics.drawable.IconCompat
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -31,6 +32,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
@@ -87,6 +89,10 @@ class OnritsuPlaybackService : MediaLibraryService() {
         }
     }
     private var mediaSession: MediaLibrarySession? = null
+    private lateinit var mediaSources: MediaSource.Factory
+
+    /** Shared, so that one player gives up the audio focus before the other one asks for it. */
+    private val playbackThread by lazy { HandlerThread("playback", Process.THREAD_PRIORITY_AUDIO).apply { start() } }
     internal val sessionCallback: MediaLibrarySession.Callback = SessionCallback()
     private val library by lazy { CarLibrary(this, (application as OnritsuApp).repository) }
 
@@ -112,18 +118,8 @@ class OnritsuPlaybackService : MediaLibraryService() {
 
         // Without it, raw AAC files and MP3s without a seek table cannot be seeked.
         val extractorsFactory = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
-
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build()
+        mediaSources = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        val player = newPlayer()
 
         val activityIntent = PendingIntent.getActivity(
             this,
@@ -145,15 +141,7 @@ class OnritsuPlaybackService : MediaLibraryService() {
             .build()
         setMediaNotificationProvider(OngoingNotificationProvider(NotificationProvider(this)))
 
-        // Runs for every play command of a controller, and not for pause as the session callback does.
-        val sessionPlayer = object : ForwardingPlayer(player) {
-            override fun play() {
-                if (!playWhenReady) enterForeground()
-                super.play()
-            }
-        }
-
-        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, sessionCallback)
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer(player), sessionCallback)
             .setMediaButtonPreferences(listOf(closeButton))
             .setSessionActivity(activityIntent)
             .setBitmapLoader(CacheBitmapLoader(artworkLoader))
@@ -168,6 +156,27 @@ class OnritsuPlaybackService : MediaLibraryService() {
         // The app shows them itself, a car only knows the session.
         scope.launch {
             playbackManager.errors.collect { mediaSession?.sendError(SessionError(SessionError.ERROR_IO, it)) }
+        }
+    }
+
+    /** One plays, a second one is needed for crossfades. */
+    internal fun newPlayer(): ExoPlayer = ExoPlayer.Builder(this)
+        .setMediaSourceFactory(mediaSources)
+        .setPlaybackLooper(playbackThread.looper)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .build()
+        .apply { setInCharge(true) }
+
+    /** Makes the notification, headsets and everything else outside the app follow [player]. */
+    internal fun show(player: ExoPlayer) {
+        mediaSession?.player = sessionPlayer(player)
+    }
+
+    /** Runs enterForeground for every play command of a controller, and not for pause as the session callback does. */
+    private fun sessionPlayer(player: ExoPlayer) = object : ForwardingPlayer(player) {
+        override fun play() {
+            if (!playWhenReady) enterForeground()
+            super.play()
         }
     }
 
@@ -262,6 +271,8 @@ class OnritsuPlaybackService : MediaLibraryService() {
             release()
         }
         mediaSession = null
+        // After what the players still have to do on it.
+        playbackThread.quitSafely()
         super.onDestroy()
         // Nobody can swipe it away, so it must not outlive the service.
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

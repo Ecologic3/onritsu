@@ -25,7 +25,6 @@ Both apps look the same and use the same library, playlists, favorites and stats
 | Works without a server | No | Yes, with music on the phone |
 | Offline downloads | All songs, over HTTPS | Single songs or all |
 | Equalizer | 10 bands | The bands the phone's audio driver offers |
-| Crossfade | Yes | No |
 | Users, invites, library members, API keys | Yes | No |
 | Add and remove server libraries, delete tracks on the server | Yes | No |
 | Home screen widget | No | 3x1 and 4x1 |

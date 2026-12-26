@@ -70,6 +70,7 @@ data class BackupSettings(
     @SerialName("server_url") val serverUrl: String? = null,
     val username: String? = null,
     @SerialName("stream_quality") val streamQuality: String? = null,
+    @SerialName("crossfade_secs") val crossfadeSecs: Int? = null,
     @SerialName("even_volume") val evenVolume: Boolean? = null,
     @SerialName("playback_speed") val playbackSpeed: Float? = null,
     @SerialName("eq_enabled") val eqEnabled: Boolean? = null,
@@ -268,6 +269,7 @@ class LibraryBackup(
         serverUrl = prefs.serverUrl.ifBlank { null },
         username = prefs.username,
         streamQuality = prefs.streamQuality,
+        crossfadeSecs = prefs.crossfadeSecs,
         evenVolume = prefs.evenVolume,
         playbackSpeed = prefs.playbackSpeed,
         eqEnabled = prefs.eqEnabled,
@@ -285,6 +287,7 @@ class LibraryBackup(
             settings.username?.let { prefs.username = it }
         }
         settings.streamQuality?.let { prefs.streamQuality = it }
+        settings.crossfadeSecs?.let { prefs.crossfadeSecs = it }
         settings.evenVolume?.let { prefs.evenVolume = it }
         settings.playbackSpeed?.let { prefs.playbackSpeed = it }
         settings.eqEnabled?.let { prefs.eqEnabled = it }

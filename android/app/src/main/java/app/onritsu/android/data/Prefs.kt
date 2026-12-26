@@ -104,6 +104,11 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putFloat("playback_speed", value.coerceIn(0.5f, 2.0f)).apply()
 
     var eqEnabled: Boolean
+    /** 0 is off. */
+    var crossfadeSecs: Int
+        get() = sp.getInt("crossfade_secs", 0).coerceIn(0, 12)
+        set(value) = sp.edit().putInt("crossfade_secs", value.coerceIn(0, 12)).apply()
+
         get() = sp.getBoolean("eq_enabled", false)
         set(value) = sp.edit().putBoolean("eq_enabled", value).apply()
 

@@ -212,8 +212,10 @@ abstract class UiHarness : PlayerHarness() {
 
     protected fun tap(label: String, nth: Int = 0) = await(label, nth).let { touch(it.window, it.node.boundsInWindow.center) }
 
-    protected fun scrollToTheEnd() {
-        find { it.config.contains(SemanticsActions.ScrollBy) }.config[SemanticsActions.ScrollBy].action!!(0f, 1e6f)
+    protected fun scrollToTheEnd() = scroll(1e6f)
+
+    protected fun scroll(by: Float) {
+        find { it.config.contains(SemanticsActions.ScrollBy) }.config[SemanticsActions.ScrollBy].action!!(0f, by)
         // A tap on a page that still moves only stops it.
         settle(1_000)
     }
