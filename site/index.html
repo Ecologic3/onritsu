@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; media-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
     />
     <title>Onritsu (音律) - Your music, without the monthly bill.</title>
     <meta
@@ -82,6 +82,7 @@
                 <span class="astra-label when-public">Get Started</span>
                 <span class="astra-label when-soon">Preview Install</span>
               </a>
+              <a class="btn btn-lg" href="#film">Watch the film</a>
               <a class="btn btn-lg when-public" href="https://play.google.com/store/apps/details?id=app.onritsu.android" target="_blank" rel="noreferrer">Get it on Google Play</a>
               <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
             </div>
@@ -94,14 +95,28 @@
           </div>
 
           <div class="stage">
-            <!-- Interactive Desktop Web App Showcase -->
-            <div class="device-web">
-              <div class="web-bar">
-                <div class="web-bar-title">
-                  <span class="web-bar-dot" aria-hidden="true"></span>
-                  <span>Onritsu · Web</span>
-                </div>
-                <button type="button" class="sound-btn" id="sound-btn" aria-label="Toggle sample audio">
+            <div class="app-web">
+              <img data-art="0" data-src="app/web-0.webp" src="app/web-0.webp" width="1650" height="1092" alt=""><img data-art="1" data-src="app/web-1.webp" width="1650" height="1092" alt=""><img data-art="2" data-src="app/web-2.webp" width="1650" height="1092" alt=""><img data-art="3" data-src="app/web-3.webp" width="1650" height="1092" alt=""><img data-art="7" data-src="app/web-7.webp" width="1650" height="1092" alt=""><img data-art="4" data-src="app/web-4.webp" width="1650" height="1092" alt=""><img data-art="5" data-src="app/web-5.webp" width="1650" height="1092" alt=""><img data-art="6" data-src="app/web-6.webp" width="1650" height="1092" alt="">
+              <button type="button" class="app-row at-0" data-song="0" aria-label="Harbour Lights"></button><button type="button" class="app-row at-1" data-song="1" aria-label="Paper Weather"></button><button type="button" class="app-row at-2" data-song="2" aria-label="Night Bus 14"></button><button type="button" class="app-row at-3" data-song="3" aria-label="Moss"></button><button type="button" class="app-row at-4" data-song="4" aria-label="The Back Door"></button><button type="button" class="app-row at-5" data-song="5" aria-label="Kitchen Radio"></button><button type="button" class="app-row at-6" data-song="6" aria-label="Loom"></button><button type="button" class="app-row at-7" data-song="7" aria-label="Rail Song"></button>
+              <button type="button" class="app-hit at-8" data-go="prev" aria-label="Previous"></button>
+              <button type="button" class="app-hit app-play at-9" id="desktop-play" aria-label="Play or pause"></button>
+              <button type="button" class="app-hit at-10" data-go="next" aria-label="Next"></button>
+              <span class="app-time at-11" id="wave-cur"></span>
+              <canvas class="app-wave at-12" id="desktop-wave" aria-label="Position"></canvas>
+              <span class="app-time at-13" id="wave-dur"></span>
+            </div>
+            <div class="app-phone">
+              <img data-art="0" data-src="app/phone-0.webp" src="app/phone-0.webp" width="720" height="1504" alt=""><img data-art="1" data-src="app/phone-1.webp" width="720" height="1504" alt=""><img data-art="2" data-src="app/phone-2.webp" width="720" height="1504" alt=""><img data-art="3" data-src="app/phone-3.webp" width="720" height="1504" alt=""><img data-art="7" data-src="app/phone-7.webp" width="720" height="1504" alt=""><img data-art="4" data-src="app/phone-4.webp" width="720" height="1504" alt=""><img data-art="5" data-src="app/phone-5.webp" width="720" height="1504" alt=""><img data-art="6" data-src="app/phone-6.webp" width="720" height="1504" alt="">
+              <canvas class="app-wave at-14" id="phone-wave" aria-label="Position"></canvas>
+              <span class="app-time at-15" id="phone-cur"></span>
+              <span class="app-time at-16" id="phone-dur"></span>
+              <button type="button" class="app-hit at-17" id="phone-prev" aria-label="Previous"></button>
+              <button type="button" class="app-hit app-play at-18" id="phone-play" aria-label="Play or pause"></button>
+              <button type="button" class="app-hit at-19" id="phone-next" aria-label="Next"></button>
+            </div>
+            <div class="eq-strip">
+                    <div class="eq-top">
+<button type="button" class="sound-btn" id="sound-btn" aria-label="Toggle sample audio">
                   <svg id="sound-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
                     <line x1="23" y1="9" x2="17" y2="15"></line>
@@ -109,26 +124,12 @@
                   </svg>
                   <span id="sound-label">Sound off</span>
                 </button>
-              </div>
-              <div class="web-body">
-                <aside class="mock-sidebar">
-                  <div class="mock-nav active"><span>All songs</span><span class="mock-count">FLAC/OPUS</span></div>
-                  <div class="mock-nav"><span>Artists</span></div>
-                  <div class="mock-nav"><span>Albums</span></div>
-                  <div class="mock-nav"><span>Folders</span></div>
-                  <div class="mock-nav"><span>Playlists</span></div>
-                  <div class="mock-nav"><span>Stats</span></div>
-                  <div class="mock-nav"><span>Add music</span></div>
-                </aside>
-                <div class="web-main">
-                  <div class="track-cards" id="demo-track-list"></div>
-                  <div class="eq-strip">
-                    <div class="eq-top">
                       <div class="eq-label">
                         <span>Even Volume</span>
                         <span class="eq-gain" id="eq-gain-readout">-13.8 LUFS · -0.2 dB</span>
                       </div>
                       <div class="eq-presets">
+<button type="button" class="speed-pill" id="speed-btn" title="Playback speed">1x</button>
                         <button type="button" class="eq-chip" data-preset="Flat">Flat</button>
                         <button type="button" class="eq-chip active" data-preset="Bass Boost">Bass Boost</button>
                         <button type="button" class="eq-chip" data-preset="Vocal">Vocal</button>
@@ -149,45 +150,13 @@
                       <div class="eq-col"><div class="eq-bar-track"><div class="eq-bar-fill"></div></div><span class="eq-hz">16k</span></div>
                     </div>
                   </div>
-                </div>
-              </div>
-              <div class="web-player">
-                <button type="button" class="play-circle" id="desktop-play" aria-label="Play or pause"></button>
-                <div class="wave-wrap">
-                  <span class="wave-time" id="wave-cur">0:59</span>
-                  <canvas class="wave-canvas" id="desktop-wave" aria-label="Interactive waveform scrubber"></canvas>
-                  <span class="wave-time" id="wave-dur">3:34</span>
-                </div>
-                <button type="button" class="speed-pill" id="speed-btn" title="Playback speed">1x</button>
-              </div>
-            </div>
-
-            <!-- Synced Native Android Phone Showcase -->
-            <div class="device-phone">
-              <div>
-                <div class="phone-notch"></div>
-                <div class="phone-top">
-                  <span>Onritsu · Android</span>
-                  <span class="phone-pill">Offline Ready</span>
-                </div>
-              </div>
-              <div class="phone-cover" id="phone-cover">
-                <div class="phone-cover-title" id="phone-title">Substation 04</div>
-                <div class="phone-cover-artist" id="phone-artist">K. Watanabe · OPUS</div>
-              </div>
-              <div class="phone-lyrics" id="phone-lyrics"></div>
-              <canvas class="phone-wave" id="phone-wave" aria-label="Mobile waveform scrubber"></canvas>
-              <div class="phone-controls">
-                <button type="button" class="phone-ctrl-btn" id="phone-prev" aria-label="Previous">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
-                </button>
-                <button type="button" class="play-circle" id="phone-play" aria-label="Play or pause"></button>
-                <button type="button" class="phone-ctrl-btn" id="phone-next" aria-label="Next">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
-                </button>
-              </div>
-            </div>
           </div>
+        </div>
+      </section>
+
+      <section class="film" id="film">
+        <div class="container">
+          <video controls playsinline preload="none" poster="app/film.webp" width="1920" height="1080" aria-label="Onritsu"><source src="app/onritsu.mp4" type="video/mp4"></video>
         </div>
       </section>
 

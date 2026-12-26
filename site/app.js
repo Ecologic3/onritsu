@@ -11,20 +11,9 @@
 
   const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
-  const TRACKS = [
+  const SOUNDS = [
     {
-      title: 'Substation 04',
-      artist: 'K. Watanabe',
-      album: 'Nightline',
-      format: 'OPUS',
-      duration: 214,
       lufs: '-13.8 LUFS · -0.2 dB',
-      accentDark: '#4cc9f0',
-      rgbDark: '76, 201, 240',
-      accentLight: '#0284c7',
-      rgbLight: '2, 132, 199',
-      coverBg: 'linear-gradient(135deg, #0b2447 0%, #19376d 50%, #3b9ec4 100%)',
-      artSvg: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect width="40" height="40" fill="#102542"/><circle cx="20" cy="20" r="13" fill="none" stroke="#4cc9f0" stroke-width="2"/><circle cx="20" cy="20" r="6" fill="none" stroke="#f2f4f8" stroke-width="1.2"/><circle cx="20" cy="20" r="2" fill="#4cc9f0"/></svg>`,
       bpm: 112,
       kick:  [1,0,0,0, 0,0,1,0, 1,0,0,0, 0,0,1,0],
       snare: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1],
@@ -35,28 +24,9 @@
         { step: 0, notes: [53, 56, 60, 63, 67] },
         { step: 8, notes: [51, 55, 58, 62, 65] },
       ],
-      lyrics: [
-        'Headlights blur along the wet glass',
-        'Last train rolling out past midnight',
-        'Streetlamps flicker through the overpass',
-        'Static fading into amber light',
-        'Hold the rhythm till the station clears',
-        'Every echo quiet on the platform',
-      ],
     },
     {
-      title: 'Phosphor Tape',
-      artist: 'H. Nishimura',
-      album: 'Static Bloom',
-      format: 'FLAC',
-      duration: 196,
       lufs: '-9.4 LUFS · -4.6 dB',
-      accentDark: '#fb7185',
-      rgbDark: '251, 113, 133',
-      accentLight: '#e11d48',
-      rgbLight: '225, 29, 72',
-      coverBg: 'linear-gradient(135deg, #3b0a18 0%, #801336 52%, #e04f6c 100%)',
-      artSvg: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect width="40" height="40" fill="#2e0d18"/><path d="M0 29 L40 9 L40 40 L0 40 Z" fill="#fb7185"/><line x1="6" y1="11" x2="23" y2="11" stroke="#f2f4f8" stroke-width="2"/></svg>`,
       bpm: 124,
       kick:  [1,0,0,0, 0,0,0,1, 0,0,1,0, 0,0,0,0],
       snare: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0],
@@ -68,28 +38,9 @@
         { step: 6, notes: [48, 52, 55, 59, 62] },
         { step: 12, notes: [46, 50, 53, 57, 60] },
       ],
-      lyrics: [
-        'Tape hiss warming up the empty room',
-        'Neon spilling down the concrete stairs',
-        'Bassline humming through the floorboards',
-        'Half past two and nobody cares',
-        'Turn the dial till the room goes still',
-        'Carry that chord all the way home',
-      ],
     },
     {
-      title: 'Brass & Concrete',
-      artist: 'Trio 77',
-      album: 'Analog Sessions',
-      format: 'OPUS',
-      duration: 248,
       lufs: '-16.2 LUFS · +2.2 dB',
-      accentDark: '#f59e0b',
-      rgbDark: '245, 158, 11',
-      accentLight: '#d97706',
-      rgbLight: '217, 119, 6',
-      coverBg: 'linear-gradient(135deg, #3b1d06 0%, #92400e 52%, #d98216 100%)',
-      artSvg: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect width="40" height="40" fill="#23190c"/><rect x="6" y="6" width="12" height="28" fill="#f59e0b"/><rect x="22" y="6" width="12" height="12" fill="#f2f4f8"/><rect x="22" y="22" width="12" height="12" fill="none" stroke="#f59e0b" stroke-width="1.6"/></svg>`,
       bpm: 92,
       kick:  [1,0,0,0, 0,0,0,1, 1,0,0,0, 0,1,0,0],
       snare: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0],
@@ -100,28 +51,9 @@
         { step: 0, notes: [48, 52, 55, 59, 62] },
         { step: 8, notes: [45, 48, 52, 55, 59] },
       ],
-      lyrics: [
-        'Late sun falling across studio wood',
-        'Brushed snare tapping on the window sill',
-        'Coffee cooling by the open sleeve',
-        'Warm chords hanging in the afternoon',
-        'Nothing rushing on the second side',
-        'Let the needle drift into the groove',
-      ],
     },
     {
-      title: 'Signal Floor',
-      artist: 'M. Kagawa',
-      album: 'Signal / Noise',
-      format: 'FLAC',
-      duration: 231,
       lufs: '-14.0 LUFS · 0.0 dB',
-      accentDark: '#34d399',
-      rgbDark: '52, 211, 153',
-      accentLight: '#059669',
-      rgbLight: '5, 150, 105',
-      coverBg: 'linear-gradient(135deg, #052e2b 0%, #065f46 52%, #1ea67a 100%)',
-      artSvg: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect width="40" height="40" fill="#0b241d"/><rect x="6" y="21" width="4" height="12" rx="1" fill="#f2f4f8"/><rect x="13" y="12" width="4" height="21" rx="1" fill="#34d399"/><rect x="20" y="7" width="4" height="26" rx="1" fill="#f2f4f8"/><rect x="27" y="15" width="4" height="18" rx="1" fill="#34d399"/><rect x="34" y="20" width="3" height="13" rx="1" fill="#f2f4f8"/></svg>`,
       bpm: 118,
       kick:  [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0],
       snare: [0,0,0,0, 0,0,1,0, 0,0,0,0, 0,0,1,0],
@@ -132,32 +64,20 @@
         { step: 0, notes: [52, 55, 59, 62] },
         { step: 8, notes: [50, 55, 59, 62] },
       ],
-      lyrics: [
-        'Silver skyline in the rear view mirror',
-        'Pulse runs steady down the empty lane',
-        'Cold air rising off the river bridge',
-        'Every signal cutting through the rain',
-        'Keep the lights low on the dashboard',
-        'Miles of highway left before the dawn',
-      ],
     },
   ];
 
-  function makePeaks(seed) {
-    const out = [];
-    let s = seed * 9301 + 49297;
-    for (let i = 0; i < 96; i++) {
-      s = (s * 9301 + 49297) % 233280;
-      const base = s / 233280;
-      const contour = 0.32 + 0.56 * Math.sin((i / 96) * Math.PI) * (0.65 + 0.35 * Math.cos(i * 0.42 + seed));
-      out.push(Math.max(0.14, Math.min(1, base * 0.52 + contour * 0.6)));
-    }
-    return out;
-  }
-
-  const PEAKS = TRACKS.map((_, i) => makePeaks(i + 1));
-
-  const STORAGE_KEY = 'onritsu.site.v1';
+  // The songs in the pictures of the app, each with the heights of its waveform
+  const SONGS = [{"art":0,"title":"Harbour Lights","artist":"Vela Nord","album":"Harbour Lights","duration":244,"accentDark":"#2dc1b3","rgbDark":"45, 193, 179","accentLight":"#1e8278","rgbLight":"30, 130, 120","web":[0.167,0.111,0.093,0.222,0.093,0.167,0.463,0.278,0.519,0.333,0.389,0.593,0.241,0.593,0.5,0.407,0.611,0.611,0.963,0.926,0.593,0.889,0.759,0.87,1.0,0.556,1.0,0.796,0.5,0.519,0.278,0.481,0.593,0.426,0.537,0.444,0.389,0.463,0.389,0.759,0.685,0.574,0.778,0.944,0.889,0.722,0.759,0.852,0.944,0.87,0.352,0.167,0.13,0.278,0.13,0.296,0.333,0.167,0.611,0.611,0.889,0.963,0.519,1.0,0.778,0.667,0.889,0.593,0.833,0.852,0.093,0.241,0.167,0.093,0.074],"phone":[0.163,0.106,0.078,0.234,0.191,0.092,0.163,0.475,0.277,0.277,0.518,0.333,0.291,0.589,0.418,0.248,0.418,0.589,0.291,0.404,0.617,0.617,0.702,0.972,0.929,0.603,0.745,0.887,0.518,0.872,1.0,0.56,0.603,1.0,0.787,0.39,0.518,0.461,0.348,0.475,0.589,0.418,0.475,0.546,0.447,0.376,0.461,0.39,0.645,0.759,0.688,0.574,0.773,0.957,0.603,0.887,0.73,0.759,0.844,0.957,0.83,0.887,0.362,0.163,0.078,0.277,0.234,0.135,0.305,0.333,0.149,0.163,0.617,0.617,0.546,0.957,0.66,0.518,0.589,1.0,0.56,0.66,0.901,0.603,0.589,0.844,0.858,0.092,0.206,0.248,0.078,0.092,0.078]},
+    {"art":1,"title":"Paper Weather","artist":"Kite Season","album":"Paper Weather","duration":192,"accentDark":"#ff8063","rgbDark":"255, 128, 99","accentLight":"#b15945","rgbLight":"177, 89, 69","web":[0.13,0.204,0.093,0.093,0.204,0.222,0.333,0.222,0.352,0.426,0.315,0.259,0.352,0.537,0.426,0.185,0.444,0.667,0.759,0.519,0.556,0.852,0.944,0.667,0.444,0.833,1.0,0.648,0.37,0.481,0.5,0.389,0.241,0.389,0.444,0.389,0.296,0.389,0.519,0.722,0.426,0.648,0.833,0.889,0.593,0.648,0.796,0.87,0.63,0.556,0.148,0.259,0.167,0.167,0.259,0.352,0.167,0.093,0.685,0.889,0.722,0.611,0.759,1.0,0.852,0.537,0.759,1.0,1.0,0.648,0.074,0.259,0.204,0.185,0.074],"phone":[0.135,0.206,0.163,0.078,0.078,0.163,0.22,0.333,0.22,0.22,0.362,0.404,0.418,0.319,0.234,0.362,0.546,0.489,0.305,0.177,0.447,0.674,0.773,0.546,0.518,0.56,0.773,0.957,0.674,0.362,0.447,0.844,1.0,0.745,0.645,0.319,0.447,0.504,0.376,0.277,0.234,0.404,0.447,0.447,0.404,0.291,0.39,0.475,0.73,0.617,0.433,0.645,0.844,0.887,0.674,0.589,0.645,0.801,0.865,0.645,0.603,0.56,0.149,0.262,0.191,0.163,0.163,0.234,0.362,0.177,0.149,0.106,0.681,0.816,0.901,0.73,0.617,0.773,0.901,1.0,0.702,0.532,0.759,1.0,1.0,0.915,0.645,0.078,0.262,0.22,0.177,0.078,0.078]},
+    {"art":2,"title":"Night Bus 14","artist":"Maro Tanner","album":"Night Bus 14","duration":214,"accentDark":"#ab9bff","rgbDark":"171, 155, 255","accentLight":"#776cb1","rgbLight":"119, 108, 177","web":[0.13,0.167,0.093,0.204,0.148,0.093,0.537,0.333,0.5,0.593,0.352,0.481,0.593,0.444,0.667,0.519,0.407,0.611,0.852,0.611,0.87,0.852,0.5,1.0,0.759,0.463,0.852,0.685,0.352,0.463,0.241,0.481,0.407,0.352,0.481,0.463,0.296,0.481,0.593,0.63,0.685,0.944,0.63,1.0,0.741,0.741,0.963,0.685,0.778,1.0,0.204,0.241,0.315,0.296,0.315,0.333,0.241,0.241,0.537,0.556,0.87,0.944,0.463,1.0,0.852,0.556,1.0,0.833,0.648,0.963,0.111,0.13,0.296,0.148,0.074],"phone":[0.121,0.163,0.078,0.191,0.206,0.149,0.092,0.404,0.546,0.333,0.504,0.603,0.404,0.348,0.475,0.589,0.447,0.475,0.674,0.518,0.404,0.617,0.858,0.645,0.617,0.872,0.844,0.589,0.56,1.0,0.773,0.475,0.716,0.844,0.688,0.277,0.475,0.447,0.291,0.475,0.404,0.362,0.262,0.489,0.461,0.234,0.489,0.603,0.447,0.631,0.688,0.943,0.631,0.73,1.0,0.752,0.745,0.745,0.972,0.603,0.787,1.0,0.206,0.135,0.234,0.319,0.163,0.177,0.333,0.234,0.163,0.248,0.546,0.56,0.56,0.957,0.73,0.461,0.546,1.0,0.603,0.546,1.0,0.844,0.504,0.66,0.972,0.106,0.078,0.291,0.149,0.078,0.078]},
+    {"art":3,"title":"Moss","artist":"Hollow Pines","album":"Slow Growth","duration":205,"accentDark":"#82b748","rgbDark":"130, 183, 72","accentLight":"#5a7f32","rgbLight":"90, 127, 50","web":[0.185,0.167,0.093,0.241,0.167,0.148,0.481,0.426,0.37,0.407,0.315,0.296,0.611,0.463,0.481,0.593,0.444,0.574,0.833,0.63,0.63,0.778,0.685,0.519,0.926,0.667,0.704,1.0,0.63,0.389,0.519,0.352,0.278,0.537,0.333,0.259,0.556,0.389,0.463,0.87,0.556,0.704,0.963,0.778,1.0,0.815,0.722,0.704,1.0,0.815,0.259,0.296,0.13,0.167,0.315,0.074,0.259,0.259,0.296,0.759,0.741,0.593,0.63,0.759,0.574,0.63,0.685,0.37,0.741,0.796,0.093,0.241,0.148,0.093,0.074],"phone":[0.191,0.163,0.078,0.177,0.248,0.163,0.135,0.305,0.475,0.418,0.376,0.404,0.404,0.319,0.291,0.603,0.461,0.348,0.489,0.589,0.447,0.589,0.546,0.83,0.631,0.645,0.759,0.773,0.518,0.504,0.929,0.674,0.603,0.702,1.0,0.248,0.333,0.518,0.348,0.305,0.277,0.546,0.333,0.262,0.546,0.433,0.39,0.305,0.83,0.872,0.567,0.702,0.972,0.773,0.631,1.0,0.816,0.73,0.702,1.0,1.0,0.816,0.262,0.305,0.149,0.121,0.163,0.319,0.149,0.163,0.262,0.262,0.305,0.475,0.759,0.752,0.504,0.631,0.773,0.603,0.574,0.631,0.702,0.376,0.56,0.745,0.801,0.078,0.106,0.234,0.092,0.078,0.078]},
+    {"art":7,"title":"The Back Door","artist":"Odd Lanterns","album":"The Back Door","duration":238,"accentDark":"#ff837a","rgbDark":"255, 131, 122","accentLight":"#b15b55","rgbLight":"177, 91, 85","web":[0.185,0.167,0.093,0.222,0.167,0.13,0.463,0.315,0.444,0.593,0.333,0.407,0.444,0.389,0.593,0.574,0.481,0.704,1.0,0.704,0.889,0.907,0.593,1.0,0.87,0.667,1.0,0.648,0.315,0.407,0.204,0.407,0.426,0.296,0.463,0.426,0.259,0.352,0.444,0.407,0.704,0.741,0.352,0.852,0.685,0.463,0.889,0.611,0.537,0.741,0.185,0.241,0.315,0.241,0.352,0.315,0.167,0.185,0.537,0.537,0.778,0.907,0.556,0.722,0.926,0.537,0.981,0.833,0.667,0.87,0.074,0.111,0.167,0.13,0.074],"phone":[0.177,0.163,0.092,0.22,0.206,0.163,0.121,0.418,0.461,0.319,0.433,0.589,0.404,0.333,0.404,0.447,0.39,0.461,0.589,0.574,0.489,0.702,1.0,0.759,0.702,0.887,0.915,0.589,0.617,1.0,0.858,0.674,1.0,0.887,0.66,0.22,0.404,0.376,0.191,0.404,0.433,0.305,0.191,0.461,0.418,0.206,0.348,0.447,0.305,0.404,0.702,0.73,0.362,0.589,0.858,0.688,0.475,0.617,0.887,0.404,0.546,0.745,0.191,0.149,0.234,0.319,0.135,0.177,0.348,0.163,0.149,0.191,0.532,0.518,0.546,0.901,0.631,0.56,0.418,0.929,0.631,0.546,0.986,0.844,0.461,0.66,0.872,0.078,0.078,0.163,0.121,0.078,0.078]},
+    {"art":4,"title":"Kitchen Radio","artist":"Ines Moravec","album":"Kitchen Radio","duration":252,"accentDark":"#e5962f","rgbDark":"229, 150, 47","accentLight":"#9f6821","rgbLight":"159, 104, 33","web":[0.093,0.111,0.093,0.148,0.185,0.093,0.333,0.519,0.37,0.37,0.519,0.574,0.259,0.426,0.611,0.333,0.537,0.833,0.778,0.574,0.741,0.889,0.519,0.741,1.0,0.556,0.574,0.87,0.611,0.259,0.389,0.537,0.352,0.352,0.648,0.463,0.352,0.611,0.611,0.5,0.63,1.0,0.556,0.722,0.981,0.722,0.593,0.685,1.0,0.611,0.278,0.296,0.167,0.167,0.37,0.222,0.167,0.241,0.556,0.481,0.481,0.833,0.611,0.667,0.889,0.852,0.519,0.426,0.944,0.722,0.074,0.185,0.13,0.111,0.074],"phone":[0.078,0.121,0.078,0.092,0.149,0.177,0.106,0.277,0.333,0.518,0.376,0.262,0.362,0.589,0.404,0.262,0.333,0.603,0.475,0.333,0.532,0.83,0.773,0.447,0.589,0.745,0.901,0.631,0.617,0.745,1.0,0.56,0.574,0.518,0.887,0.376,0.234,0.39,0.546,0.447,0.348,0.362,0.66,0.56,0.475,0.362,0.617,0.603,0.461,0.504,0.631,1.0,0.56,0.518,0.716,0.986,0.716,0.56,0.688,1.0,0.752,0.617,0.277,0.291,0.277,0.177,0.163,0.277,0.376,0.177,0.149,0.248,0.567,0.489,0.489,0.631,0.83,0.617,0.546,0.901,0.901,0.844,0.518,0.433,0.943,0.943,0.73,0.078,0.177,0.191,0.106,0.092,0.078]},
+    {"art":5,"title":"Loom","artist":"Slow Machines","album":"Loom","duration":234,"accentDark":"#ff77b6","rgbDark":"255, 119, 182","accentLight":"#b1537e","rgbLight":"177, 83, 126","web":[0.111,0.148,0.093,0.204,0.13,0.111,0.463,0.481,0.333,0.444,0.463,0.315,0.426,0.593,0.333,0.481,0.611,0.537,0.593,0.889,0.593,0.852,0.87,0.741,1.0,0.944,0.704,0.722,0.574,0.352,0.296,0.463,0.37,0.315,0.537,0.352,0.315,0.611,0.444,0.667,0.741,0.667,0.463,0.685,0.759,0.556,1.0,0.704,0.574,0.981,0.241,0.204,0.241,0.278,0.185,0.167,0.352,0.148,0.796,0.889,0.5,0.611,0.852,0.704,0.87,0.907,0.741,0.611,1.0,0.778,0.111,0.204,0.093,0.074,0.074],"phone":[0.106,0.149,0.078,0.121,0.191,0.135,0.106,0.291,0.461,0.489,0.333,0.447,0.447,0.475,0.291,0.433,0.603,0.461,0.291,0.489,0.617,0.546,0.589,0.532,0.901,0.589,0.631,0.872,0.745,0.631,1.0,0.957,0.702,0.518,0.73,0.404,0.362,0.291,0.362,0.475,0.362,0.305,0.546,0.461,0.362,0.319,0.603,0.447,0.447,0.66,0.73,0.674,0.475,0.56,0.688,0.759,0.56,0.801,1.0,0.574,0.56,0.986,0.248,0.163,0.191,0.277,0.262,0.177,0.177,0.348,0.277,0.149,0.787,0.901,0.73,0.617,0.589,0.858,0.702,0.73,0.887,0.915,0.745,0.617,1.0,0.957,0.787,0.106,0.191,0.191,0.078,0.078,0.078]},
+    {"art":6,"title":"Rail Song","artist":"Tram Nine","album":"Overhead Lines","duration":224,"accentDark":"#5bb1ff","rgbDark":"91, 177, 255","accentLight":"#3d77ac","rgbLight":"61, 119, 172","web":[0.111,0.148,0.093,0.204,0.093,0.167,0.5,0.296,0.611,0.444,0.296,0.574,0.315,0.537,0.574,0.315,0.685,0.685,0.722,0.963,0.519,1.0,0.852,0.741,1.0,0.611,0.778,1.0,0.593,0.5,0.37,0.315,0.481,0.426,0.444,0.444,0.296,0.352,0.389,0.667,0.87,0.593,0.5,0.87,0.648,0.796,0.833,0.519,0.815,0.685,0.222,0.241,0.148,0.278,0.278,0.167,0.389,0.241,0.5,0.815,0.481,0.963,0.741,0.63,0.907,0.537,0.907,0.889,0.593,0.667,0.093,0.13,0.204,0.222,0.074],"phone":[0.106,0.135,0.078,0.163,0.191,0.092,0.177,0.504,0.319,0.291,0.617,0.433,0.333,0.574,0.433,0.319,0.348,0.56,0.404,0.319,0.688,0.702,0.504,0.73,0.957,0.518,0.532,1.0,0.574,0.745,1.0,0.617,0.574,0.773,1.0,0.163,0.348,0.504,0.262,0.319,0.475,0.433,0.333,0.447,0.447,0.291,0.348,0.39,0.418,0.66,0.872,0.603,0.504,0.844,0.858,0.66,0.801,0.844,0.56,0.631,0.816,0.681,0.22,0.234,0.234,0.177,0.291,0.277,0.191,0.262,0.404,0.248,0.504,0.83,0.702,0.716,0.957,0.745,0.532,0.901,0.83,0.546,0.915,0.887,0.603,0.447,0.674,0.106,0.078,0.191,0.22,0.078,0.078]}];
+  const TRACKS = SONGS.map((song, i) => ({ ...SOUNDS[i % SOUNDS.length], bpm: SOUNDS[i % SOUNDS.length].bpm + (i > 3 ? 6 : 0), ...song, artSvg: `<img src="app/cover-${song.art}.svg" width="40" height="40" alt="">` }));
+  const STORAGE_KEY = 'onritsu.site.v2';
 
   function loadSavedState() {
     try {
@@ -463,35 +383,16 @@
     syncAudioPlayback();
   }
 
-  function renderTrackList() {
-    const wrap = document.getElementById('demo-track-list');
-    if (!wrap) return;
-    wrap.innerHTML = '';
-    TRACKS.forEach((tr, i) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `demo-track${i === activeIdx ? ' active' : ''}`;
-      btn.innerHTML = `
-        <span class="art-swatch">${tr.artSvg}</span>
-        <span class="dt-meta">
-          <div class="dt-title">${tr.title}</div>
-          <div class="dt-sub">${tr.artist} · ${tr.album}</div>
-        </span>
-        <span class="dt-fmt">${tr.format}</span>
-      `;
-      btn.addEventListener('click', () => {
-        if (i === activeIdx) {
-          playing = !playing;
-          saveState();
-          syncUi();
-          syncAudioPlayback();
-        } else {
-          switchTrack(i);
-        }
-      });
-      wrap.appendChild(btn);
+  function showPictures() {
+    document.querySelectorAll('.stage img').forEach((img) => {
+      const on = Number(img.dataset.art) === TRACKS[activeIdx].art;
+      if (on && !img.getAttribute('src')) img.src = img.dataset.src;
+      img.classList.toggle('on', on);
     });
   }
+  window.addEventListener('load', () => document.querySelectorAll('.stage img').forEach((img) => { if (!img.getAttribute('src')) img.src = img.dataset.src; }));
+  document.querySelectorAll('.app-row').forEach((row) => row.addEventListener('click', () => switchTrack(Number(row.dataset.song))));
+  document.querySelectorAll('[data-go]').forEach((btn) => btn.addEventListener('click', () => document.getElementById(`phone-${btn.dataset.go}`).click()));
 
   // The covers in the features switch the demo track and with it the page's color
   const coverPicks = TRACKS.map((tr, i) => {
@@ -526,23 +427,22 @@
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, w, h);
 
-    const style = getComputedStyle(root);
-    const inactive = style.getPropertyValue('--wave-inactive').trim() || 'rgba(255,255,255,0.17)';
-    const hoverCol = style.getPropertyValue('--wave-hover').trim() || 'rgba(255,255,255,0.44)';
-    const accent = currentAccent();
+    const inactive = 'rgba(255,255,255,0.2)';
+    const hoverCol = 'rgba(255,255,255,0.44)';
+    const accent = TRACKS[activeIdx].accentDark;
     const count = peaks.length;
-    const gap = Math.max(1.5 * dpr, w / (count * 3.4));
-    const barW = Math.max(1.5 * dpr, (w - gap * (count - 1)) / count);
+    const pitch = w / (count - 0.38);
+    const barW = pitch * 0.62, gap = pitch - barW;
     for (let i = 0; i < count; i++) {
       const ratio = (i + 0.5) / count;
-      const bh = Math.max(4 * dpr, peaks[i] * (h - 4 * dpr));
+      const bh = peaks[i] * (h - 4 * dpr);
       const x = i * (barW + gap);
       const y = (h - bh) / 2;
       if (ratio <= prog) ctx.fillStyle = accent;
       else if (hover !== null && ratio <= hover) ctx.fillStyle = hoverCol;
       else ctx.fillStyle = inactive;
       ctx.beginPath();
-      ctx.roundRect(x, y, barW, bh, 2 * dpr);
+      ctx.rect(x, y, barW, bh);
       ctx.fill();
     }
   }
@@ -552,27 +452,17 @@
     const curEl = document.getElementById('wave-cur');
     if (curEl) curEl.textContent = formatTime((hoverRatio ?? progress) * tr.duration);
 
-    drawWaveform(desktopWave, PEAKS[activeIdx], progress, hoverRatio);
-    drawWaveform(phoneWave, PEAKS[activeIdx].filter((_, i) => i % 2 === 0), progress, hoverRatio);
+    const phoneCur = document.getElementById('phone-cur');
+    if (phoneCur && curEl) phoneCur.textContent = curEl.textContent;
+    drawWaveform(desktopWave, tr.web, progress, hoverRatio);
+    drawWaveform(phoneWave, tr.phone, progress, hoverRatio);
     renderEqBars(phase);
-
-    const lyricsBox = document.getElementById('phone-lyrics');
-    if (lyricsBox) {
-      const lines = tr.lyrics;
-      const elapsedSec = progress * tr.duration;
-      const idx = Math.floor((elapsedSec % (lines.length * 4)) / 4) % lines.length;
-      const start = Math.max(0, Math.min(lines.length - 3, idx - 1));
-      const slice = lines.slice(start, start + 3);
-      lyricsBox.innerHTML = slice
-        .map((line, off) => `<div class="lyric-row${start + off === idx ? ' active' : ''}">${line}</div>`)
-        .join('');
-    }
   }
 
   function syncUi() {
     const tr = TRACKS[activeIdx];
     applyThemeForTrack();
-    renderTrackList();
+    showPictures();
     coverPicks.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === activeIdx)));
 
     [document.getElementById('desktop-play'), document.getElementById('phone-play')].forEach((b) => {
@@ -582,15 +472,10 @@
     const gainEl = document.getElementById('eq-gain-readout');
     if (gainEl) gainEl.textContent = tr.lufs;
 
-    const pCover = document.getElementById('phone-cover');
-    if (pCover) pCover.style.background = tr.coverBg;
-    const pTitle = document.getElementById('phone-title');
-    if (pTitle) pTitle.textContent = tr.title;
-    const pArtist = document.getElementById('phone-artist');
-    if (pArtist) pArtist.textContent = `${tr.artist} · ${tr.format}`;
-
     const durEl = document.getElementById('wave-dur');
     if (durEl) durEl.textContent = formatTime(tr.duration);
+    const phoneDur = document.getElementById('phone-dur');
+    if (phoneDur) phoneDur.textContent = formatTime(tr.duration);
 
     const spdBtn = document.getElementById('speed-btn');
     if (spdBtn) spdBtn.textContent = `${parseFloat(speed.toFixed(2))}x`;
