@@ -41,7 +41,7 @@
     <main class="container">
       <article class="doc">
         <h1>Privacy Policy</h1>
-        <div class="meta">Last updated: 2026-12-25</div>
+        <div class="meta">Last updated: 2026-12-26</div>
 
         <h2>Data We Collect</h2>
         <p>
@@ -52,12 +52,14 @@
         <ul>
           <li>Audio files, playlists, favorites and listening stats stay on your device. They are not part of Android's cloud backup.</li>
           <li>The app makes no network requests unless you turn on online lyrics or covers from MusicBrainz. Outside of the Play Store it also looks for updates, see below.</li>
+          <li>A version of the app that finds new songs by itself sends your searches and the songs you pick to the services it searches. Its download page names them. The Play Store version has no such search.</li>
         </ul>
 
         <h2>With a Self-Hosted Server (Optional)</h2>
         <ul>
           <li>Your sign-in, playlists, favorites, play history, the track you are playing and files you upload go to the server address you enter, and nowhere else.</li>
           <li>The sign-in is stored on Android encrypted with the Android Keystore, and in browsers as a cookie that scripts cannot read.</li>
+          <li>Songs you keep offline are stored on the phone or in the browser, together with the lists they are in. The browser deletes them when you turn that off or sign out.</li>
           <li>The server is run by you or by the person who invited you. Their rules apply, and an administrator of the server can access the data on it.</li>
           <li>If an administrator adds an external importer, the searches and links you enter there are sent to that importer.</li>
         </ul>
@@ -86,8 +88,9 @@
           <li><code>WRITE_EXTERNAL_STORAGE</code> (Android 9 and older): save the tags you edit into your audio files.</li>
           <li><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code> &amp; <code>WAKE_LOCK</code>: background playback and lock-screen controls.</li>
           <li><code>RUN_USER_INITIATED_JOBS</code>: finish the downloads and uploads you started while you use other apps.</li>
-          <li><code>INTERNET</code> &amp; <code>ACCESS_NETWORK_STATE</code>: your self-hosted server, online lyrics and covers from MusicBrainz.</li>
-          <li><code>RECEIVE_BOOT_COMPLETED</code>: the home screen widget after a restart.</li>
+          <li><code>INTERNET</code> &amp; <code>ACCESS_NETWORK_STATE</code>: your self-hosted server, online lyrics, covers from MusicBrainz and updates.</li>
+          <li><code>RECEIVE_BOOT_COMPLETED</code>: the home screen widget and keeping new songs offline after a restart.</li>
+          <li><code>REQUEST_INSTALL_PACKAGES</code> &amp; <code>UPDATE_PACKAGES_WITHOUT_USER_ACTION</code> (only in the app from GitHub): install its updates.</li>
         </ul>
 
         <h2>This Website</h2>

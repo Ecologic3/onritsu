@@ -51,8 +51,8 @@
         </a>
         <nav class="nav-links" aria-label="Primary">
           <a href="#features">Features</a>
-          <a href="#requirements">Requirements</a>
           <a href="#compare">Compare</a>
+          <a href="#stack">Tech</a>
           <a href="#quickstart">Install</a>
           <a href="#questions">Questions</a>
         </nav>
@@ -71,19 +71,26 @@
       <section class="hero">
         <div class="container">
           <div class="hero-head">
+            <div class="hero-kicker">Free &amp; Open Source · Android &amp; Web<span class="when-soon"> · Coming soon</span></div>
             <h1>Your music, without the monthly bill.</h1>
             <p class="hero-lead">
-              Onritsu plays the music files you own, on an Android phone alone or from your own server to the phone and the browser. It is free and open source, without ads or tracking.
+              Play your own files offline on Android, or run a server at home and stream your library anywhere. A web app for the desktop, a native app for the phone, no ads and no tracking.
             </p>
             <div class="hero-cta">
               <a class="btn btn-lg btn-astra" href="#quickstart">
                 <canvas class="astra-canvas" aria-hidden="true"></canvas>
-                <span class="astra-label">Install</span>
+                <span class="astra-label">Get Started</span>
               </a>
               <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Android App</a>
               <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
+              <span class="btn btn-lg btn-soon when-soon">Coming soon</span>
             </div>
-            <p class="hero-status when-soon">Not released yet. The app and the source code come out together with version 1.0.</p>
+            <div class="hero-facts">
+              <span><strong>Free</strong> · AGPL-3.0</span>
+              <span><strong>Works offline</strong> on Android</span>
+              <span><strong>Self-hosted</strong> sync optional</span>
+              <span><strong>Zero</strong> tracking</span>
+            </div>
           </div>
 
           <div class="stage">
@@ -184,76 +191,122 @@
         </div>
       </section>
 
+      <!-- Features -->
       <section class="block" id="features">
         <div class="container">
-          <h2>What it does</h2>
-          <dl class="facts">
-            <div>
-              <dt>On the phone, without a server</dt>
-              <dd>Scan the phone or pick folders and press play. Playlists, tag editing, lyrics, stats, the equalizer and the home screen widget all work without an account or a connection.</dd>
-            </div>
-            <div>
-              <dt>With a server at home</dt>
-              <dd>Your library, playlists, favorites and play history are the same on the phone and in every browser. Mark songs to keep on the phone, and what you play on the way syncs when you are back online.</dd>
-            </div>
-            <div>
-              <dt>Even volume</dt>
-              <dd>Onritsu measures how loud every song is (EBU R128), so an old quiet album and a loud new one play at about the same level. The files are not changed for that.</dd>
-            </div>
-            <div>
-              <dt>Tags and covers</dt>
-              <dd>Fix a title or replace a cover from the phone or the browser. It is written into the file itself, so every other player sees it too.</dd>
-            </div>
-            <div>
-              <dt>Lyrics</dt>
-              <dd>Reads <code>.lrc</code> and <code>.txt</code> files next to the songs. Synced lyrics scroll along, and a tap on a line jumps there. Looking them up at LRCLIB is possible, but off until you turn it on.</dd>
-            </div>
-            <div>
-              <dt>Playback</dt>
-              <dd>A waveform to seek on, equalizer, speed from 0.5x to 2x, sleep timer, a queue you can edit and save as a playlist. Crossfade in the browser.</dd>
-            </div>
-            <div>
-              <dt>Several people</dt>
-              <dd>Invite others with a link. Everyone has their own playlists, favorites and stats, and you decide who can listen to or change which library.</dd>
-            </div>
-            <div>
-              <dt>Smaller streams</dt>
-              <dd>Listen in the original quality, or as Opus at 192, 128 or 64 kbit/s to save mobile data.</dd>
-            </div>
-            <div>
-              <dt>Files that go missing</dt>
-              <dd>If a disk is not mounted, nothing is deleted. Playlists, favorites and plays come back with the files. You can also rename and move files inside the music folder.</dd>
-            </div>
-            <div>
-              <dt>Getting music in</dt>
-              <dd>Watched folders, upload from the phone or the browser, <code>.m3u8</code> playlists, and an open HTTP protocol for your own import service.</dd>
-            </div>
-          </dl>
+          <div class="section-head reveal">
+            <div class="section-tag">Features</div>
+            <h2>Built for listening first.</h2>
+            <p>The web app and the Android app share one library, one set of playlists and one play history. Your files stay plain files.</p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="feature-card reveal">
+              <div>
+                <h3>Consistent volume &amp; real audio controls</h3>
+                <p>Loudness is measured once per track, so quiet albums and loud masters play at about the same level. Seek on a full waveform, tune the equalizer, change the playback speed, or set a sleep timer.</p>
+              </div>
+              <div class="feature-meta">Even volume · Waveform · Equalizer</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Works offline without a server</h3>
+                <p>Just want a clean music player on your phone? Scan the phone or pick folders and press play. Playlists, tags, lyrics and stats all work without an account or a connection.</p>
+              </div>
+              <div class="feature-meta">Standalone Android · Home screen widget</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>One library, kept offline</h3>
+                <p>With a server at home, the phone and every browser share songs, playlists, favorites and play history. Keep single songs or all of them on the phone, or all of them in the browser. What you play on the way syncs later.</p>
+              </div>
+              <div class="feature-meta">Offline on Android &amp; in the browser · Sync</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Colors that follow the album art</h3>
+                <p>The player takes its accent color from the cover that is playing, in the dark and the light theme, on the web and on Android.</p>
+                <div class="cover-picks" id="cover-picks" role="group" aria-label="Covers"></div>
+              </div>
+              <div class="feature-meta">Dark &amp; Light themes · Live cover accent</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Edit tags and cover art directly</h3>
+                <p>Fix a track title, update an album year, or replace cover art from your phone or browser. Changes are written into the audio file itself, so every other player sees them too.</p>
+              </div>
+              <div class="feature-meta">FLAC · Opus · MP3 · M4A · Ogg · WAV</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Synced lyrics when you want them</h3>
+                <p>Reads <code>.lrc</code> and <code>.txt</code> files next to your tracks, scrolls along and jumps when you tap a line. Online lookup through LRCLIB stays off until you turn it on.</p>
+              </div>
+              <div class="feature-meta">Local files first · Optional online lookup</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Solo or shared with family</h3>
+                <p>Keep it personal or send invite links. Everyone gets their own playlists, favorites and stats, and you decide who can listen to or change which library. Discord status is optional and off by default.</p>
+              </div>
+              <div class="feature-meta">Private &amp; shared libraries · Invite links</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Your music gets in easily</h3>
+                <p>Drop files into a watched folder, upload them from the phone or the browser, or bring playlists as <code>.m3u8</code>. An open HTTP protocol connects your own import service.</p>
+              </div>
+              <div class="feature-meta">Watched folders · Upload · Playlists</div>
+            </article>
+
+            <article class="feature-card reveal">
+              <div>
+                <h3>Your files stay safe</h3>
+                <p>If a disk is not mounted, nothing is deleted. Playlists, favorites and plays come back with the files. You can also rename and move files inside the music folder.</p>
+              </div>
+              <div class="feature-meta">Plain files · Nothing locked in</div>
+            </article>
+          </div>
         </div>
       </section>
 
       <section class="block" id="requirements">
         <div class="container">
-          <h2>What you need</h2>
+          <div class="section-head reveal">
+            <div class="section-tag">Requirements</div>
+            <h2>What you need.</h2>
+          </div>
+          <div class="plain-wrap reveal">
           <table class="plain">
             <tbody>
               <tr><th scope="row">Phone</th><td>Android 8.0 or newer. No Google account and no server needed.</td></tr>
-              <tr><th scope="row">Browser</th><td>A current one, on any system. With HTTPS the web app can be installed like an app.</td></tr>
+              <tr><th scope="row">Browser</th><td>A current one, on any system. With HTTPS the web app can be installed like an app and keep your songs offline.</td></tr>
               <tr><th scope="row">Server (optional)</th><td>Linux on x86-64 or ARM64, with Docker or as a single program next to <code>ffmpeg</code>. The database is one SQLite file, there is nothing else to run.</td></tr>
               <tr><th scope="row">Memory</th><td>About 90 MB for the server with 20,000 songs in use. <code>ffmpeg</code> needs some more while it measures or converts a song.</td></tr>
               <tr><th scope="row">Music</th><td>FLAC, MP3, Opus, Ogg Vorbis, M4A, AAC, WAV, WebM</td></tr>
               <tr><th scope="row">Listening away from home</th><td>A VPN such as Tailscale or WireGuard, or a reverse proxy with HTTPS.<span class="when-public"> The <a href="https://github.com/Ecologic3/onritsu/blob/main/docs/SELF_HOSTING.md#reverse-proxy-tls" target="_blank" rel="noreferrer">guide</a> has examples for Caddy and nginx.</span></td></tr>
             </tbody>
           </table>
+          </div>
         </div>
       </section>
 
       <section class="block" id="compare">
         <div class="container">
-          <h2>Compared with others</h2>
-          <p class="note">From each product's own pages, December 22, 2026.</p>
+          <div class="section-head reveal">
+            <div class="section-tag">Compare</div>
+            <h2>How it stacks up.</h2>
+            <p>Checked against each product's own pages on December 22, 2026.</p>
+          </div>
 
-          <div class="compare-wrap" tabindex="0" role="region" aria-label="Comparison">
+          <div class="compare-wrap reveal" tabindex="0" role="region" aria-label="Comparison">
             <table class="compare">
               <thead>
                 <tr>
@@ -331,7 +384,7 @@
               </tbody>
             </table>
           </div>
-          <div class="compare-sources">
+          <div class="compare-sources reveal">
             Sources:
             <a href="https://www.spotify.com/us/premium/" target="_blank" rel="noreferrer">Spotify Premium</a>
             <a href="https://support.spotify.com/us/article/local-files/" target="_blank" rel="noreferrer">Spotify local files</a>
@@ -343,11 +396,47 @@
         </div>
       </section>
 
+      <!-- Stack (for self-hosters & devs) -->
+      <section class="block" id="stack">
+        <div class="container">
+          <div class="section-head reveal">
+            <div class="section-tag">Under the hood</div>
+            <h2>One binary, no external database.</h2>
+            <p>For self-hosters and developers: a Rust server with SQLite storage and the web app built in, for x86-64 and ARM64 Linux.</p>
+          </div>
+          <div class="stack-grid">
+            <div class="stack-item reveal">
+              <div class="mono">crates/core</div>
+              <h4>Rust Audio Core</h4>
+              <p>Tag and cover read/write via <code>lofty</code>, shared with Android through JNI, plus folder scanning and EBU R128 gain math.</p>
+            </div>
+            <div class="stack-item reveal">
+              <div class="mono">crates/server</div>
+              <h4>Axum + SQLite WAL</h4>
+              <p>Embeds the web app in the binary, streams the original or Opus from a cache, watches folders live, and speaks the Subsonic API for other music apps.</p>
+            </div>
+            <div class="stack-item reveal">
+              <div class="mono">web/</div>
+              <h4>Svelte 5 PWA</h4>
+              <p>Installable web client that also plays offline, with crossfade, a 10-band equalizer, canvas waveforms, and keyboard shortcuts.</p>
+            </div>
+            <div class="stack-item reveal">
+              <div class="mono">android/</div>
+              <h4>Kotlin + Media3</h4>
+              <p>Jetpack Compose UI, Media3 playback service, Room offline sync, Keystore-encrypted sign-in, Glance widgets, and an equalizer with the bands your phone offers.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="block" id="quickstart">
         <div class="container">
-          <h2>Install</h2>
-          <p class="note when-soon">This is how it will work. The downloads open with version 1.0.</p>
-          <div class="term-card">
+          <div class="section-head reveal">
+            <div class="section-tag">Install</div>
+            <h2>Pick how you want to run it.</h2>
+          </div>
+
+          <div class="term-card reveal">
             <div class="term-head">
               <div class="term-tabs">
                 <button type="button" class="term-tab active" data-tab="android" aria-pressed="true">Android</button>
@@ -366,11 +455,11 @@ With a server: Settings, "Sign in", then its address and your account</code></pr
             </div>
             <div class="term-panel" data-panel="docker">
               <h3 class="term-title">Server with Docker</h3>
-              <pre class="term-pre"><code><span class="when-public">git clone https://github.com/Ecologic3/onritsu.git</span><span class="when-soon"># Source code: coming soon</span>
-cd onritsu/docker
-mkdir -p data
+              <pre class="term-pre"><code>mkdir -p data
 
-MUSIC_DIR=/srv/media/music docker compose up -d
+docker run -d --name onritsu --restart unless-stopped -p 8080:8080 \
+  -v "$PWD/data:/data" -v /srv/media/music:/music \
+  -e ONRITSU_MUSIC_DIR=/music ghcr.io/ecologic3/onritsu:latest
 
 # Open http://localhost:8080</code></pre>
             </div>
@@ -393,52 +482,75 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server
 
       <section class="block" id="questions">
         <div class="container">
-          <h2>Questions</h2>
-          <dl class="questions">
-            <div>
-              <dt>Do I need a server?</dt>
-              <dd>No. The Android app is a complete player for the files on your phone. You can connect a server later, the music on the phone stays.</dd>
-            </div>
-            <div>
-              <dt>Is there an iPhone app?</dt>
-              <dd>No. Music apps for Subsonic servers can connect to yours, and the web app should work in the iPhone's browser. Neither is tested on one.</dd>
-            </div>
-            <div>
-              <dt>Does it change my files?</dt>
-              <dd>Only when you edit tags, replace a cover or delete a song yourself. With a read-only music folder, the server cannot change anything.</dd>
-            </div>
-            <div>
-              <dt>Can I bring my playlists?</dt>
-              <dd>Yes, as <code>.m3u8</code> files. Songs that cannot be found are listed by name.</dd>
-            </div>
-            <div>
-              <dt>What does it send, and where?</dt>
-              <dd>By default nothing except to your own server. The server and the app from GitHub ask GitHub for new versions, which you can turn off. Three things go further, and only after you turn them on: lyrics from LRCLIB, covers from MusicBrainz, and the Discord status. If an admin adds an import service, your searches and links there go to that service. The <a href="/privacy">privacy policy</a> lists what each of them sends.</dd>
-            </div>
-            <div>
-              <dt>What does it not do?</dt>
-              <dd>No streaming catalog, no podcasts or radio and no Chromecast. Android Auto is only in the APK, not in the Play Store version, and has not been tried in a car yet.</dd>
-            </div>
-            <div>
-              <dt>How do I back it up?</dt>
-              <dd>On the server, back up the music folder and one SQLite file. On a phone without a server, use Export in the settings.</dd>
-            </div>
-            <div>
-              <dt>What does it cost?</dt>
-              <dd>Nothing. No paid version, no locked features. The license is AGPL-3.0-or-later.</dd>
-            </div>
-            <div>
-              <dt>Where do I report a problem?</dt>
-              <dd><a href="mailto:support@onritsu.app">support@onritsu.app</a><span class="when-public">, or an <a href="https://github.com/Ecologic3/onritsu/issues" target="_blank" rel="noreferrer">issue on GitHub</a></span></dd>
-            </div>
-          </dl>
+          <div class="section-head reveal">
+            <div class="section-tag">Questions</div>
+            <h2>Good to know.</h2>
+          </div>
+          <div class="questions reveal">
+            <details>
+              <summary>Do I need a server?</summary>
+              <p>No. The Android app is a complete player for the files on your phone. You can connect a server later, the music on the phone stays.</p>
+            </details>
+            <details>
+              <summary>Is there an iPhone app?</summary>
+              <p>No. Music apps for Subsonic servers can connect to yours, and the web app should work in the iPhone's browser. Neither is tested on one.</p>
+            </details>
+            <details>
+              <summary>Does it change my files?</summary>
+              <p>Only when you edit tags, replace a cover or delete a song yourself. With a read-only music folder, the server cannot change anything.</p>
+            </details>
+            <details>
+              <summary>Can I bring my playlists?</summary>
+              <p>Yes, as <code>.m3u8</code> files. Songs that cannot be found are listed by name.</p>
+            </details>
+            <details>
+              <summary>What does it send, and where?</summary>
+              <p>By default nothing except to your own server. The server and the app from GitHub ask GitHub for new versions, which you can turn off. Three things go further, and only after you turn them on: lyrics from LRCLIB, covers from MusicBrainz, and the Discord status. If an admin adds an import service, your searches and links there go to that service. The <a href="/privacy">privacy policy</a> lists what each of them sends.</p>
+            </details>
+            <details>
+              <summary>What does it not do?</summary>
+              <p>No streaming catalog, no podcasts or radio and no Chromecast. Android Auto is only in the APK, not in the Play Store version, and has not been tried in a car yet.</p>
+            </details>
+            <details>
+              <summary>How do I back it up?</summary>
+              <p>On the server, back up the music folder and one SQLite file. On a phone without a server, use Export in the settings.</p>
+            </details>
+            <details>
+              <summary>How do I update it?</summary>
+              <p>The server and the app from GitHub update themselves, Google Play updates the app from the Play Store. A server you built from source stays as it is.</p>
+            </details>
+            <details>
+              <summary>What does it cost?</summary>
+              <p>Nothing. No paid version, no locked features. The license is AGPL-3.0-or-later.</p>
+            </details>
+            <details>
+              <summary>Where do I report a problem?</summary>
+              <p><a href="mailto:support@onritsu.app">support@onritsu.app</a><span class="when-public">, or an <a href="https://github.com/Ecologic3/onritsu/issues" target="_blank" rel="noreferrer">issue on GitHub</a></span></p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- Final CTA -->
+      <section class="container">
+        <div class="cta-banner reveal">
+          <h2>Free, open source, and yours to keep.</h2>
+          <p>
+            Download the Android app for local listening, or host the server at home whenever you're ready.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg when-public" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Releases</a>
+            <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">View on GitHub</a>
+            <span class="btn btn-lg btn-soon when-soon">Coming soon</span>
+            <a class="btn btn-lg" href="/privacy">Privacy Policy</a>
+          </div>
         </div>
       </section>
     </main>
 
     <footer class="footer">
       <div class="container footer-inner">
-        <div>Onritsu (音律), AGPL-3.0-or-later</div>
+        <div><strong>Onritsu (音律)</strong> · AGPL-3.0-or-later · Zero telemetry.</div>
         <div class="footer-links">
           <a class="when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
           <a class="when-public" href="https://github.com/Ecologic3/onritsu/blob/main/docs/SELF_HOSTING.md" target="_blank" rel="noreferrer">Self-Hosting Docs</a>

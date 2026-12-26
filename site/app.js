@@ -493,6 +493,17 @@
     });
   }
 
+  // The covers in the features switch the demo track and with it the page's color
+  const coverPicks = TRACKS.map((tr, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.innerHTML = tr.artSvg;
+    btn.setAttribute('aria-label', tr.title);
+    btn.addEventListener('click', () => { if (i !== activeIdx) switchTrack(i); });
+    document.getElementById('cover-picks')?.append(btn);
+    return btn;
+  });
+
   function renderEqBars(phase = 0) {
     document.querySelectorAll('.eq-bar-fill').forEach((el, idx) => {
       const base = eqTarget[idx] || 50;
@@ -562,6 +573,7 @@
     const tr = TRACKS[activeIdx];
     applyThemeForTrack();
     renderTrackList();
+    coverPicks.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === activeIdx)));
 
     [document.getElementById('desktop-play'), document.getElementById('phone-play')].forEach((b) => {
       if (b) b.innerHTML = playing ? SVG_PAUSE : SVG_PLAY;
@@ -748,6 +760,20 @@
       btn.textContent = 'Select & Copy';
     }
   });
+
+  // --- Sections appear while scrolling ---
+  const io = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((en) => {
+        if (en.isIntersecting) {
+          en.target.classList.add('in');
+          io.unobserve(en.target);
+        }
+      });
+    },
+    { threshold: 0.02, rootMargin: '0px 0px 80px 0px' },
+  );
+  document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
 
   // --- Animated .btn-astra buttons ---
   const astraFields = Array.from(document.querySelectorAll('.btn-astra')).map((btn) => {
