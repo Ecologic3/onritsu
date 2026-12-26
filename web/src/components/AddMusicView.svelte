@@ -37,6 +37,10 @@
     );
   }
 
+  async function editSubfolder() {
+    subfolder = (await ui.prompt('Subfolder', 'Save', subfolder, true)) ?? subfolder;
+  }
+
   /** The files of a file field, which then can take the same files again. */
   function takeFiles(input: HTMLInputElement): File[] {
     const files = Array.from(input.files ?? []);
@@ -103,10 +107,9 @@
     <button class="entry" aria-haspopup="menu" disabled={!target} onclick={(e) => openLibraries(e.currentTarget)}>
       <span class="grow">Library</span><span class="value cut">{target?.name ?? 'Unavailable'}</span>
     </button>
-    <label class="entry">
-      <span class="grow">Subfolder</span>
-      <input class="line" type="text" autocomplete="off" bind:value={subfolder} />
-    </label>
+    <button class="entry" aria-haspopup="dialog" disabled={!target} onclick={editSubfolder}>
+      <span class="grow">Subfolder</span><span class="value cut">{subfolder || 'None'}</span>
+    </button>
     <button class="entry" disabled={percent !== null || !target} onclick={() => fileInput?.click()}>
       <span class="action">Choose files</span>
       {#if percent !== null}
@@ -184,20 +187,6 @@
   .action {
     color: var(--accent);
     font-weight: 500;
-  }
-  .line {
-    height: 40px;
-    border-bottom: 1px solid var(--line);
-    font-size: 16px;
-  }
-  .line:not(.grow) {
-    width: 50%;
-    max-width: 260px;
-  }
-  .line:focus,
-  .line:focus-visible {
-    border-color: var(--accent);
-    outline: none;
   }
   .grow > .cut {
     display: block;

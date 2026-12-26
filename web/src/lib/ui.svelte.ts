@@ -27,6 +27,7 @@ interface Question {
   danger: boolean;
   /** Text to edit, or null for a plain yes or no. */
   value: string | null;
+  canBeEmpty?: boolean;
   answer: (value: string | null) => void;
 }
 
@@ -65,8 +66,8 @@ class Ui {
   }
 
   /** The trimmed text, or null when cancelled. */
-  prompt(title: string, confirm: string, value = ''): Promise<string | null> {
-    return this.ask({ title, confirm, danger: false, value });
+  prompt(title: string, confirm: string, value = '', canBeEmpty = false): Promise<string | null> {
+    return this.ask({ title, confirm, danger: false, value, canBeEmpty });
   }
 
   private ask(question: Omit<Question, 'answer'>): Promise<string | null> {

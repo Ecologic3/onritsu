@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,10 +26,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -253,9 +248,8 @@ private fun Upload(model: MainViewModel) {
     val finder = model.finder
     val targetId = finder.targetId
     val rows by repository.uploadRows.collectAsStateWithLifecycle()
-    var subfolder by rememberSaveable { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty() && targetId.isNotBlank()) repository.enqueueUploads(targetId, uris, subfolder.trim())
+        if (uris.isNotEmpty() && targetId.isNotBlank()) repository.enqueueUploads(targetId, uris, finder.subfolder)
     }
 
     SectionHeading("Upload")
@@ -267,10 +261,12 @@ private fun Upload(model: MainViewModel) {
         enabled = targetId.isNotBlank(),
         otherwise = "Unavailable",
     )
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
-        Line("Subfolder", Modifier.weight(1f))
-        BareField(subfolder, { subfolder = it }, "Subfolder", Modifier.weight(1f, fill = false).widthIn(max = 260.dp), minHeight = 40.dp)
-    }
+    SettingRow(
+        "Subfolder",
+        value = finder.subfolder.ifEmpty { "None" },
+        onClick = { model.dialog = OpenDialog.Subfolder },
+        enabled = targetId.isNotBlank(),
+    )
     ActionRow("Choose files", enabled = targetId.isNotBlank(), onClick = { picker.launch(arrayOf("audio/*")) })
     rows.forEach { row ->
         SettingRow(

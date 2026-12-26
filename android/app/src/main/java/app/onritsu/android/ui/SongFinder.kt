@@ -69,6 +69,9 @@ class SongFinder(
     var librariesError by mutableStateOf<String?>(null)
         private set
     var targetId by mutableStateOf("")
+
+    /** Where uploads go in the library, empty for its top. */
+    var subfolder by mutableStateOf("")
     var importers by mutableStateOf<List<ImporterSummaryDto>>(emptyList())
         private set
     private val onlyChoice = if (repository.phoneSource != null) PHONE else ""
@@ -126,6 +129,7 @@ class SongFinder(
         libraries = null
         librariesError = null
         targetId = ""
+        subfolder = ""
         importers = emptyList()
         isChosen = false
         use(onlyChoice)

@@ -46,6 +46,9 @@ internal fun Dialogs(shell: Shell) {
         is OpenDialog.RemoveFolder -> ConfirmDialog("Remove \"${folderLabel(open.uri)}\"?", "Remove", dismiss) {
             model.removeFolder(open.uri)
         }
+        OpenDialog.Subfolder -> NameDialog("Subfolder", "Save", dismiss, model.finder.subfolder, canBeEmpty = true) { name ->
+            model.finder.subfolder = name
+        }
         is OpenDialog.Update -> AppDialog(
             title = "Update to v${open.version}?",
             onDismiss = dismiss,
@@ -69,10 +72,18 @@ internal fun Dialogs(shell: Shell) {
 }
 
 @Composable
-private fun NameDialog(title: String, confirmLabel: String, onDismiss: () -> Unit, initial: String = "", onConfirm: (String) -> Unit) {
+private fun NameDialog(
+    title: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    initial: String = "",
+    canBeEmpty: Boolean = false,
+    onConfirm: (String) -> Unit,
+) {
     var name by rememberSaveable { mutableStateOf(initial) }
+    val isComplete = canBeEmpty || name.isNotBlank()
     fun submit() {
-        if (name.isBlank()) return
+        if (!isComplete) return
         onDismiss()
         onConfirm(name.trim())
     }
@@ -81,7 +92,7 @@ private fun NameDialog(title: String, confirmLabel: String, onDismiss: () -> Uni
         onDismiss = onDismiss,
         actions = {
             TextAction("Cancel", onDismiss, color = colors.muted)
-            TextAction(confirmLabel, onClick = ::submit, enabled = name.isNotBlank())
+            TextAction(confirmLabel, onClick = ::submit, enabled = isComplete)
         },
     ) {
         LineField(name, { name = it }, "Name", Modifier.focusAtStart(), onDone = ::submit)

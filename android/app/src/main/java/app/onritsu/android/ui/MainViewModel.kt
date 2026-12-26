@@ -84,6 +84,7 @@ sealed interface OpenDialog {
     data class DeletePlaylist(val playlist: PlaylistEntity) : OpenDialog
     data class ImportPlaylist(val name: String, val content: String) : OpenDialog
     data class RemoveFolder(val uri: String) : OpenDialog
+    data object Subfolder : OpenDialog
     data class RemoveImporter(val importer: ImporterSummaryDto) : OpenDialog
     data object AddImporter : OpenDialog
     data object ChangePassword : OpenDialog

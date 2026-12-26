@@ -5,7 +5,7 @@
 
   const question = ui.question!;
   let value = $state(untrack(() => question.value ?? ''));
-  const empty = $derived(question.value !== null && !value.trim());
+  const empty = $derived(question.value !== null && !question.canBeEmpty && !value.trim());
 
   function submit() {
     if (!empty) question.answer(value.trim());
