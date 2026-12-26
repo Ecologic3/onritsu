@@ -6,7 +6,7 @@ body:
     id: area
     attributes:
       label: Part
-      options: [Server, Web app, Android app, Docker image, Website, Other]
+      options: [Server, Web app, Android app, "Setup for Windows, Linux or Docker", Website, Other]
     validations:
       required: true
   - type: input

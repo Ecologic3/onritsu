@@ -1,44 +1,70 @@
-# Self-Hosting Onritsu
+# Self-hosting Onritsu
 
-Onritsu is one Rust binary with the web app inside and an SQLite database. No other services are needed, only `ffmpeg`.
+The server is one Rust binary with the web app inside and an SQLite database. There are two ways to run it:
 
-## Quickstart with Docker Compose
+- **[A setup](#setups)** for Windows, Linux (x86-64 and ARM64, the same file for a PC and a server) or Docker. It contains everything the server needs and updates itself. The setups come with the first public release.
+- **[Your own build](#build-it-yourself)** from this repository, with or without Docker.
 
-```yaml
-services:
-  onritsu:
-    image: ghcr.io/ecologic3/onritsu:latest
-    container_name: onritsu
-    restart: unless-stopped
-    user: "1000:1000" # owner of the two folders below
-    ports:
-      - "8080:8080"
-    environment:
-      ONRITSU_BIND: "0.0.0.0:8080"
-      ONRITSU_DATA_DIR: "/data"
-      ONRITSU_MUSIC_DIR: "/music"
-      RUST_LOG: "info"
-    volumes:
-      - ./data:/data
-      - /path/to/your/music:/music # :ro turns off uploads, tag editing and deleting tracks
-```
+| | Setup | Own build |
+| --- | --- | --- |
+| Address | `http://<your-server>:6674` | `http://<your-server>:8080` |
+| Database | `data/onritsu.db` in the [folder of Onritsu](#files) | `onritsu.db` in `ONRITSU_DATA_DIR`, in Docker `/data/onritsu.db` |
+| [Variables](#environment-variables) | `onritsu.env`, in Docker `environment:` | The environment of the server, in Docker `environment:` |
+| Log | `log.txt`, in Docker `docker logs onritsu` | The output of the server, in Docker `docker logs onritsu` |
+| Commands | `onritsu` | `onritsu-server` |
+| Updates | By itself | By hand |
 
-```bash
-mkdir -p data
-docker compose up -d
-```
+## Setups
 
-Open `http://<your-server>:8080` and create the owner account. Do this before the port can be reached from the internet: until the owner exists, whoever opens the page first can become the owner.
+After the installation Onritsu opens in the browser. Create the owner account there, on the machine itself: other devices cannot do it. On a machine without a screen, `onritsu setup` asks for the music folder and the account in the terminal.
 
-To build the image yourself, use `docker/docker-compose.yml`. It takes `MUSIC_DIR`, `DATA_DIR`, `PUID` and `PGID` from the environment:
+In Docker, open `http://<your-server>:6674` instead. Do this before the port can be reached from the internet: until the owner exists, whoever opens the page first can become the owner.
+
+If port 6674 is taken, the setups for Windows and Linux use the next free one.
+
+### Commands
+
+| Command | |
+| --- | --- |
+| `onritsu` | Starts it and opens the browser |
+| `onritsu quit` | Stops it |
+| `onritsu update` | Changes to the newest version now |
+| `onritsu setup` | Asks for the music folder and the first account in the terminal |
+| `onritsu reset-password NAME` | Gives an account a [new password](#forgotten-password) |
+| `onritsu remove` | Uninstalls it. The music stays |
+
+On Windows, write `%LOCALAPPDATA%\Onritsu\Onritsu.exe` instead of `onritsu`.
+
+In Docker, `setup`, `update` and `reset-password` run in the container, for example `docker exec -it onritsu onritsu setup`. Docker does the rest.
+
+### Files
+
+| | Folder of Onritsu |
+| --- | --- |
+| Linux | `~/.local/share/onritsu` |
+| Windows | `%LOCALAPPDATA%\Onritsu` |
+| Docker | `/data` in the container |
+
+- `data/onritsu.db`: the database
+- `log.txt`: the log. In Docker it is in `docker logs onritsu`
+- `onritsu.env`: optional, [environment variables](#environment-variables) with one `NAME=value` per line. They count after a restart, `onritsu quit` and then `onritsu`. In Docker, write them under `environment:` instead
+
+In Docker all files belong to the owner of the music folder. There is no user to set.
+
+## Build it yourself
+
+### With Docker
+
+`docker/docker-compose.yml` builds the image and takes `MUSIC_DIR`, `DATA_DIR`, `PUID` and `PGID` from the environment or from the file `docker/.env`:
 
 ```bash
 cd docker
 mkdir -p data
-MUSIC_DIR=/srv/media/music docker compose up -d
+echo "MUSIC_DIR=/srv/media/music" > .env
+docker compose up -d --build
 ```
 
-### File ownership
+Open `http://<your-server>:8080` and create the owner account, before the port can be reached from the internet. Until the owner exists, whoever opens the page first can become the owner.
 
 The container runs as user and group 1000, not as root. If the data folder belongs to another user, the container stops and names the file it cannot write. Fix the owner once:
 
@@ -48,36 +74,18 @@ sudo chown -R 1000:1000 ./data
 docker compose up -d
 ```
 
-If your folders belong to another user, put that user into `user:` instead. The music folder only has to be readable. For uploads, tag edits and deleting tracks it must also be writable.
-
-### Health check
+If your folders belong to another user, set `PUID` and `PGID` to that user instead. The music folder only has to be readable. For uploads, tag edits and deleting tracks it must also be writable.
 
 The image checks `GET /api/v1/health` every 30 seconds. `docker ps` shows the result.
 
-### Updating
+### Without Docker
 
-The server updates itself, with and without Docker. It looks for a new version every few hours, tries it on a copy of the database and restarts as the new version when nobody is listening. If the new version does not run, the old one and its database come back. Settings, Server status shows a version that is waiting or could not be used.
-
-To go back, something has to start the server again after a crash: `restart: unless-stopped` in Docker, or the [systemd unit](#without-docker) below.
-
-`ONRITSU_AUTO_UPDATE=false` turns this off, and the server runs the version in the image or the binary again. For a newer one make a [backup](#backups) and run:
+You need a current stable Rust, Node.js 26 with `npm`, and `ffmpeg` with `ffprobe`: without them there is no loudness, no waveform and no transcoding.
 
 ```bash
-docker compose pull && docker compose up -d
-```
-
-Do that once in a while in any case: the server cannot update the rest of the image, such as `ffmpeg`. Without Docker, stop the server and replace the binary.
-
-A server you built yourself does not update. Run `git pull` and `docker compose up -d --build` in `docker/`.
-
-## Without Docker
-
-The archives on the [releases page](https://github.com/Ecologic3/onritsu/releases) contain one binary for Linux on x86_64 or arm64 (glibc 2.36 or newer). Install `ffmpeg` too: without it there is no loudness, no waveform and no transcoding.
-
-```bash
-sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf onritsu-server-*-linux-x86_64.tar.gz
-sudo install onritsu-server-*/onritsu-server /usr/local/bin/
+npm --prefix web ci && npm --prefix web run build
+cargo build --release -p onritsu-server
+sudo install target/release/onritsu-server /usr/local/bin/
 sudo mkdir -p /var/lib/onritsu && sudo chown "$USER" /var/lib/onritsu
 ONRITSU_BIND=0.0.0.0:8080 ONRITSU_DATA_DIR=/var/lib/onritsu ONRITSU_MUSIC_DIR=/srv/music onritsu-server
 ```
@@ -105,21 +113,38 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
+## Updating
+
+**Setups** update themselves. A new version is first tried on a copy of the database when nobody listens, and the old one comes back if it does not work. `onritsu update` does it at once.
+
+**Your own build** stays as it is. Make a [backup](#backups) first: the database is upgraded on the first start, and an older server refuses to open it afterwards. Then run `git pull` and build again, with Docker:
+
+```bash
+cd docker
+docker compose up -d --build
+```
+
+Without Docker, repeat the build and `sudo install` from [above](#without-docker), and run `sudo systemctl restart onritsu`.
+
 ## Phones in the same network
 
 The app lists the servers it finds in the local network when you sign in. For that the server announces itself over mDNS (`_onritsu._tcp`), with `ONRITSU_PUBLIC_URL` or its address in the network. Settings in the web app shows the same address. When the router gives the machine another one, the app follows, as long as the connection is plain HTTP inside a private network.
 
-A server that only listens on loopback does not announce itself, nor does one in a container, which does not know the address of its host. A firewall on the machine has to let the port in: `sudo ufw allow 8080/tcp`, or `sudo firewall-cmd --permanent --add-port=8080/tcp && sudo firewall-cmd --reload`.
+A server that only listens on loopback does not announce itself, nor does one in a container, which does not know the address of its host.
 
-## Reverse Proxy (TLS)
+A firewall on the machine has to let the port in. The setups for Windows and Linux ask for that during the installation. For your own build: `sudo ufw allow 8080/tcp`, or `sudo firewall-cmd --permanent --add-port=8080/tcp && sudo firewall-cmd --reload`.
+
+## Reverse proxy (TLS)
 
 Use HTTPS as soon as the server is reachable from outside the machine. Browsers need it to install the web app, to keep songs offline and to copy to the clipboard, and it protects the session cookie.
+
+The examples have the port of the setups. For your own build write 8080.
 
 ### Nginx
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:8080;
+    proxy_pass http://127.0.0.1:6674;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -133,7 +158,7 @@ location / {
 
 ```caddyfile
 music.example.com {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:6674
 }
 ```
 
@@ -147,7 +172,7 @@ With Docker the proxy's connection arrives from the Docker network instead. With
 
 ```yaml
     ports:
-      - "127.0.0.1:8080:8080" # only the proxy on this machine can connect
+      - "127.0.0.1:6674:6674" # only the proxy on this machine can connect
     environment:
       ONRITSU_TRUSTED_PROXIES: "127.0.0.1,172.16.0.0/12"
 ```
@@ -158,7 +183,7 @@ List only addresses that belong to your proxy. Anyone who connects from a truste
 
 Onritsu for Android accepts certificates from authorities you installed on the phone: Settings, search for "CA certificate", and install the root certificate of your authority. The certificate must name the host you enter in the app. Desktop browsers use the certificate store of the system or the browser. The Discord script takes the file in `ONRITSU_CA_FILE`.
 
-## Other Music Apps
+## Other music apps
 
 Apps made for Subsonic, Navidrome and other OpenSubsonic servers can connect to Onritsu. Tested with Tempo 3.9 and Ultrasonic 4.9 on Android. They see the libraries, playlists, favorites and play counts of your account.
 
@@ -171,7 +196,7 @@ Onritsu has no ratings, no favorite albums or artists, no podcasts, radio, bookm
 
 ## Android Auto
 
-The APK from the releases page works with Android Auto, the version from the Play Store does not. It was tested with a program that behaves like a car, not in a car.
+The APK works with Android Auto, the version from the Play Store does not. The APK comes with the first public release. Until then, a [debug build](../.github/CONTRIBUTING.md#checks) has it too. It was tested with a program that behaves like a car, not in a car.
 
 Android Auto hides apps that do not come from the Play Store. To see Onritsu there, open the settings of Android Auto, tap "Version" at the bottom, then "Version and permission info" ten times. The menu at the top now has "Developer settings", turn on "Unknown sources" there.
 
@@ -189,15 +214,16 @@ python3 scripts/onritsu-presence.py
 
 Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate authority, and `ONRITSU_MUSICBRAINZ=1` to look up covers on MusicBrainz. Without a cover, Discord shows the Onritsu logo.
 
-## Environment Variables
+## Environment variables
+
+The setups set `ONRITSU_BIND`, `ONRITSU_DATA_DIR`, `ONRITSU_MUSIC_DIR`, `ONRITSU_LOCAL_SETUP`, `ONRITSU_STOP_WITH_STDIN` and the importer themselves. The defaults are those of your own build.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ONRITSU_BIND` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | IP address and port to listen on |
-| `ONRITSU_DATA_DIR` | `./data` (`/data` in Docker) | Database (`onritsu.db`), cover cache, transcode cache and downloaded updates |
-| `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup. See [Music Folders](#music-folders) before you change it |
+| `ONRITSU_DATA_DIR` | `./data` (`/data` in Docker) | Database (`onritsu.db`), cover cache and transcode cache |
+| `ONRITSU_MUSIC_DIR` | *(unset)* | Folder to register as a shared library on startup. See [Music folders](#music-folders) before you change it |
 | `ONRITSU_PUBLIC_URL` | *(the listen address, or the address in the browser when listening on `0.0.0.0`)* | Base URL that importers use to send files back. Also accepted as the address of the web app |
-| `ONRITSU_AUTO_UPDATE` | `true` | `false` turns off [updates](#updating) |
 | `ONRITSU_TRUSTED_PROXIES` | loopback | Comma-separated IP addresses or CIDR ranges whose `X-Forwarded-For` is believed |
 | `ONRITSU_DISCOVERY` | `true` | `false` stops the server from [announcing itself](#phones-in-the-same-network) in the local network |
 | `ONRITSU_LOCAL_SETUP` | `false` | `true` lets only the machine itself create the first account |
@@ -207,11 +233,13 @@ Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate au
 | `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | Size limit of the transcode cache in MiB, at least `64` |
 | `RUST_LOG` | `info` | Log level (`error`, `warn`, `info`, `debug`) |
 
-## Music Folders
+## Music folders
 
-`ONRITSU_MUSIC_DIR` is the first library. Add more in Settings, Libraries, Add library. In Docker, add the folder to `volumes:` first and enter its path inside the container.
+The first library is the music folder of your account on Windows and Linux or the one you chose in `onritsu setup`, `/music` in Docker, and `ONRITSU_MUSIC_DIR` in your own build. Add more in Settings, Libraries, Add library. In Docker, add the folder to `volumes:` first and enter its path inside the container.
 
-A different path in `ONRITSU_MUSIC_DIR` adds a second library, it does not move the first one. To move a library together with its playlists, favorites and plays, stop the server, move the folder, change the variable and run:
+To move the folder in Docker, only change its path on the machine under `volumes:`.
+
+In your own build without Docker, a different path in `ONRITSU_MUSIC_DIR` adds a second library, it does not move the first one. To move a library together with its playlists, favorites and plays, stop the server, move the folder, change the variable and run:
 
 ```bash
 sqlite3 onritsu.db "UPDATE libraries SET root_path='/new/path' WHERE root_path='/old/path'"
@@ -229,43 +257,50 @@ In Docker, start the container after the disk is mounted. Docker otherwise mount
 
 ## Backups
 
-The database holds accounts, playlists, favorites, plays and settings. It is open while the server runs, so use SQLite's backup command (package `sqlite3`) instead of copying the file. Only the account the server runs as can read it, so make the backup as that account or as root. The copy contains password hashes and API keys, `umask` keeps other accounts out:
+The database holds accounts, playlists, favorites, plays and settings. The table [at the top](#self-hosting-onritsu) says where it is. Tags and covers are in your music files, so back up the music folder as well. Everything else can be made again, except your `onritsu.env`.
+
+The simple way: stop Onritsu, copy `onritsu.db` and start it again.
+
+While it runs, use SQLite's backup command (package `sqlite3`) instead of copying the file. Only the account the server runs as can read the database, so make the backup as that account or as root. The copy contains password hashes and API keys, `umask` keeps other accounts out:
 
 ```bash
-(umask 077 && sqlite3 ./data/onritsu.db ".backup './onritsu-$(date +%F).db'")
+cd ~/.local/share/onritsu/data # or the folder of your database
+(umask 077 && sqlite3 onritsu.db ".backup '$HOME/onritsu-$(date +%F).db'")
 ```
 
-`<data>/cache` and `<data>/update` can be made again and need no backup. Tags and covers are in your music files, so back up the music folder as well.
-
-To restore, stop the server, replace `onritsu.db`, delete `onritsu.db-wal` and `onritsu.db-shm`, and start it again. Make a backup before you update to a new version: the database is upgraded on the first start, and an older server refuses to open it afterwards. In Docker, the restored file must belong to user 1000.
+To restore, stop Onritsu, replace `onritsu.db`, delete `onritsu.db-wal` and `onritsu.db-shm`, and start it again. In an image you built, the restored file must belong to user 1000.
 
 Android without a server keeps its data on the phone and is not part of Google's backup. Use the export in Settings.
 
-## Forgotten Password
+## Forgotten password
 
-Set a new password on the machine the server runs on. The command prints it, and signs the account out everywhere. The server can keep running.
+Set a new password on the machine the server runs on. The command shows it, and signs the account out everywhere. The server can keep running.
 
 ```bash
-docker compose exec onritsu onritsu-server reset-password <username>
-# Without Docker, as the user the server runs as
-ONRITSU_DATA_DIR=/var/lib/onritsu onritsu-server reset-password <username>
+# Setup
+onritsu reset-password NAME
+docker exec -it onritsu onritsu reset-password NAME
+
+# Own build, without Docker as the user the server runs as
+docker exec onritsu onritsu-server reset-password NAME
+ONRITSU_DATA_DIR=/var/lib/onritsu onritsu-server reset-password NAME
 ```
 
 After 5 wrong attempts the login is locked for 5 minutes, and for up to 15 minutes when it happens again. A new password does not end that, a restart of the server does.
 
-## Moving From an Older Database
+## Moving from an older database
 
-Only for the database of the player that came before Onritsu, with the tables `songs`, `playlists`, `playlist_songs` and `plays`. Create the owner account and let the first scan finish, then import playlists, plays and loudness values. Running it twice does no harm.
+Only for the database of the player that came before Onritsu, with the tables `songs`, `playlists`, `playlist_songs` and `plays`. Create the owner account and let the first scan finish, then import playlists, plays and loudness values. Running it twice does no harm. With your own build:
 
 ```bash
 ONRITSU_DATA_DIR=/var/lib/onritsu onritsu-server migrate-legacy /path/to/music.db <username>
 # Docker, with the file in the data folder
-docker compose exec onritsu onritsu-server migrate-legacy /data/music.db <username>
+docker exec onritsu onritsu-server migrate-legacy /data/music.db <username>
 ```
 
-## External HTTP Sidecar Importer Protocol
+## External HTTP sidecar importer protocol
 
-Onritsu contains no media downloaders. Admins can register an external HTTP service in **Add music** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
+The server contains no media downloaders. Admins can register an external HTTP service in **Add music** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
 
 - `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true}` (optional, the apps do not use it yet)
 - `GET /search?q=<query>` -> `{"items": [{"id": "...", "title": "...", "artist": "...", "album": "...", "duration_ms": 180000, "has_cover": true}]}`. Only `id` and `title` are required.

@@ -25,7 +25,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       version_code: ${{ steps.version.outputs.version_code }}
-      minor: ${{ steps.version.outputs.minor }}
       stable: ${{ steps.version.outputs.stable }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,66 +59,6 @@ jobs:
     name: Checks
     needs: preflight
     uses: ./.github/workflows/ci.yml
-
-  server:
-    name: Server (${{ matrix.arch }})
-    needs: [preflight, checks]
-    strategy:
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            binary: x86_64
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            binary: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-      ARCH: ${{ matrix.arch }}
-      BINARY: ${{ matrix.binary }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: python3 scripts/release-version.py "$GITHUB_REF_NAME" --apply
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: docker/Dockerfile
-          load: true
-          tags: onritsu:${{ matrix.arch }}
-          build-args: |
-            ONRITSU_UPDATES_FROM=${{ github.api_url }}/repos/${{ github.repository }}/releases${{ needs.preflight.outputs.stable == 'true' && '/latest' || '?per_page=1' }}
-          labels: |
-            org.opencontainers.image.version=${{ needs.preflight.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-      - run: ./docker/smoke-test.sh "onritsu:$ARCH" "$VERSION"
-      - name: Package the image and the binary inside it
-        run: |
-          mkdir -p image assets "onritsu-server-$VERSION"
-          docker save "onritsu:$ARCH" | gzip > "image/onritsu-$ARCH.tar.gz"
-          container="$(docker create "onritsu:$ARCH")"
-          docker cp "$container:/usr/local/bin/onritsu-server" "onritsu-server-$VERSION/"
-          docker cp "$container:/usr/local/share/doc/onritsu/THIRD_PARTY_LICENSES" "onritsu-server-$VERSION/"
-          docker rm "$container"
-          cp LICENSE README.md docs/SELF_HOSTING.md "onritsu-server-$VERSION/"
-          tar -czf "assets/onritsu-server-$VERSION-linux-$BINARY.tar.gz" "onritsu-server-$VERSION"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-${{ matrix.arch }}
-          path: image
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: assets-server-${{ matrix.arch }}
-          path: assets
-          if-no-files-found: error
-          retention-days: 7
 
   android:
     name: Android
@@ -187,7 +126,7 @@ jobs:
           path: play
           if-no-files-found: error
           retention-days: 30
-      # Another repository can build the APK instead, see "Releases" in CONTRIBUTING.md.
+      # Another repository can build it instead, see "Releases" in CONTRIBUTING.md.
       - name: Build the APK
         if: vars.APK_REPOSITORY == ''
         working-directory: android
@@ -227,59 +166,36 @@ jobs:
 
   publish:
     name: Publish
-    needs: [preflight, server, android]
+    needs: [preflight, android]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: write
-      packages: write
     env:
       VERSION: ${{ needs.preflight.outputs.version }}
-      MINOR: ${{ needs.preflight.outputs.minor }}
       STABLE: ${{ needs.preflight.outputs.stable }}
       GH_TOKEN: ${{ github.token }}
       APK_REPOSITORY: ${{ vars.APK_REPOSITORY }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: vars.APK_REPOSITORY == ''
         with:
-          pattern: assets-*
+          name: assets-android
           path: assets
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: image
-          merge-multiple: true
-      - name: Push the Docker image
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-          parts=()
-          for arch in amd64 arm64; do
-            docker load -i "image/onritsu-$arch.tar.gz"
-            docker tag "onritsu:$arch" "$image:$VERSION-$arch"
-            docker push "$image:$VERSION-$arch"
-            parts+=("$image:$VERSION-$arch")
-          done
-          tags=(-t "$image:$VERSION")
-          if [ "$STABLE" = true ]; then
-            tags+=(-t "$image:$MINOR" -t "$image:latest")
-          fi
-          docker buildx imagetools create "${tags[@]}" "${parts[@]}"
-          docker logout ghcr.io
       - name: Create the GitHub release
         run: |
-          (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
           kind=(--prerelease --latest=false)
           if [ "$STABLE" = true ]; then
             kind=(--latest)
           fi
-          notes=()
           if [ -n "$APK_REPOSITORY" ]; then
-            notes=(--notes "Android: $GITHUB_SERVER_URL/$APK_REPOSITORY/releases/tag/$GITHUB_REF_NAME")
+            more=(--notes "Downloads: $GITHUB_SERVER_URL/$APK_REPOSITORY/releases/tag/$GITHUB_REF_NAME")
+          else
+            (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+            more=(assets/*)
           fi
-          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes "${notes[@]}" --title "Onritsu $VERSION" "${kind[@]}"
+          gh release create "$GITHUB_REF_NAME" "${more[@]}" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "Onritsu $VERSION" "${kind[@]}"
 
   play:
     name: Google Play
@@ -301,7 +217,7 @@ jobs:
           status: completed
 
   apk:
-    name: APK in its own repository
+    name: Setups in their own repository
     needs: publish
     if: vars.APK_REPOSITORY != ''
     runs-on: ubuntu-24.04

@@ -42,14 +42,16 @@ docker build -f docker/Dockerfile -t onritsu:local .
 
 ## Releases
 
-Push a tag `vMAJOR.MINOR.PATCH`, or `-alpha.N`, `-beta.N`, `-rc.N` for a prerelease. The version in the server, the Docker image and the Android app comes from the tag. The workflow stops before it publishes anything if a check fails or a secret is missing. Only stable versions become `latest`, reach Google Play and are installed by running servers and apps.
+Push a tag `vMAJOR.MINOR.PATCH`, or `-alpha.N`, `-beta.N`, `-rc.N` for a prerelease. The version comes from the tag. The workflow stops before it publishes anything if a check fails or a secret is missing. Only stable versions become `latest` and reach Google Play.
+
+A release here has the notes, and the bundle goes to Google Play. It has no server. The setups for Windows, Linux and Docker and the APK are built from the same tag in the repository set in `APK_REPOSITORY`. Without that variable, as in a fork, the APK is built here and attached to the release.
 
 | Setting of the repository | |
 | --- | --- |
 | Secrets `PLAY_KEYSTORE_B64`, `PLAY_KEYSTORE_PASSWORD` | Upload key for Google Play, alias `onritsu` |
-| Secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD` | Key for the APK, alias `onritsu` |
+| Secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD` | Key for the APK, alias `onritsu`. Only without `APK_REPOSITORY` |
 | Variable `PLAY_TRACK`, secret `PLAY_SERVICE_ACCOUNT` | Uploads the bundle to this track, for example `alpha` or `production`. Without them it only stays with the workflow run |
-| Variable `APK_REPOSITORY`, secret `APK_DEPLOY_KEY` | Another repository builds the APK. The same tag is pushed there, and this release links to it |
+| Variable `APK_REPOSITORY`, secret `APK_DEPLOY_KEY` | The repository that builds the setups and the APK, and a key that may push to it. The same tag is pushed there, and this release links to it |
 
 ## Onritsu Contributor License Agreement (CLA)
 

@@ -5,7 +5,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 ## Features
 
 - FLAC, MP3, Opus, Ogg Vorbis, M4A, AAC, WAV and WebM
-- Watched folders, uploads, `.m3u8` import, or an external service that speaks the [HTTP Sidecar Importer](docs/SELF_HOSTING.md#external-http-sidecar-importer-protocol) protocol. Onritsu downloads nothing itself
+- Watched folders, uploads, `.m3u8` import, or an external service that speaks the [HTTP Sidecar Importer](docs/SELF_HOSTING.md#external-http-sidecar-importer-protocol) protocol. The server downloads nothing itself
 - Accounts with invite links, private and shared libraries with read or write members, API keys
 - [Other music apps](docs/SELF_HOSTING.md#other-music-apps) can connect through the Subsonic API
 - Songs, artists, albums and folders, playlists, favorites, smart playlists
@@ -14,7 +14,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 - Tag and cover editing in the files themselves (not WebM)
 - Opus transcoding for mobile data, with a size-limited cache
 - Play history and listening stats, optional Discord status
-- Releases [update themselves](docs/SELF_HOSTING.md#updating), the server and the app
+- The setups for the server [update themselves](docs/SELF_HOSTING.md#updating), and so does the app
 
 ### Web and Android
 
@@ -34,16 +34,20 @@ Both apps look the same and use the same library, playlists, favorites and stats
 
 ## Install
 
-The Android app and the server for x86-64 and ARM64 Linux are on the [releases page](https://github.com/Ecologic3/onritsu/releases), the server also comes as a Docker image. [Self-Hosting](docs/SELF_HOSTING.md) has the setup, reverse proxies, settings and backups.
+**Android:** on Google Play. It is in a closed test there and not public yet.
 
-To build the server yourself you need a current stable Rust, Node.js 26 with `npm`, and `ffmpeg` and `ffprobe` on `PATH` (loudness, waveforms, transcoding). A server you built does not update itself.
+**Windows, Linux and Docker:** the setups come with the first public release, together with an APK of the app. [Self-hosting](docs/SELF_HOSTING.md) explains how to run them, with reverse proxies, settings and backups.
+
+### Build it yourself
+
+You need a current stable Rust, Node.js 26 with `npm`, and `ffmpeg` and `ffprobe` on `PATH` (loudness, waveforms, transcoding).
 
 ```bash
 npm --prefix web ci && npm --prefix web run build
 ONRITSU_MUSIC_DIR=/path/to/music cargo run --release -p onritsu-server
 ```
 
-Open `http://127.0.0.1:8080` and create the owner account.
+Open `http://127.0.0.1:8080` and create the owner account. [Self-hosting](docs/SELF_HOSTING.md#build-it-yourself) has the same with Docker and as a service.
 
 ## Support
 
