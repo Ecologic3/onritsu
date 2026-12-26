@@ -9,7 +9,10 @@ import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -72,11 +75,12 @@ private fun NarrowBar(shell: Shell, track: TrackEntity) {
     val state by playback.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth()) {
         ProgressLine(playback.position)
-        Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+        val taps = remember { MutableInteractionSource() }
+        Row(Modifier.heightIn(min = 60.dp).indication(taps, LocalIndication.current), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
                     .weight(1f)
-                    .clickable(onClickLabel = "Now playing", role = Role.Button, onClick = shell::showNowPlaying)
+                    .clickable(taps, indication = null, onClickLabel = "Now playing", role = Role.Button, onClick = shell::showNowPlaying)
                     .heightIn(min = 60.dp)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -85,6 +89,7 @@ private fun NarrowBar(shell: Shell, track: TrackEntity) {
                 Cover(remember(track) { shell.model.repository.resolveCoverModel(track) }, Modifier.size(44.dp))
                 TrackText(track, Modifier.weight(1f))
             }
+            IconAction(Glyph.PREV, "Previous", onClick = playback::prev, tint = colors.text)
             PlayAction(state, playback)
             IconAction(Glyph.NEXT, "Next", onClick = playback::next, tint = colors.text)
             CloseAction(playback)

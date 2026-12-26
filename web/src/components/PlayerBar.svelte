@@ -28,7 +28,7 @@
     </span>
   </button>
   <div class="keys">
-    <button class="icon-btn wide" aria-label="Previous" title="Previous" onclick={() => player.prev()}>
+    <button class="icon-btn" aria-label="Previous" title="Previous" onclick={() => player.prev()}>
       <Icon name="prev" />
     </button>
     <button

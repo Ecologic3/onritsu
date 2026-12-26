@@ -1,7 +1,10 @@
 package app.onritsu.android.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -124,7 +127,12 @@ private fun ListRow(
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val colors = colors
-    Row(modifier.fillMaxWidth().rowMark(colors, isCurrent, isSelected == true), verticalAlignment = Alignment.CenterVertically) {
+    // A tap shows on the whole row, also behind the button at its end.
+    val taps = remember { MutableInteractionSource() }
+    Row(
+        modifier.fillMaxWidth().rowMark(colors, isCurrent, isSelected == true).indication(taps, LocalIndication.current),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
             Modifier
                 .weight(1f)
@@ -132,7 +140,14 @@ private fun ListRow(
                     if (onClick == null) {
                         Modifier.semantics(mergeDescendants = true) {}
                     } else {
-                        Modifier.combinedClickable(role = Role.Button, onLongClickLabel = "More", onLongClick = onLongClick, onClick = onClick)
+                        Modifier.combinedClickable(
+                            interactionSource = taps,
+                            indication = null,
+                            role = Role.Button,
+                            onLongClickLabel = "More",
+                            onLongClick = onLongClick,
+                            onClick = onClick,
+                        )
                     },
                 )
                 .semantics { if (isSelected != null) selected = isSelected }
