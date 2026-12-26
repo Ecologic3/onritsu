@@ -451,20 +451,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Server session
 
-    fun signIn(serverUrl: String, username: String, password: String) =
-        authenticate { repository.loginServer(serverUrl, username, password) }
-
-    fun register(serverUrl: String, inviteCode: String, username: String, password: String) =
-        authenticate {
-            repository.registerServer(serverUrl, inviteCode, username, password)
-        }
-
-    private fun authenticate(block: suspend () -> Result<String>) {
+    fun signIn(serverUrl: String, username: String, password: String) {
         if (authBusy) return
         authBusy = true
         signInError = null
         launch {
-            block()
+            repository.loginServer(serverUrl, username, password)
                 .onSuccess {
                     finder.reset()
                     show("Signed in as $it")

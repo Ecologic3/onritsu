@@ -39,7 +39,7 @@ fun Throwable.isTransient(): Boolean = when (this) {
     else -> false
 }
 
-/** The same list as errors.json of the web app. */
+/** The same list as errors.json of the web app, without the ones about new accounts, which are only made there. */
 internal val ERROR_TEXTS = mapOf(
     "account_disabled" to "Account disabled",
     "admin_required" to "Not allowed",
@@ -64,16 +64,13 @@ internal val ERROR_TEXTS = mapOf(
     "invalid_cover_image" to "Cover image not supported",
     "invalid_credentials" to "Wrong username or password",
     "invalid_current_password" to "Wrong current password",
-    "invalid_invite" to "Invalid invite code",
     "invalid_year" to "Year must be from 1000 to 9999",
-    "invite_expired_or_used" to "Invalid invite code",
     "library_unavailable" to "Library folder unavailable",
     "mdta_tags" to "Tags of this file cannot be edited",
     "network_error" to "Server unreachable",
     "no_valid_audio" to "No readable audio files",
     "not_found" to "Not found",
     "payload_too_large" to "Too large",
-    "setup_only_on_server" to "Create the first account on the server",
     "tag_write_failed" to "Could not be saved",
     "tags_not_supported_for_format" to "Tags of this file cannot be edited",
     "tags_not_writable" to "Tags of this file cannot be edited",
@@ -84,7 +81,6 @@ internal val ERROR_TEXTS = mapOf(
     "unsupported_cover_format" to "Cover image not supported",
     "unsupported_format" to "Unsupported format",
     "upload_write_failed" to "Not enough storage or no write access",
-    "username_taken" to "Username taken",
     "write_failed" to "Could not be saved",
 )
 

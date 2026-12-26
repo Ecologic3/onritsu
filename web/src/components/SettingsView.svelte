@@ -148,6 +148,9 @@
 
 <h2 class="heading">Keyboard</h2>
 {@render row('Keyboard shortcuts', '?', onShortcuts)}
+
+<h2 class="heading">App</h2>
+<a class="entry" href="https://onritsu.app/privacy" target="_blank" rel="noreferrer">Privacy policy</a>
 <div class="end"></div>
 
 <style>

@@ -17,7 +17,8 @@ class ErrorsTest {
     @Test
     fun errorTextsAreTheSameAsOnTheWeb() {
         val web = Json.parseToJsonElement(File("../../web/src/lib/errors.json").readText()).jsonObject
-        assertEquals(web.mapValues { it.value.jsonPrimitive.content }, ERROR_TEXTS)
+        val newAccounts = setOf("invalid_invite", "invite_expired_or_used", "setup_only_on_server", "username_taken")
+        assertEquals(web.mapValues { it.value.jsonPrimitive.content } - newAccounts, ERROR_TEXTS)
     }
 
     @Test

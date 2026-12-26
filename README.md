@@ -11,7 +11,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 - Songs, artists, albums and folders, playlists, favorites, smart playlists
 - Even volume (EBU R128), equalizer, playback speed (0.5x to 2x), sleep timer, waveform seek bar
 - Synced and plain lyrics from local `.lrc` and `.txt` files, optional LRCLIB lookup that is off by default. "Scan phone" finds `.lrc` files only, a folder both
-- Tag and cover editing in the files themselves (not WebM)
+- Tag and cover editing in the files themselves (not WebM). On Android, songs that are only on the phone keep their cover
 - Opus transcoding for mobile data, with a size-limited cache
 - Play history and listening stats, optional Discord status
 - The setups for the server [update themselves](docs/SELF_HOSTING.md#updating), and so does the app
@@ -25,7 +25,7 @@ Both apps look the same and use the same library, playlists, favorites and stats
 | Works without a server | No | Yes, with music on the phone |
 | Offline downloads | All songs, over HTTPS | Single songs or all |
 | Equalizer | 10 bands | The bands the phone's audio driver offers |
-| Users, invites, library members, API keys | Yes | No |
+| Sign up with an invite, users, library members, API keys | Yes | No |
 | Add and remove server libraries, delete tracks on the server | Yes | No |
 | Home screen widget | No | 3x1 and 4x1 |
 | [Android Auto](docs/SELF_HOSTING.md#android-auto) | No | In the APK, not in the Play Store version. Not tried in a car yet |

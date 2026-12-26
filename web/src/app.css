@@ -233,6 +233,12 @@ input::placeholder {
   text-align: end;
 }
 
+a.entry {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.entry:hover,
 button.entry:hover:enabled {
   background: var(--hover);
 }

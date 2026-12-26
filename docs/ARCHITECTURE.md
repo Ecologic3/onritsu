@@ -12,7 +12,7 @@
 
 Library, playlists, favorites, plays and tag edits work the same in both apps. Intended differences:
 
-- **Web only:** users, invites, library members, API keys, adding and removing libraries, deleting tracks on the server.
+- **Web only:** sign-up with an invite, users, invites, library members, API keys, adding and removing libraries, deleting tracks on the server.
 - **Offline copies:** single songs or all of them on Android. On the web all or none: `keep.svelte.ts` stores them in the browser, `sw.js` plays them, and `snapshot.ts` answers the lists without the server. Changes need the server there.
 - **Android only:** local music without a server, export and import of the local library data, home screen widget, Android Auto.
 - **Equalizer:** 10 fixed bands on the web. On Android the number and frequencies of the bands come from the phone's audio driver.

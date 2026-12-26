@@ -172,27 +172,6 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
-    suspend fun register(
-        serverUrl: String,
-        inviteCode: String,
-        username: String,
-        password: String,
-    ): LoginResponseDto {
-        val clean = serverUrl.trim().trimEnd('/')
-        val payload = buildJsonObject {
-            put("invite_code", inviteCode.trim())
-            put("username", username.trim())
-            put("password", password)
-            put("mode", "bearer")
-        }.toString()
-        val req = Request.Builder()
-            .url("$clean/api/v1/auth/register")
-            .header(NO_AUTH_HEADER, "1")
-            .post(payload.toRequestBody(jsonMedia))
-            .build()
-        return executeJson(req)
-    }
-
     suspend fun logout() {
         val req = Request.Builder()
             .url("${baseUrl()}/api/v1/auth/logout")

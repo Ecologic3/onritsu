@@ -316,17 +316,6 @@ class MusicRepository(
             startSession(serverUrl, server.serverId, api.login(serverUrl, username, password))
         }
 
-    suspend fun registerServer(
-        serverUrl: String,
-        inviteCode: String,
-        username: String,
-        password: String,
-    ): Result<String> =
-        resultOf {
-            val server = api.requireCompatible(serverUrl)
-            startSession(serverUrl, server.serverId, api.register(serverUrl, inviteCode, username, password))
-        }
-
     /** Signs in again as the same user on the same server, keeping offline downloads. */
     suspend fun reconnectServer(password: String): Result<String> =
         loginServer(prefs.serverUrl, prefs.username.orEmpty(), password)

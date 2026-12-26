@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.onritsu.android.BuildConfig
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import app.onritsu.android.data.AppUpdates
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.ServerStatusDto
@@ -68,7 +69,13 @@ internal fun SettingsPage(shell: Shell, entry: NavEntry, themeMode: String, onTh
         DiscordSettings(shell.model)
         ServerSettings(shell)
         BackupSettings(shell.model)
+        SectionHeading("App")
+        SettingRow("Version", value = "v${BuildConfig.VERSION_NAME}")
         shell.model.repository.updates?.let { UpdateSettings(shell.model, it) }
+        val links = LocalUriHandler.current
+        SettingRow("Privacy policy", onClick = {
+            runCatching { links.openUri("https://onritsu.app/privacy") }.onFailure { shell.model.fail("No app opens onritsu.app/privacy") }
+        })
     }
 }
 
@@ -79,8 +86,6 @@ private fun UpdateSettings(model: MainViewModel, updates: AppUpdates) {
     val available by updates.available.collectAsStateWithLifecycle()
     val isDownloading by updates.isDownloading.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { resultOf { updates.look(download = false) } }
-    SectionHeading("App")
-    SettingRow("Version", value = "v${BuildConfig.VERSION_NAME}")
     SwitchRow("Automatic updates", checked = isAutomatic, onCheckedChange = {
         isAutomatic = it
         prefs.autoUpdate = it
@@ -296,8 +301,6 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
     val prefs = model.repository.prefs
     var address by rememberSaveable(model.importedSettings) { mutableStateOf(prefs.serverUrl) }
     var username by rememberSaveable(model.importedSettings) { mutableStateOf(prefs.username.orEmpty()) }
-    var inviteCode by rememberSaveable { mutableStateOf("") }
-    var isRegistering by rememberSaveable { mutableStateOf(false) }
     // Not saveable: a password must not end up in the saved instance state.
     var password by remember { mutableStateOf("") }
     var marksEmpty by remember { mutableStateOf(false) }
@@ -313,9 +316,9 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
 
     fun submit() {
         if (model.authBusy) return
-        marksEmpty = address.isBlank() || username.isBlank() || password.isEmpty() || (isRegistering && inviteCode.isBlank())
+        marksEmpty = address.isBlank() || username.isBlank() || password.isEmpty()
         if (marksEmpty || lockedSecs > 0) return
-        if (isRegistering) model.register(address, inviteCode, username, password) else model.signIn(address, username, password)
+        model.signIn(address, username, password)
     }
 
     SettingsFrame(shell, entry) {
@@ -343,22 +346,12 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
             }
             LineField(address, { address = it }, "Address", isError = marksEmpty && address.isBlank(), keyboardType = KeyboardType.Uri)
             if (isUnencryptedUrl(address)) ErrorText("Plain HTTP connection")
-            if (isRegistering) LineField(inviteCode, { inviteCode = it }, "Invite code", isError = marksEmpty && inviteCode.isBlank())
             LineField(username, { username = it }, "Username", isError = marksEmpty && username.isBlank())
             PasswordField(password, { password = it }, "Password", isError = marksEmpty && password.isEmpty(), onDone = ::submit)
             FilledAction(
-                label = if (model.authBusy) "Connecting" else if (isRegistering) "Create account" else "Sign in",
+                label = if (model.authBusy) "Connecting" else "Sign in",
                 enabled = !model.authBusy,
                 onClick = ::submit,
-            )
-            TextAction(
-                if (isRegistering) "Sign in" else "Use an invite code",
-                onClick = {
-                    isRegistering = !isRegistering
-                    marksEmpty = false
-                    model.signInError = null
-                },
-                modifier = Modifier.align(Alignment.CenterHorizontally),
             )
         }
     }

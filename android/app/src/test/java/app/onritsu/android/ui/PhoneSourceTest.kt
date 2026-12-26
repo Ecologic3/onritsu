@@ -114,6 +114,7 @@ class PhoneSourceTest : UiHarness() {
             override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setBody(
                 when (request.path!!.removePrefix("/api/v1").substringBefore('?')) {
                     "/health" -> """{"status":"ok","name":"onritsu","version":"1","api_version":1,"min_app_api_version":1,"setup_required":false}"""
+                    "/auth/me" -> """{"user":{"id":"u","username":"user","role":"admin"}}"""
                     "/libraries" -> """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true,"can_write":true,"track_count":1}]}"""
                     "/tracks" -> """{"tracks":[]}"""
                     "/playlists" -> """{"playlists":[]}"""

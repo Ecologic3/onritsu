@@ -37,6 +37,7 @@ class SongFinderTest : UiHarness() {
                 if (what in refused) return MockResponse().setResponseCode(502).setBody("""{"error":"importer_search_failed"}""")
                 val body = when (what) {
                     "/health" -> """{"status":"ok","name":"onritsu","version":"1","api_version":1,"min_app_api_version":1,"setup_required":false}"""
+                    "/auth/me" -> """{"user":{"id":"u","username":"user","role":"admin"}}"""
                     "/libraries" -> """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true,"can_write":$canWrite,"track_count":1}]}"""
                     "/tracks" -> """{"tracks":[${songs.joinToString { """{"id":"${it.lowercase()}","library_id":"lib","rel_path":"$it.wav","format":"wav","duration_ms":3000,"title":"$it","artist":"Vela"}""" }}]}"""
                     "/playlists" -> """{"playlists":[]}"""
