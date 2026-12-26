@@ -23,6 +23,9 @@ WEB = ("svelte", "esm-env")
 APACHE = "Apache-2.0"
 KNOWN = {"The Apache Software License, Version 2.0": APACHE, "The Apache License, Version 2.0": APACHE, "Apache License, Version 2.0": APACHE,
          "Apache 2.0": APACHE, "Apache-2.0": APACHE, "The MIT License": "MIT", "MIT": "MIT"}
+# Libraries that come without the text of their license.
+PROTOBUF = "scripts/protobuf-license.txt"
+TEXTS = {"androidx.glance:glance-appwidget-external-protobuf": PROTOBUF, "androidx.datastore:datastore-preferences-external-protobuf": PROTOBUF}
 
 
 def run(*command, cwd=ROOT):
@@ -71,7 +74,8 @@ def java():
         found.add((group, name, chosen or asked))
     for group, name, version in sorted(found):
         if pom := next(cache.glob(f"{group}/{name}/{version}/*/*.pom"), None):
-            yield f"{group}:{name} {version}", described(cache, pom), packed(pom.parent.parent)
+            extra = TEXTS.get(f"{group}:{name}")
+            yield f"{group}:{name} {version}", described(cache, pom), packed(pom.parent.parent) or ([(ROOT / extra).read_text().strip()] if extra else [])
 
 
 def packed(folder):

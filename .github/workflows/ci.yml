@@ -79,6 +79,24 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  rust-windows:
+    name: Rust on Windows
+    needs: web
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: web/dist
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: choco install ffmpeg --yes --no-progress
+      - run: cargo test --workspace --locked
+
   android:
     name: Android
     runs-on: ubuntu-24.04
@@ -113,6 +131,9 @@ jobs:
       - run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
       - name: Build the JNI library
         run: ./scripts/build-android-ffi.sh
+      # A release stops for a library whose license is not found. Better noticed here.
+      - name: Collect the licenses of the libraries
+        run: python3 scripts/licenses.py android > licenses.txt
       - name: Lint, unit tests, debug build and release build with R8
         working-directory: android
         run: ./gradlew :app:lintRelease :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
