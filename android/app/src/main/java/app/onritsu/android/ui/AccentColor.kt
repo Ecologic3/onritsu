@@ -5,7 +5,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** The same accent rules as in the web app. Colors are opaque ARGB ints, mixing is linear in sRGB. */
 object AccentColor {
@@ -13,10 +13,9 @@ object AccentColor {
     private const val DEFAULT_DARK = 0xFF4CC9F0.toInt()
     private const val DEFAULT_LIGHT = 0xFF0284C7.toInt()
     private const val WHITE = 0xFFFFFFFF.toInt()
-    private const val INK = 0xFF101828.toInt()
+    private const val BLACK = 0xFF000000.toInt()
     private const val UP_DARK = 0xFF141821.toInt()
     private const val MIN_CONTRAST = 4.5
-    private const val MIN_BRIGHTEST = 140.0
 
     /** Below this it is gray, or noise of the compression. */
     private const val MIN_COLOR = 16
@@ -49,51 +48,78 @@ object AccentColor {
         }
     }
 
-    /** The strongest of [colors], or null when all are black or white. */
+    /** The strongest shade of the main color of [colors]. Null when all of it is black or white. */
     fun strongest(colors: IntArray): Int? {
-        var best: Int? = null
-        var bestScore = -1.0
-        for (candidate in colors) {
-            val r = red(candidate)
-            val g = green(candidate)
-            val b = blue(candidate)
-            val high = max(r, max(g, b))
-            val saturation = if (high == 0) 0.0 else (high - min(r, min(g, b))).toDouble() / high
-            val luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-            if (luma <= 0.18 || luma >= 0.92) continue
-            val score = saturation * 2 + 1 - abs(luma - 0.58)
-            if (score > bestScore) {
-                bestScore = score
-                best = candidate
-            }
-        }
-        return best?.let { brighten(it, MIN_BRIGHTEST) } ?: fromTheDark(colors)
+        val main = mainHue(colors)
+        if (main == null) return colors.maxByOrNull(::strength)?.takeIf { strength(it) >= 0 }?.let { brighten(it, 140) }
+        val shades = colors.filter { isNear(it, main, 12) }.ifEmpty { colors.filter { isNear(it, main, 25) } }
+        val best = shades.maxBy(::strength)
+        // Thin lines on black: their average with the black around them is always dark.
+        return if (strength(best) < 0) brighten(shades.maxBy(::amount), 255) else brighten(best, 140)
     }
 
-    /** The color of thin lines on black, whose average with the black around them is always dark. */
-    private fun fromTheDark(colors: IntArray): Int? =
-        colors.maxByOrNull(::amount)?.takeIf { amount(it) >= MIN_COLOR }?.let { brighten(it, 255.0) }
+    private fun highest(color: Int) = max(red(color), max(green(color), blue(color)))
 
-    private fun amount(color: Int): Int {
+    private fun amount(color: Int) = highest(color) - min(red(color), min(green(color), blue(color)))
+
+    /** The place of a color on the color wheel, in degrees. */
+    private fun hue(color: Int): Double {
         val (r, g, b) = Triple(red(color), green(color), blue(color))
-        return max(r, max(g, b)) - min(r, min(g, b))
+        val range = amount(color).toDouble()
+        return when {
+            range == 0.0 -> 0.0
+            highest(color) == r -> 60 * (((g - b) / range + 6) % 6)
+            highest(color) == g -> 60 * ((b - r) / range + 2)
+            else -> 60 * ((r - g) / range + 4)
+        }
     }
 
-    private fun brighten(color: Int, atLeast: Double): Int {
-        val boost = max(1.0, atLeast / max(1, max(red(color), max(green(color), blue(color)))))
-        return rgb(
-            min(255, (red(color) * boost).roundToInt()),
-            min(255, (green(color) * boost).roundToInt()),
-            min(255, (blue(color) * boost).roundToInt()),
-        )
+    private fun isNear(color: Int, place: Int, degrees: Int): Boolean {
+        val distance = abs(hue(color) - place)
+        return amount(color) >= MIN_COLOR && min(distance, 360 - distance) <= degrees
     }
 
-    /** Moves [accent] towards the text color in steps of 5% until it can be read on the open menu entry. */
+    /** The place on the color wheel with the most color of a cover, or null when it is black and white. */
+    private fun mainHue(colors: IntArray): Int? {
+        val wheel = DoubleArray(36)
+        for (color in colors) {
+            if (amount(color) < MIN_COLOR) continue
+            val share = amount(color) / 255.0
+            // A strong color counts more than a pale one on a larger area.
+            wheel[(hue(color) / 10).toInt() % 36] += share * sqrt(sqrt(share))
+        }
+        val weights = intArrayOf(1, 2, 3, 2, 1)
+        val around = wheel.indices.map { i -> weights.indices.fold(0.0) { sum, k -> sum + weights[k] * wheel[(i + k + 34) % 36] } }
+        val most = around.max()
+        return if (most == 0.0) null else around.indexOf(most) * 10 + 5
+    }
+
+    /** High for strong colors that are neither very dark nor very bright, which have -1. */
+    private fun strength(color: Int): Double {
+        val saturation = if (highest(color) == 0) 0.0 else amount(color).toDouble() / highest(color)
+        val luma = (0.299 * red(color) + 0.587 * green(color) + 0.114 * blue(color)) / 255
+        return if (luma > 0.18 && luma < 0.92) saturation * 2 + 1 - abs(luma - 0.58) else -1.0
+    }
+
+    private fun brighten(color: Int, atLeast: Int): Int = scale(color, max(1.0, atLeast.toDouble() / max(1, highest(color))))
+
+    private fun scale(color: Int, factor: Double): Int {
+        fun channel(c: Int) = min(255, floor(c * factor + 0.5).toInt())
+        return rgb(channel(red(color)), channel(green(color)), channel(blue(color)))
+    }
+
+    /**
+     * Makes the color brighter (light theme: darker) until text in it is readable. It keeps its strength,
+     * and gets white only when it cannot be brighter without.
+     */
     fun readable(accent: Int, dark: Boolean): Int {
-        val towards = if (dark) WHITE else INK
-        return (0..20).asSequence()
-            .map { step -> mix(accent, towards, step * 5 / 100.0) }
-            .firstOrNull { contrast(it, openEntry(it, dark)) >= MIN_CONTRAST } ?: towards
+        val full = 255.0 / max(1, highest(accent))
+        return (0 until 40).asSequence()
+            .map { step ->
+                if (!dark) scale(accent, 1 - step / 40.0)
+                else mix(scale(accent, 1 + (full - 1) * (min(step, 20) / 20.0)), WHITE, max(0, step - 20) / 20.0)
+            }
+            .firstOrNull { contrast(it, openEntry(it, dark)) >= MIN_CONTRAST } ?: if (dark) WHITE else BLACK
     }
 
     /** The background of the open menu entry, which has the accent in it twice. */

@@ -3,6 +3,7 @@ package app.onritsu.android.ui
 import app.onritsu.android.data.Artists
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -67,9 +68,15 @@ class BlueprintTest {
         assertEquals(color("#8bc34a"), AccentColor.strongest(cover))
         // Dark colors are made brighter.
         assertEquals(color("#8c3535"), AccentColor.strongest(intArrayOf(color("#692828"))))
-        // Thin orange lines on black, also next to the noise of a compressed picture.
-        assertEquals(color("#ff6f16"), AccentColor.strongest(intArrayOf(color("#020006"), color("#451e06"), color("#190402"))))
-        assertNull(AccentColor.strongest(intArrayOf(color("#000000"), color("#ffffff"), color("#0c0409"))))
+        assertNull(AccentColor.strongest(intArrayOf(color("#000000"), color("#ffffff"))))
+    }
+
+    @Test
+    fun theMainColorOfACoverIsTheSameAsOnTheWeb() {
+        for (vector in web("cover.vectors.json").jsonArray) {
+            val colors = vector.jsonObject["colors"]!!.jsonArray.map { color(it.jsonPrimitive.content) }.toIntArray()
+            assertEquals(vector.jsonObject["accent"]!!.jsonPrimitive.contentOrNull?.let(::color), AccentColor.strongest(colors))
+        }
     }
 
     @Test
@@ -82,7 +89,7 @@ class BlueprintTest {
         val cells = AccentColor.shrink(cover, width, height)
         assertEquals(256, cells.size)
         assertEquals(listOf("#050301", "#415dca", "#eee478").map(::color), listOf(0, 100, 255).map { cells[it] })
-        assertEquals(color("#05e426"), AccentColor.strongest(cells))
+        assertEquals(color("#ee128f"), AccentColor.strongest(cells))
         // An image smaller than the cells repeats its pixels.
         assertEquals(setOf(color("#102030")), AccentColor.shrink(intArrayOf(color("#102030")), 1, 1).toSet())
     }
@@ -90,6 +97,6 @@ class BlueprintTest {
     @Test
     fun theDefaultAccentIsReadableToo() {
         assertEquals(color("#4cc9f0"), AccentColor.forTheme(null, dark = true))
-        assertEquals(color("#075e8f"), AccentColor.forTheme(null, dark = false))
+        assertEquals(color("#015c8b"), AccentColor.forTheme(null, dark = false))
     }
 }
