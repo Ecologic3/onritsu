@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
@@ -36,7 +37,7 @@ class WidgetTest : PlayerHarness() {
     private val widgets = listOf(OnritsuWidget(), OnritsuCoverWidget())
 
     /** The views a launcher would show in [width] dp. */
-    private fun render(widget: PlayerWidget, width: Int): ViewGroup {
+    private fun render(widget: PlayerWidget, width: Int, height: Int = 64): ViewGroup {
         var made: RemoteViews? = null
         // On the main thread, as on a phone. On several threads Glance can hand out a layout it is still changing.
         scope.launch { made = widget.compose(app) }
@@ -49,7 +50,7 @@ class WidgetTest : PlayerHarness() {
             SizeF::class.java,
         )
         val parent = FrameLayout(app)
-        parent.addView(apply.invoke(made, app, parent, null, SizeF(width.toFloat(), 64f)) as View)
+        parent.addView(apply.invoke(made, app, parent, null, SizeF(width.toFloat(), height.toFloat())) as View)
         return parent
     }
 
@@ -58,7 +59,12 @@ class WidgetTest : PlayerHarness() {
     /** Texts and buttons from left to right. */
     private fun View.shown(): List<String> = all().mapNotNull { (it as? TextView)?.text?.toString() ?: it.contentDescription?.toString() }
 
-    private fun View.cover(): Bitmap? = all().firstNotNullOfOrNull { ((it as? ImageView)?.drawable as? BitmapDrawable)?.bitmap }
+    private fun View.pictures(): List<Bitmap> = all().mapNotNull { ((it as? ImageView)?.drawable as? BitmapDrawable)?.bitmap }
+
+    private fun View.cover(): Bitmap? = pictures().find { it.height > 1 }
+
+    /** Where the background is the strongest. */
+    private fun View.color(): Int = pictures().first { it.height == 1 }.getPixel(0, 0)
 
     @Before
     fun renewImageLoader() {
@@ -69,6 +75,8 @@ class WidgetTest : PlayerHarness() {
     @Test
     fun showTheSongAndGoBackToTheNameOfTheApp() {
         for (widget in widgets) assertEquals(listOf("Onritsu", "Previous", "Play", "Next"), render(widget, 300).shown())
+        val blue = render(widgets[0], 300).color()
+        assertTrue(Color.blue(blue) > Color.red(blue))
 
         val file = File(app.cacheDir, "cover.png")
         file.outputStream().use { Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -77,21 +85,29 @@ class WidgetTest : PlayerHarness() {
         playOnRepeat(songs)
         waitFor("playback") { player?.isPlaying == true }
         for (widget in widgets) assertEquals(listOf("Title a", "Artist a", "Previous", "Pause", "Next"), render(widget, 300).shown())
-        assertNull(render(widgets[0], 300).cover())
-        val cover = render(widgets[1], 300).cover()!!
-        assertEquals(128 to 128, cover.width to cover.height)
-        assertEquals(Color.RED, cover.getPixel(64, 64))
+        for (widget in widgets) {
+            for (height in listOf(64, 100)) {
+                val shown = render(widget, 300, height)
+                assertTrue(Color.red(shown.color()) > Color.blue(shown.color()))
+                val cover = shown.cover()!!
+                assertEquals(128 to 128, cover.width to cover.height)
+                assertEquals(Color.RED, cover.getPixel(64, 64))
+            }
+        }
 
         playback.clearQueue()
         for (widget in widgets) assertEquals(listOf("Onritsu", "Previous", "Play", "Next"), render(widget, 300).shown())
-        assertNull(render(widgets[1], 300).cover())
+        for (widget in widgets) {
+            assertNull(render(widget, 300).cover())
+            assertEquals(blue, render(widget, 300).color())
+        }
     }
 
     @Test
     fun narrowOnesLeaveOutPrevious() {
-        assertEquals(listOf("Onritsu", "Play", "Next"), render(widgets[0], 190).shown())
-        assertEquals(listOf("Onritsu", "Previous", "Play", "Next"), render(widgets[0], 225).shown())
-        assertEquals(listOf("Onritsu", "Play", "Next"), render(widgets[1], 250).shown())
+        for (widget in widgets) assertEquals(listOf("Onritsu", "Play", "Next"), render(widget, 250).shown())
+        // There the buttons have a row of their own.
+        for (widget in widgets) assertEquals(listOf("Onritsu", "Previous", "Play", "Next"), render(widget, 200, 90).shown())
     }
 
     @Test
