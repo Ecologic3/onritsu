@@ -18,6 +18,9 @@ object AccentColor {
     private const val MIN_CONTRAST = 4.5
     private const val MIN_BRIGHTEST = 140.0
 
+    /** Below this it is gray, or noise of the compression. */
+    private const val MIN_COLOR = 16
+
     /** The color to use in a theme, made from the color of a cover or null without one. */
     fun forTheme(cover: Int?, dark: Boolean): Int =
         readable(cover ?: if (dark) DEFAULT_DARK else DEFAULT_LIGHT, dark)
@@ -64,8 +67,20 @@ object AccentColor {
                 best = candidate
             }
         }
-        val color = best ?: return null
-        val boost = max(1.0, MIN_BRIGHTEST / max(1, max(red(color), max(green(color), blue(color)))))
+        return best?.let { brighten(it, MIN_BRIGHTEST) } ?: fromTheDark(colors)
+    }
+
+    /** The color of thin lines on black, whose average with the black around them is always dark. */
+    private fun fromTheDark(colors: IntArray): Int? =
+        colors.maxByOrNull(::amount)?.takeIf { amount(it) >= MIN_COLOR }?.let { brighten(it, 255.0) }
+
+    private fun amount(color: Int): Int {
+        val (r, g, b) = Triple(red(color), green(color), blue(color))
+        return max(r, max(g, b)) - min(r, min(g, b))
+    }
+
+    private fun brighten(color: Int, atLeast: Double): Int {
+        val boost = max(1.0, atLeast / max(1, max(red(color), max(green(color), blue(color)))))
         return rgb(
             min(255, (red(color) * boost).roundToInt()),
             min(255, (green(color) * boost).roundToInt()),

@@ -55,6 +55,29 @@ export function shrink(pixels: ArrayLike<number>, width: number, height: number)
   return cells;
 }
 
+/** Below this it is gray, or noise of the compression. */
+const MIN_COLOR = 16;
+
+/** The color of thin lines on black, whose average with the black around them is always dark. */
+function fromTheDark(pixels: ArrayLike<number>): Rgb | null {
+  let best: Rgb | null = null;
+  let most = MIN_COLOR - 1;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const color: Rgb = [pixels[i], pixels[i + 1], pixels[i + 2]];
+    const amount = Math.max(...color) - Math.min(...color);
+    if (amount > most) {
+      most = amount;
+      best = color;
+    }
+  }
+  return best && brighten(best, 255);
+}
+
+function brighten(color: Rgb, atLeast: number): Rgb {
+  const boost = Math.max(1, atLeast / Math.max(...color, 1));
+  return color.map((c) => Math.min(255, Math.round(c * boost))) as Rgb;
+}
+
 /** The most colorful pixel of RGBA data that is neither very dark nor very bright. */
 export function pickAccent(pixels: ArrayLike<number>): Rgb | null {
   let best: Rgb | null = null;
@@ -70,9 +93,7 @@ export function pickAccent(pixels: ArrayLike<number>): Rgb | null {
       best = [r, g, b];
     }
   }
-  if (!best) return null;
-  const boost = Math.max(1, 140 / Math.max(...best, 1));
-  return best.map((c) => Math.min(255, Math.round(c * boost))) as Rgb;
+  return best ? brighten(best, 140) : fromTheDark(pixels);
 }
 
 /** The background of the open menu entry, which has the accent in it twice. */

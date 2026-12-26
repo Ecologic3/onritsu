@@ -67,7 +67,9 @@ class BlueprintTest {
         assertEquals(color("#8bc34a"), AccentColor.strongest(cover))
         // Dark colors are made brighter.
         assertEquals(color("#8c3535"), AccentColor.strongest(intArrayOf(color("#692828"))))
-        assertNull(AccentColor.strongest(intArrayOf(color("#000000"), color("#ffffff"))))
+        // Thin orange lines on black, also next to the noise of a compressed picture.
+        assertEquals(color("#ff6f16"), AccentColor.strongest(intArrayOf(color("#020006"), color("#451e06"), color("#190402"))))
+        assertNull(AccentColor.strongest(intArrayOf(color("#000000"), color("#ffffff"), color("#0c0409"))))
     }
 
     @Test

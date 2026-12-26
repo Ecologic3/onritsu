@@ -36,6 +36,10 @@ describe('accent', () => {
 
   it('brightens dark covers and ignores black and white', () => {
     expect(Math.max(...pickAccent(pixels('#000000', '#ffffff', '#3c3c5a'))!)).toBe(140);
-    expect(pickAccent(pixels('#000000', '#ffffff'))).toBeNull();
+    expect(pickAccent(pixels('#000000', '#ffffff', '#0c0409'))).toBeNull();
+  });
+
+  it('finds thin lines on black', () => {
+    expect(toHex(pickAccent(pixels('#020006', '#451e06', '#190402'))!)).toBe('#ff6f16');
   });
 });
