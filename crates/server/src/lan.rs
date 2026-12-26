@@ -69,6 +69,7 @@ pub fn announce(config: &Config, server_id: &str) {
     let (config, server_id) = (config.clone(), server_id.to_string());
     std::thread::spawn(move || {
         let mut announced: Option<(String, ServiceDaemon)> = None;
+        let mut last_error = String::new();
         loop {
             let now = url(&config);
             if now.as_ref() != announced.as_ref().map(|(url, _)| url) {
@@ -79,7 +80,12 @@ pub fn announce(config: &Config, server_id: &str) {
                 announced = now.and_then(|url| match start(&config, &server_id, &url) {
                     Ok(daemon) => Some((url, daemon)),
                     Err(err) => {
-                        tracing::warn!("Not announced in the local network: {err}");
+                        // In a container it stays like this, so it is said once.
+                        let err = err.to_string();
+                        if err != last_error {
+                            tracing::warn!("Not announced in the local network: {err}");
+                            last_error = err;
+                        }
                         None
                     }
                 });
