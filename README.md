@@ -1,5 +1,7 @@
 # Onritsu (音律)
 
+![Onritsu on a phone: every song brings the colors of its cover](docs/images/onritsu.gif)
+
 A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 web app** built in, and a **native Android app** that also works without any server. A Tauri desktop app is planned for v2.
 
 ## Features
@@ -17,6 +19,10 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 - The setups for the server [update themselves](docs/SELF_HOSTING.md#updating), and so does the app
 
 ### Web and Android
+
+![The phone app: player, playlist, lyrics and stats](docs/images/phone.webp)
+
+![The web app with the playlist Evening](docs/images/browser.webp)
 
 Both apps look the same and use the same library, playlists, favorites and stats. The differences:
 
