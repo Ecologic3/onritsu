@@ -2,6 +2,7 @@ package app.onritsu.android.data
 
 import androidx.room.withTransaction
 import app.onritsu.android.data.api.ApiHttpException
+import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.OnritsuApiClient
 import app.onritsu.android.data.api.PlayEventUploadDto
 import app.onritsu.android.data.api.PlaylistDetailDto
@@ -99,6 +100,8 @@ class ServerSync(
         val trackCount: Int,
         /** Libraries this user cannot change. */
         val readOnlyLibraries: Set<String>,
+        /** Those that belong to this user, also while their disk is not there. */
+        val ownLibraries: List<LibraryRecordDto>,
     )
 
     /**
@@ -147,7 +150,11 @@ class ServerSync(
         val playlists = api.playlists().playlists
         val details = playlists.mapNotNull { p -> resultOf { api.getPlaylist(p.id) }.getOrNull() }
         applyPlaylists(playlists, details)
-        Outcome(tracks.size, libraries.filter { !it.canWrite }.map { it.id }.toSet())
+        Outcome(
+            trackCount = tracks.size,
+            readOnlyLibraries = libraries.filter { !it.canWrite }.map { it.id }.toSet(),
+            ownLibraries = libraries.filter { it.canManage && it.canWrite },
+        )
     }
 
     // Started in the background, so the user may have signed out by now.

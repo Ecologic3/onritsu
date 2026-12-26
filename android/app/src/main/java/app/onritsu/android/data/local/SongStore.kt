@@ -97,6 +97,10 @@ class SongStore(
     }
 
     companion object {
+        /** Artist and album of a stored song as folders, without the ones they are in on this phone. */
+        fun folderOf(relPath: String): String =
+            relPath.substringBeforeLast('/', "").removePrefix("${Environment.DIRECTORY_MUSIC}/Onritsu").removePrefix("Imported").trim('/')
+
         private const val MAX_COVER = 1000
         private const val MAX_NAME = 100
 

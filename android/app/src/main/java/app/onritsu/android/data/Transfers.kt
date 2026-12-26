@@ -125,12 +125,12 @@ class TransferQueue<T : Any>(
     }
 }
 
-/** Ids of the songs still to be saved on this phone, so the next app start goes on with them. */
-class WantedDownloads(context: Context) {
+/** Ids of songs that are still to be transferred, so the next app start goes on with them. */
+class WaitingSongs(context: Context, private val key: String) {
     private val sp = context.getSharedPreferences("onritsu_downloads", Context.MODE_PRIVATE)
 
     @Synchronized
-    fun all(): Set<String> = sp.getStringSet(KEY, null)?.toSet().orEmpty()
+    fun all(): Set<String> = sp.getStringSet(key, null)?.toSet().orEmpty()
 
     @Synchronized
     fun add(ids: Collection<String>) = save(all() + ids)
@@ -145,9 +145,13 @@ class WantedDownloads(context: Context) {
     @Synchronized
     fun clear() = save(emptySet())
 
-    private fun save(ids: Set<String>) = sp.edit().putStringSet(KEY, ids).apply()
+    private fun save(ids: Set<String>) = sp.edit().putStringSet(key, ids).apply()
 
-    private companion object {
-        const val KEY = "wanted"
+    companion object {
+        /** To be saved on this phone. */
+        const val DOWNLOADS = "wanted"
+
+        /** Fetched on this phone and not on the server yet. */
+        const val UPLOADS = "new"
     }
 }

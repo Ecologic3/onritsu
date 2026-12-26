@@ -322,6 +322,59 @@ class MusicRepositoryTest : AndroidDataTest() {
     }
 
     @Test
+    fun aSongFetchedOnThisPhoneAlsoGoesToTheServer() = runBlocking {
+        val jobs = context.getSystemService(JobScheduler::class.java)
+        val folder = File(context.filesDir, "imported_audio/Vela/Tide").apply { mkdirs() }
+        suspend fun fetched(name: String) =
+            repository.addStored(Uri.fromFile(File(folder, name).apply { writeText(name) }))!!
+        suspend fun awaitUploads(count: Int) =
+            withTimeout(10_000L) { while (server.uploads != count || repository.hasServerWork()) delay(20) }
+
+        // Without a server it is just a song on this phone, also after signing in to one later.
+        fetched("Before.mp3")
+        assertFalse(repository.hasServerWork())
+        network(isWifi = true)
+        signIn()
+        fetched("Glass.mp3")
+        awaitUploads(1)
+        assertTrue(server.uploaded.single(), Regex("name=\"subfolder\"[\\s\\S]*?Vela/Tide\r\n").containsMatchIn(server.uploaded.single()))
+        assertTrue("Glass.mp3" in server.uploaded.single())
+
+        // Out of reach, then on mobile data: it waits, and a job looks after it.
+        server.reachable = false
+        val waiting = fetched("Copper.mp3")
+        assertNotNull(jobs.getPendingJob(1_800_000_003))
+        network(isWifi = false)
+        server.reachable = true
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertEquals(1, server.uploads)
+        assertEquals(setOf(waiting), WaitingSongs(context, WaitingSongs.UPLOADS).all())
+        network(isWifi = true)
+        repository.syncFromServer().getOrThrow()
+        awaitUploads(2)
+
+        // Refused for good, and said once.
+        val messages = Collections.synchronizedList(mutableListOf<Notice>())
+        val listening = launch(Dispatchers.Default) { repository.messages.collect { messages += it } }
+        fetched("bad.mp3")
+        withTimeout(5_000L) { while (Notice("bad.mp3: Not readable as audio", isError = true) !in messages) delay(20) }
+        assertFalse(repository.hasServerWork())
+        listening.cancel()
+
+        // Never into somebody else's library, and not when it is turned off.
+        server.isLibraryOwn = false
+        fetched("Shared.mp3")
+        withTimeout(5_000L) { while (repository.hasServerWork()) delay(20) }
+        server.isLibraryOwn = true
+        repository.setUploadNewSongs(false)
+        fetched("Off.mp3")
+        repository.syncFromServer().getOrThrow()
+        delay(200)
+        assertEquals(2, server.uploads)
+    }
+
+    @Test
     fun transfersKeepAJobGoingUntilNothingIsLeft() = runBlocking {
         signIn()
         val scheduler = context.getSystemService(JobScheduler::class.java)

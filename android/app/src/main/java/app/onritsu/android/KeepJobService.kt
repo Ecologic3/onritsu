@@ -25,7 +25,10 @@ class KeepJobService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val repository = (application as OnritsuApp).repository
-        if (!repository.prefs.keepAll) return false
+        if (!repository.hasServerWork()) {
+            update(this, isOn = false)
+            return false
+        }
         scope.launch {
             val failure = repository.syncFromServer().exceptionOrNull()
             repository.runTransfers { _, _ -> }

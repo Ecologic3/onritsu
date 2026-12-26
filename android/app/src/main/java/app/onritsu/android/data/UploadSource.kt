@@ -17,6 +17,8 @@ data class UploadItem(
     val uri: Uri,
     val name: String,
     val subfolder: String,
+    /** Set for a song that was fetched on this phone. Nobody picked it, so it is in no list of files. */
+    val newSongId: String? = null,
 ) {
     val key: String get() = "$libraryId|$subfolder|$uri"
 }

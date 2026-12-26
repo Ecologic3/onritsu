@@ -143,6 +143,11 @@ class PhoneSourceTest : UiHarness() {
         model.finder.load()
         settle()
         assertTrue(has("Importer This phone"))
+
+        tap("Menu")
+        tap("Settings")
+        tap("Upload new songs to the server")
+        assertFalse(app.repository.prefs.uploadNewSongs)
         server.shutdown()
     }
 }

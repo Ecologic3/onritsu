@@ -138,6 +138,7 @@ private fun ServerSettings(shell: Shell) {
     var version by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
     var keepAll by remember { mutableStateOf(repository.prefs.keepAll) }
+    var uploadNew by remember { mutableStateOf(repository.prefs.uploadNewSongs) }
     LaunchedEffect(sessionExpired) {
         if (sessionExpired) return@LaunchedEffect
         repository.fetchServerLibraries().onSuccess { libraries = "${it.size}" }
@@ -157,6 +158,12 @@ private fun ServerSettings(shell: Shell) {
         keepAll = it
         repository.setKeepAll(it)
     })
+    if (repository.phoneSource != null) {
+        SwitchRow("Upload new songs to the server", checked = uploadNew, onCheckedChange = {
+            uploadNew = it
+            repository.setUploadNewSongs(it)
+        })
+    }
     SettingRow(Page.Fixed.LIBRARIES.label, value = libraries, onClick = { shell.open(Page.Fixed.LIBRARIES) })
     SettingRow(Page.Fixed.STATUS.label, value = version, onClick = { shell.open(Page.Fixed.STATUS) })
 

@@ -167,7 +167,7 @@ class MusicRepository(
     @Volatile
     private var isKeepAllPaused = false
     private var isStorageReported = false
-    private val wantedDownloads = WantedDownloads(context)
+    private val wantedDownloads = WaitingSongs(context, WaitingSongs.DOWNLOADS)
 
     @Volatile
     private var downloadError: Throwable? = null
@@ -202,6 +202,8 @@ class MusicRepository(
     /** The files of the running or last upload batch. */
     val uploadRows: StateFlow<List<UploadRow>> = _uploadRows.asStateFlow()
 
+    private val newSongs = WaitingSongs(context, WaitingSongs.UPLOADS)
+    private val newSongsSent = AtomicBoolean(false)
     private val uploadQueue = TransferQueue<UploadItem>(
         scope = appScope,
         parallelism = 2,
@@ -210,12 +212,21 @@ class MusicRepository(
         onItemFailed = { item, error ->
             setUploadState(item, UploadState.FAILED, uploadError(error))
             context.releaseReadAccess(item.uri)
+            // After a lost connection the next sync tries it again.
+            if (item.newSongId != null && !error.isTransient()) {
+                newSongs.remove(listOf(item.newSongId))
+                report("${item.name}: ${uploadError(error)}")
+            }
         },
         onBatchDone = { finishUploads() },
         transfer = { item ->
             setUploadState(item, UploadState.UPLOADING)
             setUploadState(item, upload(item))
             context.releaseReadAccess(item.uri)
+            if (item.newSongId != null) {
+                newSongs.remove(listOf(item.newSongId))
+                newSongsSent.set(true)
+            }
         },
     )
     val uploads: StateFlow<TransferState> = uploadQueue.state
@@ -308,6 +319,7 @@ class MusicRepository(
                 dao.forgetPendingFavorites()
                 dao.forgetUnsyncedPlays()
                 wantedDownloads.clear()
+                newSongs.clear()
                 prefs.keepAll = false
             }
             prefs.serverUrl = serverUrl
@@ -328,6 +340,7 @@ class MusicRepository(
     suspend fun disconnectServer(keepDownloads: Boolean = false) = sync.changeSession {
         cancelDownloads()
         cancelUploads()
+        newSongs.clear()
         if (api.isConfigured()) {
             withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { resultOf { api.logout() } }
         }
@@ -427,6 +440,7 @@ class MusicRepository(
         pushAll()
         val outdated = dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) }
         downloadQueue.enqueue(outdated.map { DownloadItem(it) })
+        uploadNewSongs(outcome.ownLibraries)
         if (resumeDownloads()) TransferJobService.schedule(context)
         outcome.trackCount
     }
@@ -595,7 +609,13 @@ class MusicRepository(
     /** Takes a file from the [SongStore] into the library. Returns the id of the song. */
     internal suspend fun addStored(address: Uri): String? {
         scanLocalLibrary()
-        return dao.getTracksBySource("local").firstOrNull { it.localUri == address.toString() }?.id
+        val song = dao.getTracksBySource("local").firstOrNull { it.localUri == address.toString() } ?: return null
+        if (api.isConfigured() && prefs.uploadNewSongs && song.twinId == null) {
+            newSongs.add(listOf(song.id))
+            KeepJobService.update(context, isOn = true)
+            appScope.launch { syncFromServer() }
+        }
+        return song.id
     }
 
     /** Fetches a song with [phoneSource]. Returns the id of the job. */
@@ -626,9 +646,35 @@ class MusicRepository(
         }
     }
 
+    fun setUploadNewSongs(isOn: Boolean) {
+        prefs.uploadNewSongs = isOn
+        if (!isOn) newSongs.clear()
+    }
+
+    /** Sends the songs that were fetched on this phone into a library of this user, never into somebody else's. */
+    private suspend fun uploadNewSongs(ownLibraries: List<LibraryRecordDto>) {
+        val waiting = newSongs.all()
+        if (waiting.isEmpty() || isNetworkMetered()) return
+        val songs = if (ownLibraries.isEmpty()) emptyList() else dao.getTracksByIds(waiting.toList())
+        // The server can have got the song in another way by now.
+        val open = songs.filter { it.twinId == null && it.missingSince == null }
+        newSongs.remove(waiting - open.mapTo(HashSet()) { it.id })
+        val library = ownLibraries.firstOrNull { it.available } ?: return
+        uploadQueue.enqueue(
+            open.map { song ->
+                val uri = Uri.parse(song.localUri)
+                UploadItem(library.id, uri, importedFiles.nameOf(uri), SongStore.folderOf(song.relPath), song.id)
+            },
+        )
+    }
+
+    /** There is something to do with the server that nobody has to open the app for. */
+    fun hasServerWork(): Boolean = api.isConfigured() && (prefs.keepAll || newSongs.all().isNotEmpty())
+
     /** Stops the running batch. What was uploaded so far stays. */
     fun cancelUploads() {
         if (!uploads.value.isActive) return
+        newSongs.clear()
         uploadQueue.cancel()
         context.releaseReadAccessExcept(prefs.localFolderUris)
         _uploadRows.update { rows -> rows.map { if (it.state.isFinal) it else it.copy(state = UploadState.CANCELLED) } }
@@ -656,8 +702,8 @@ class MusicRepository(
 
     private suspend fun finishUploads(cancelled: Boolean = false) {
         val rows = _uploadRows.value
-        if (!cancelled) report(uploadSummary(rows), isError = rows.any { it.state == UploadState.FAILED })
-        if (rows.any { it.state == UploadState.ADDED }) syncFromServer()
+        if (!cancelled && rows.isNotEmpty()) report(uploadSummary(rows), isError = rows.any { it.state == UploadState.FAILED })
+        if (newSongsSent.getAndSet(false) || rows.any { it.state == UploadState.ADDED }) syncFromServer()
     }
 
     // Offline copies
@@ -675,7 +721,7 @@ class MusicRepository(
     /** Keeps every song of the server on this phone, also those that are added later. */
     fun setKeepAll(isOn: Boolean) {
         prefs.keepAll = isOn
-        KeepJobService.update(context, isOn)
+        KeepJobService.update(context, isOn = hasServerWork())
         if (!isOn) return cancelDownloads()
         isKeepAllPaused = false
         isStorageReported = false

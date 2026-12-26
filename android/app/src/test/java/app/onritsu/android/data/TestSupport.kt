@@ -89,6 +89,10 @@ class FakeServer : Interceptor {
     @Volatile
     var uploads = 0
 
+    /** The bodies of uploads. */
+    val uploaded: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    var isLibraryOwn = true
+
     /** Ids that exist but are left out of the listing. */
     val unlisted = HashSet<String>()
 
@@ -141,8 +145,9 @@ class FakeServer : Interceptor {
                 200 to """{"user":{"id":"u","username":"$user","role":"admin"},"token":"ons_$user"}"""
             }
             parts[0] == "auth" -> 200 to "{}"
-            parts.last() == "upload" -> upload(Regex("""filename="(.*?)"""").find(body)!!.groupValues[1])
-            path == "/libraries" -> 200 to """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true}]}"""
+            parts.last() == "upload" -> uploaded.add(body).let { upload(Regex("""filename="(.*?)"""").find(body)!!.groupValues[1]) }
+            path == "/libraries" ->
+                200 to """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true,"can_manage":$isLibraryOwn}]}"""
             path == "/tracks" -> {
                 val offset = request.url.queryParameter("offset")!!.toInt()
                 val limit = request.url.queryParameter("limit")!!.toInt()

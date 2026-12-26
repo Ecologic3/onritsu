@@ -24,7 +24,7 @@ class OnritsuApp : Application(), ImageLoaderFactory {
         repository = MusicRepository(this)
         playbackManager = PlaybackManager(this, repository)
         if (repository.updates != null) UpdateJobService.schedule(this)
-        if (repository.prefs.keepAll) KeepJobService.update(this, isOn = true)
+        if (repository.hasServerWork()) KeepJobService.update(this, isOn = true)
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: Activity) {

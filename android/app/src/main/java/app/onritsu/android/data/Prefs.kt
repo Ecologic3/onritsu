@@ -130,6 +130,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("keep_all", false)
         set(value) = sp.edit().putBoolean("keep_all", value).apply()
 
+    /** Songs that are fetched on this phone also go to the server. */
+    var uploadNewSongs: Boolean
+        get() = sp.getBoolean("upload_new_songs", true)
+        set(value) = sp.edit().putBoolean("upload_new_songs", value).apply()
+
     var autoUpdate: Boolean
         get() = sp.getBoolean("auto_update", true)
         set(value) = sp.edit().putBoolean("auto_update", value).apply()
