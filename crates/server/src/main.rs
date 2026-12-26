@@ -8,13 +8,10 @@ use onritsu_server::lan;
 use onritsu_server::library::ensure_default_library;
 use onritsu_server::migrate::migrate_legacy_db;
 use onritsu_server::routes::importers::ensure_preset_importer;
-use onritsu_server::update;
 use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -35,17 +32,12 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        // `check-database` is how a server tries the very program it calls.
-        if ["reset-password", "migrate-legacy", "version", "--version", "-V"].contains(&args[0].as_str()) {
-            update::enter_command(&config, &args);
-        }
         return run_command(&config, &args.iter().map(String::as_str).collect::<Vec<_>>());
     }
     for dir in [config.data_dir.clone(), config.cache_dir()] {
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
 
-    update::enter(&config);
     let db = Database::open(&config.db_path())?;
 
     if let Some(ref music_dir) = config.default_music_dir
@@ -71,10 +63,7 @@ async fn main() -> anyhow::Result<()> {
         login_guard: LoginGuard::default(),
         subsonic_catalogs: Default::default(),
         imports: Default::default(),
-        updates: Default::default(),
     };
-    let updates = state.updates.clone();
-    update::spawn_updater(&state);
 
     let app = build_app(state);
     // Otherwise the last part of a short answer waits 40 ms for the client.
@@ -85,17 +74,12 @@ async fn main() -> anyhow::Result<()> {
     lan::announce(&announced, &db.server_id()?);
 
     let (stopping_tx, stopping_rx) = oneshot::channel::<()>();
-    let restarts = Arc::new(AtomicBool::new(false));
-    let restarting = restarts.clone();
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        tokio::select! {
-            () = shutdown_signal() => {}
-            () = updates.restart_wanted() => restarting.store(true, Ordering::Relaxed),
-        }
+        shutdown_signal().await;
         let _ = stopping_tx.send(());
     });
     let grace_over = async {
@@ -111,9 +95,6 @@ async fn main() -> anyhow::Result<()> {
     if let Err(err) = db.checkpoint() {
         tracing::warn!("WAL checkpoint failed: {err}");
     }
-    if restarts.load(Ordering::Relaxed) {
-        tracing::error!("the new version was not started: {}", update::restart());
-    }
     // Scans and transcodes on blocking threads would keep the runtime alive past the grace period.
     std::process::exit(0);
 }
@@ -122,7 +103,6 @@ const USAGE: &str = "usage:
   onritsu-server                     start the server
   onritsu-server reset-password <username>
   onritsu-server migrate-legacy <legacy_music.db> <username> [library_id]
-  onritsu-server check-database <file>
   onritsu-server version";
 
 /// Commands work on the database of `ONRITSU_DATA_DIR`, also while the server runs.
@@ -141,11 +121,6 @@ fn run_command(config: &Config, args: &[&str]) -> anyhow::Result<()> {
         ["migrate-legacy", legacy_path, username, rest @ ..] if rest.len() <= 1 => {
             let report = migrate_legacy_db(&open()?, Path::new(legacy_path), username, rest.first().copied())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
-        }
-        // How a server tries a new version on a copy, see update.rs. It is brought up to date.
-        ["check-database", path] => {
-            anyhow::ensure!(Path::new(path).is_file(), "no database at {path}");
-            Database::open(Path::new(path))?.user_count()?;
         }
         ["version" | "--version" | "-V"] => println!("onritsu-server {}", env!("CARGO_PKG_VERSION")),
         ["help" | "--help" | "-h"] => println!("{USAGE}"),

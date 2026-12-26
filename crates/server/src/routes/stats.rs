@@ -439,23 +439,6 @@ fn carry_now_playing(elapsed_ms: i64, position_ms: i64, duration_ms: i64, speed:
     )
 }
 
-/// Whether any user plays something, as far as the apps have said.
-pub(crate) fn is_anyone_listening(c: &Connection, now: i64) -> rusqlite::Result<bool> {
-    let mut stmt = c.prepare(
-        "SELECT np.updated_at, np.position_ms, t.duration_ms, np.speed
-         FROM now_playing np JOIN tracks t ON t.id = np.track_id
-         WHERE np.playing = 1",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(r) = rows.next()? {
-        let elapsed_ms = (now - r.get::<_, i64>(0)?).max(0) * 1000;
-        if carry_now_playing(elapsed_ms, r.get(1)?, r.get(2)?, r.get(3)?).1 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 pub async fn get_now_playing(State(state): State<AppState>, user: AuthUser) -> impl IntoResponse {
     match state.db.with_conn(|c| now_playing(c, &user.id, now_unix())) {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
@@ -731,20 +714,6 @@ mod tests {
         assert_eq!(days(f.stats("range=week&tz_offset_minutes=60").await), [2]);
         assert_eq!(days(f.stats("range=week&tz_offset_minutes=-60").await), [2]);
         assert_eq!(days(f.stats("range=week&tz_offset_minutes=-9223372036854775808").await), [2]);
-    }
-
-    #[tokio::test]
-    async fn knows_whether_anyone_listens() {
-        let f = Fixture::new().await;
-        let is_listening = |later: i64| f.state.db.with_conn(|c| is_anyone_listening(c, now_unix() + later)).unwrap();
-        assert!(!is_listening(0));
-        let report = |playing: bool| json!({ "track_id": f.tracks[0], "position_ms": 0, "speed": 1.0, "playing": playing, "source": "web" });
-        f.call("POST", "/now-playing", report(true)).await;
-        assert!(is_listening(0));
-        // The app was closed without a word.
-        assert!(!is_listening(DAY_SECS));
-        f.call("POST", "/now-playing", report(false)).await;
-        assert!(!is_listening(0));
     }
 
     #[test]

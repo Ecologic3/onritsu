@@ -7,19 +7,16 @@ pub mod lan;
 pub mod library;
 pub mod migrate;
 pub mod routes;
-pub mod update;
 pub mod watcher;
 
 use auth::LoginGuard;
 use axum::Router;
 use axum::extract::Request;
-use axum::middleware::Next;
 use config::Config;
 use db::Database;
 use routes::importers::Imports;
 use routes::subsonic::Catalogs;
 use tower_http::trace::TraceLayer;
-use update::Updates;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -28,7 +25,6 @@ pub struct AppState {
     pub login_guard: LoginGuard,
     pub subsonic_catalogs: Catalogs,
     pub imports: Imports,
-    pub updates: Updates,
 }
 
 pub fn build_app(state: AppState) -> Router {
@@ -36,10 +32,7 @@ pub fn build_app(state: AppState) -> Router {
     let trace = TraceLayer::new_for_http().make_span_with(
         |req: &Request| tracing::debug_span!("request", method = %req.method(), path = req.uri().path()),
     );
-    let updates = state.updates.clone();
-    routes::app_router(state)
-        .layer(axum::middleware::from_fn(move |req: Request, next: Next| updates.clone().watch(req, next)))
-        .layer(trace)
+    routes::app_router(state).layer(trace)
 }
 
 #[cfg(test)]
@@ -59,7 +52,6 @@ pub(crate) mod tests {
             public_url: None,
             transcode_cache_mb: 1024,
             trusted_proxies: config::loopback_proxies(),
-            auto_update: true,
             importer: None,
             discovery: false,
             local_setup: false,
@@ -73,7 +65,6 @@ pub(crate) mod tests {
                 login_guard: LoginGuard::default(),
                 subsonic_catalogs: Default::default(),
                 imports: Default::default(),
-                updates: Default::default(),
             },
         )
     }

@@ -100,8 +100,6 @@ pub struct Config {
     pub public_url: Option<String>,
     pub transcode_cache_mb: u64,
     pub trusted_proxies: Vec<ProxyNet>,
-    /// Only matters in official builds, see [`crate::update`].
-    pub auto_update: bool,
     pub importer: Option<PresetImporter>,
     /// Whether the server announces itself in the local network, see [`crate::lan`].
     pub discovery: bool,
@@ -170,7 +168,6 @@ impl Config {
             public_url,
             transcode_cache_mb,
             trusted_proxies,
-            auto_update: switch_var("ONRITSU_AUTO_UPDATE", true),
             importer,
             discovery: switch_var("ONRITSU_DISCOVERY", true),
             local_setup: switch_var("ONRITSU_LOCAL_SETUP", false),
@@ -268,7 +265,6 @@ mod tests {
             public_url: None,
             transcode_cache_mb: 64,
             trusted_proxies: loopback_proxies(),
-            auto_update: true,
             importer: None,
             discovery: false,
             local_setup: false,

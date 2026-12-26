@@ -26,8 +26,6 @@ COPY --from=web-builder /src/web/dist ./web/dist
 COPY --from=web-builder /src/web/node_modules/svelte ./web/node_modules/svelte
 COPY --from=web-builder /src/web/node_modules/esm-env ./web/node_modules/esm-env
 COPY scripts/licenses.py scripts/apache-2.0.txt ./scripts/
-# Set for releases, which update themselves. See crates/server/src/update.rs.
-ARG ONRITSU_UPDATES_FROM
 RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked -p onritsu-server \
     && python3 scripts/licenses.py server > THIRD_PARTY_LICENSES
