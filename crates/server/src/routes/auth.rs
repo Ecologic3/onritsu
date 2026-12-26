@@ -105,7 +105,7 @@ fn validate_credentials(username: &str, password: &str) -> Result<String, &'stat
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     {
-        return Err("username may only contain letters, numbers, _, -, and .");
+        return Err("username may only contain the letters a to z, numbers, _, - and .");
     }
     if password.len() < 8 {
         return Err("password must be at least 8 characters");
