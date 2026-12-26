@@ -1,35 +1,20 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import {
-    ApiError,
-    api,
-    errorLabel,
-    uploadFailures,
-    type ImporterSummary,
-    type UploadFailure,
-  } from '../lib/api';
+  import { api, type ImporterSummary } from '../lib/api';
   import { finder } from '../lib/finder.svelte';
   import { library } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
   import { countOf } from '../lib/songs';
   import { decodeText } from '../lib/text';
   import { ui } from '../lib/ui.svelte';
+  import { uploader } from '../lib/uploader.svelte';
   import Dialog from './Dialog.svelte';
   import SongFinder from './SongFinder.svelte';
-
-  interface UploadRow {
-    name: string;
-    state: string;
-    failed?: boolean;
-  }
 
   let subfolder = $state('');
   let fileInput: HTMLInputElement | null = $state(null);
   let playlistInput: HTMLInputElement | null = $state(null);
   let unmatched = $state.raw<string[]>([]);
-  let uploading = $state(false);
-  let uploadPercent = $state(0);
-  let uploads = $state.raw<UploadRow[]>([]);
 
   // Admin add importer form
   let newImpName = $state('');
@@ -40,6 +25,7 @@
   let addError = $state<string | null>(null);
 
   const target = $derived(finder.target);
+  const { percent } = $derived(uploader);
 
   function openLibraries(at: Element) {
     ui.openMenu(at, 'Library', () =>
@@ -49,66 +35,6 @@
         run: () => { finder.libraryId = lib.id; },
       })),
     );
-  }
-
-  function refreshLibraries() {
-    library.loadLibraries().catch(() => {});
-  }
-
-  /** The files of the running upload. They are sent one after another in one request. */
-  function sending(files: File[], done: number): UploadRow[] {
-    const sent = done * files.reduce((sum, file) => sum + file.size, 0);
-    let end = 0;
-    return files.map(({ name, size }) => {
-      const start = end;
-      end += size;
-      if (sent >= end) return { name, state: 'Processing' };
-      return { name, state: sent > start ? 'Uploading' : 'Waiting' };
-    });
-  }
-
-  function finished(files: File[], failures: UploadFailure[], duplicates: string[]): UploadRow[] {
-    const failed = new Map(failures.map((f) => [f.name, errorLabel(f.error)]));
-    const known = new Set(duplicates.map((path) => path.split('/').at(-1)));
-    const rows = files.map<UploadRow>(({ name }) => {
-      const reason = failed.get(name);
-      if (reason) return { name, state: reason, failed: true };
-      return { name, state: known.has(name) ? 'Already in library' : 'Added' };
-    });
-    // An answer about something that is not one of the files, such as a broken request.
-    const names = new Set(files.map((file) => file.name));
-    const others = [...failed].filter(([name]) => !names.has(name));
-    return [...rows, ...others.map(([name, state]) => ({ name, state, failed: true }))];
-  }
-
-  async function handleUpload(files: File[]) {
-    if (uploading || !target || files.length === 0) return;
-    uploading = true;
-    uploadPercent = 0;
-    uploads = sending(files, 0);
-    try {
-      const res = await api.uploadToLibrary(target.id, files, subfolder, (done) => {
-        uploadPercent = Math.floor(done * 100);
-        uploads = sending(files, done);
-      });
-      const duplicates = res.duplicates ?? [];
-      const failures = uploadFailures(res);
-      uploads = finished(files, failures, duplicates);
-      const parts = [`${countOf(res.uploaded.length, 'song')} added`];
-      if (duplicates.length > 0) parts.push(`${duplicates.length} already in library`);
-      if (failures.length > 0) parts.push(`${failures.length} failed`);
-      ui.say(parts.join(', '));
-      if (res.uploaded.length > 0) refreshLibraries();
-    } catch (err) {
-      ui.fail(err, 'Upload failed');
-      const failures = err instanceof ApiError ? err.failedDetails : [];
-      uploads = files.map(({ name }) => {
-        const reason = failures.find((f) => f.name === name)?.error;
-        return { name, state: reason ? errorLabel(reason) : 'Failed', failed: true };
-      });
-    } finally {
-      uploading = false;
-    }
   }
 
   /** The files of a file field, which then can take the same files again. */
@@ -181,23 +107,26 @@
       <span class="grow">Subfolder</span>
       <input class="line" type="text" autocomplete="off" bind:value={subfolder} />
     </label>
-    <button class="entry" disabled={uploading || !target} onclick={() => fileInput?.click()}>
+    <button class="entry" disabled={percent !== null || !target} onclick={() => fileInput?.click()}>
       <span class="action">Choose files</span>
-      {#if uploading}
+      {#if percent !== null}
         <span class="grow"></span>
-        <span class="value num" role="status">{uploadPercent < 100 ? `${uploadPercent}%` : 'Processing'}</span>
+        <span class="value num" role="status">{percent < 100 ? `${percent}%` : 'Processing'}</span>
       {/if}
     </button>
-    {#if uploading}<div class="meter"><div style:width={`${uploadPercent}%`}></div></div>{/if}
+    {#if percent !== null}<div class="meter"><div style:width={`${percent}%`}></div></div>{/if}
     <input
       bind:this={fileInput}
       hidden
       type="file"
       multiple
       accept=".opus,.flac,.mp3,.m4a,.ogg,.wav,.webm,audio/*"
-      onchange={(e) => void handleUpload(takeFiles(e.currentTarget))}
+      onchange={(e) => {
+        const files = takeFiles(e.currentTarget);
+        if (target) void uploader.send(target.id, files, subfolder);
+      }}
     />
-    {#each uploads as row, i (i)}
+    {#each uploader.rows as row, i (i)}
       <div class="entry">
         <span class="grow cut">{row.name}</span>
         <span class={['value', { fail: row.failed }]}>{row.state}</span>

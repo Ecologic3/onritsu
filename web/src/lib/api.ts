@@ -380,11 +380,14 @@ const AWAY_MS = 30_000;
 
 /** Knows the lists without the server. */
 let offline: ((url: string) => Promise<unknown>) | null = null;
+/** Hears of every change the server took. */
+let onChange: ((url: string) => void) | null = null;
 let awayUntil = 0;
 let offlineAnswers = 0;
 
-export function setOffline(answers: typeof offline) {
+export function setOffline(answers: typeof offline, changed: typeof onChange = null) {
   offline = answers;
+  onChange = changed;
   if (!answers) awayUntil = 0;
 }
 
@@ -396,12 +399,18 @@ export async function fromServer<T>(run: () => Promise<T>): Promise<T | null> {
 }
 
 /** A proxy answers for a server that is off. */
-function isUnreachable(err: unknown): boolean {
+export function isUnreachable(err: unknown): boolean {
   return err instanceof ApiError && [0, 502, 503, 504].includes(err.status);
 }
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  if (!offline || init?.method) return request<T>(url, init);
+  if (init?.method) {
+    const res = await request<T>(url, init);
+    awayUntil = 0;
+    onChange?.(url);
+    return res;
+  }
+  if (!offline) return request<T>(url, init);
   if (Date.now() < awayUntil) {
     const known = await offline(url);
     if (known !== undefined) {
@@ -411,9 +420,12 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   const late = new AbortController();
   const timer = setTimeout(() => late.abort(), ANSWER_MS);
-  const signal = init?.signal ? AbortSignal.any([init.signal, late.signal]) : late.signal;
+  // AbortSignal.any() is missing in Safari before 17.4.
+  const stop = () => late.abort();
+  if (init?.signal?.aborted) stop();
+  init?.signal?.addEventListener('abort', stop);
   try {
-    const res = await request<T>(url, { ...init, signal }, () => clearTimeout(timer));
+    const res = await request<T>(url, { ...init, signal: late.signal }, () => clearTimeout(timer));
     awayUntil = 0;
     return res;
   } catch (err) {
@@ -425,10 +437,11 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     return known as T;
   } finally {
     clearTimeout(timer);
+    init?.signal?.removeEventListener('abort', stop);
   }
 }
 
-async function request<T>(url: string, init?: RequestInit, onAnswer?: () => void): Promise<T> {
+async function send(url: string, init?: RequestInit, onAnswer?: () => void): Promise<Response> {
   const seq = sessionSeq;
   let res: Response;
   try {
@@ -445,6 +458,11 @@ async function request<T>(url: string, init?: RequestInit, onAnswer?: () => void
     const body = (await res.json().catch(() => null)) as ErrorBody | null;
     throw responseError(res.status, body, seq);
   }
+  return res;
+}
+
+async function request<T>(url: string, init?: RequestInit, onAnswer?: () => void): Promise<T> {
+  const res = await send(url, init, onAnswer);
   if (res.status === 204) return undefined as T;
   try {
     return (await res.json()) as T;
@@ -597,6 +615,8 @@ export const api = {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return apiJson<FolderListing>(`/api/v1/folders${qs}`);
   },
+  /** A file of the server as it is. */
+  download: (url: string, signal: AbortSignal) => send(url, { signal }),
   waveform: (trackId: string) =>
     apiJson<{ peaks: number[] }>(`/api/v1/tracks/${encodeURIComponent(trackId)}/waveform`),
 
@@ -719,17 +739,10 @@ export const api = {
     }),
   deleteTrack: (trackId: string) =>
     apiJson<void>(`/api/v1/tracks/${encodeURIComponent(trackId)}`, { method: 'DELETE' }),
-  uploadToLibrary: (
-    libraryId: string,
-    files: FileList | File[],
-    subfolder = '',
-    onProgress?: (fraction: number) => void,
-  ) => {
+  upload: (libraryId: string, file: File, subfolder: string, onProgress: (fraction: number) => void) => {
     const fd = new FormData();
     if (subfolder.trim()) fd.append('subfolder', subfolder.trim());
-    for (const f of Array.from(files)) {
-      fd.append('file', f, f.name);
-    }
+    fd.append('file', file, file.name);
     const seq = sessionSeq;
     uploads += 1;
     // fetch() does not report upload progress.
@@ -737,7 +750,7 @@ export const api = {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `/api/v1/libraries/${encodeURIComponent(libraryId)}/upload`);
       xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) onProgress?.(e.loaded / e.total);
+        if (e.lengthComputable) onProgress(e.loaded / e.total);
       };
       xhr.onload = () => {
         let body: unknown = null;

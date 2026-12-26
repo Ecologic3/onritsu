@@ -80,6 +80,13 @@ it('answers from this device only without the server', async () => {
   await vi.advanceTimersByTimeAsync(5_000);
   expect(await late).toEqual({ albums: known.albums });
 
+  // Who left the page waits for nothing.
+  vi.advanceTimersByTime(31_000);
+  const page = new AbortController();
+  const left = api.tracks({}, page.signal);
+  page.abort();
+  await expect(left).rejects.toThrow('aborted');
+
   // Its own errors count.
   vi.advanceTimersByTime(31_000);
   server = async () => Response.json({ error: 'internal_error' }, { status: 500 });

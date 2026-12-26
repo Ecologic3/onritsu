@@ -1,4 +1,4 @@
-import { api, type LyricsResponse, type StreamQuality, type Track } from './api';
+import { api, fromServer, type LyricsResponse, type StreamQuality, type Track } from './api';
 import { appearance } from './appearance.svelte';
 import {
   appendTracks,
@@ -354,8 +354,8 @@ class PlayerStore {
   /** Says why, and goes on with the next song unless the connection is the reason. */
   private async handleBroken(skip: boolean) {
     const request = this.reloadSeq;
-    const reachable = await api.me().then(
-      () => true,
+    const reachable = await fromServer(api.me).then(
+      (res) => res !== null,
       () => false,
     );
     if (!this.currentTrack || request !== this.reloadSeq || this.playing) return;

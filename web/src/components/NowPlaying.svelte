@@ -425,8 +425,10 @@
       max-width: none;
     }
     .wave {
-      height: 40px;
       margin-top: 4px;
+    }
+    .wave :global(canvas) {
+      height: 40px;
     }
     .keys {
       margin-block: 0 4px;

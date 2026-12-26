@@ -1,3 +1,5 @@
+import { tick } from 'svelte';
+
 const FOCUSABLE =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
@@ -69,7 +71,15 @@ function attach(node: HTMLElement, onClose: () => void) {
   return () => {
     document.removeEventListener('keydown', handleKeydown, true);
     stack.splice(stack.indexOf(modal), 1);
-    if (opener?.isConnected) opener.focus({ preventScroll: true });
-    else modalHandler?.closed();
+    if (!opener?.isConnected) {
+      modalHandler?.closed();
+      return;
+    }
+    opener.focus({ preventScroll: true });
+    // What is below Now playing takes the focus only after it is closed.
+    if (document.activeElement === opener) return;
+    void tick().then(() => {
+      if (document.activeElement === document.body) opener.focus({ preventScroll: true });
+    });
   };
 }

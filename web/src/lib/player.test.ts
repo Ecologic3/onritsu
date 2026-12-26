@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Track } from './api';
+import { setOffline, type Track } from './api';
 import { player } from './player.svelte';
 
 class FakeAudio extends EventTarget {
@@ -545,6 +545,16 @@ describe('a broken song', () => {
     respond = () => new Response('{}', { status: 502 });
     await breakSong();
     expect(player.currentTrack?.id).toBe('t0');
+    expect(player.error).toBe('Server unreachable');
+    active().error = null;
+
+    // The same with lists that are kept on this device.
+    setOffline(async () => ({ user: {} }));
+    player.playList(list(3), 1);
+    await flush();
+    await breakSong();
+    setOffline(null);
+    expect(player.currentTrack?.id).toBe('t1');
     expect(player.error).toBe('Server unreachable');
     active().error = null;
   });

@@ -32,6 +32,7 @@
   import { page } from './lib/page.svelte';
   import { player } from './lib/player.svelte';
   import { ui } from './lib/ui.svelte';
+  import { uploader } from './lib/uploader.svelte';
 
   let authReady = $state(false);
   let setupRequired = $state(false);
@@ -54,6 +55,11 @@
   $effect(() => {
     nav.scroller = scroller;
     nav.focusPage();
+  });
+
+  // The button that ended it is gone.
+  $effect(() => {
+    if (!page.inMode) nav.focusPage();
   });
 
   $effect(() => {
@@ -103,6 +109,7 @@
     lyrics = false;
     library.reset(null);
     finder.reset();
+    uploader.reset();
     nav.reset();
   }
 
@@ -192,8 +199,12 @@
     }
     const target = e.target instanceof HTMLElement ? e.target : null;
     if (e.key === 'Escape') {
-      if (page.inMode) page.endModes();
-      else target?.blur();
+      if (page.inMode) {
+        page.endModes();
+      } else {
+        target?.blur();
+        nav.focusPage();
+      }
       return;
     }
     // A focused control keeps its own keys.
