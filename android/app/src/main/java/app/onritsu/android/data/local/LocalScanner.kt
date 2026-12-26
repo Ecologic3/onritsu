@@ -322,7 +322,7 @@ class LocalScanner(private val context: Context) : LocalFileReader {
                 title = known?.title ?: fallbackTitle,
                 artist = known?.artist ?: UNKNOWN_ARTIST,
                 albumArtist = known?.albumArtist,
-                album = known?.album,
+                album = known?.album?.takeIf { it != file.folderName },
                 trackNumber = known?.trackNumber,
                 discNumber = known?.discNumber,
                 year = known?.year,

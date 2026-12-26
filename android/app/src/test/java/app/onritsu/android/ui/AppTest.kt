@@ -478,6 +478,7 @@ class AppTest : UiHarness() {
         val picker = shadowOf(activity.get()).nextStartedActivityForResult.intent
         assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, picker.action)
         assertTrue(picker.getBooleanExtra("android.content.extra.SHOW_ADVANCED", false))
+        assertTrue(picker.getBooleanExtra("android.provider.extra.SHOW_ADVANCED", false))
         @Suppress("DEPRECATION")
         assertEquals("$folder/document/primary%3AMusic", picker.getParcelableExtra<Uri>(DocumentsContract.EXTRA_INITIAL_URI).toString())
     }

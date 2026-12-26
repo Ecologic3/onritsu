@@ -51,7 +51,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.AccessibilityManager
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -136,9 +136,9 @@ fun AppContent(model: MainViewModel) {
         BoxWithConstraints(Modifier.fillMaxSize().focusTarget()) {
             val wide = maxWidth > WIDE_FROM
             LaunchedEffect(wide) { if (wide) drawer.snapTo(DrawerValue.Closed) }
-            // It would cover the lower half of the menu.
-            val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(drawer.targetValue) { if (drawer.targetValue == DrawerValue.Open) keyboard?.hide() }
+            // The keyboard would cover the lower half of the menu, and Back would first leave the filter field.
+            val focus = LocalFocusManager.current
+            LaunchedEffect(drawer.targetValue) { if (drawer.targetValue == DrawerValue.Open) focus.clearFocus() }
             CompositionLocalProvider(LocalWide provides wide, LocalMenus provides shell.menus) {
                 val track = currentTrack
                 if (nav.showNowPlaying && track != null) {

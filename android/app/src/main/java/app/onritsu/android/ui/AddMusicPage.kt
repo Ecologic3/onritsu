@@ -69,7 +69,9 @@ internal fun AddMusicPage(shell: Shell, entry: NavEntry) {
 /** Up to Android 10 the picker hides the storage of the phone until this is asked for. */
 private class PickFolder : ActivityResultContracts.OpenDocumentTree() {
     override fun createIntent(context: Context, input: Uri?): Intent =
-        super.createIntent(context, input).putExtra("android.content.extra.SHOW_ADVANCED", true)
+        super.createIntent(context, input)
+            .putExtra("android.content.extra.SHOW_ADVANCED", true)
+            .putExtra("android.provider.extra.SHOW_ADVANCED", true)
 }
 
 @Composable

@@ -8,7 +8,7 @@ use lofty::error::ErrorKind;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -479,7 +479,36 @@ fn edit_tags(path: &Path, update: &TagUpdate) -> Result<(), MetadataError> {
     let Some(tag) = tagged_file.primary_tag_mut() else {
         return Err(MetadataError::UnsupportedFormat(path.display().to_string()));
     };
+    edit_text(tag, update);
+    if update.clear_cover {
+        while tag.picture_count() > 0 {
+            tag.remove_picture(0);
+        }
+    } else if let Some((ref bytes, ref mime)) = update.cover {
+        let mime_type = match mime.as_str() {
+            "image/png" => MimeType::Png,
+            "image/webp" => MimeType::Unknown("image/webp".to_string()),
+            _ => MimeType::Jpeg,
+        };
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(Picture::new_unchecked(
+            PictureType::CoverFront,
+            Some(mime_type),
+            None,
+            bytes.clone(),
+        ));
+    }
+    tag.save_to_path(path, WriteOptions::default())?;
 
+    // Many players read this one in WAV files, and would go on showing the old title.
+    if let Some(info) = tagged_file.tag_mut(TagType::RiffInfo) {
+        edit_text(info, update);
+        info.save_to_path(path, WriteOptions::default())?;
+    }
+    Ok(())
+}
+
+fn edit_text(tag: &mut Tag, update: &TagUpdate) {
     if let Some(ref title) = update.title {
         if title.trim().is_empty() {
             tag.remove_title();
@@ -540,27 +569,6 @@ fn edit_tags(path: &Path, update: &TagUpdate) -> Result<(), MetadataError> {
             }
         }
     }
-    if update.clear_cover {
-        while tag.picture_count() > 0 {
-            tag.remove_picture(0);
-        }
-    } else if let Some((ref bytes, ref mime)) = update.cover {
-        let mime_type = match mime.as_str() {
-            "image/png" => MimeType::Png,
-            "image/webp" => MimeType::Unknown("image/webp".to_string()),
-            _ => MimeType::Jpeg,
-        };
-        tag.remove_picture_type(PictureType::CoverFront);
-        tag.push_picture(Picture::new_unchecked(
-            PictureType::CoverFront,
-            Some(mime_type),
-            None,
-            bytes.clone(),
-        ));
-    }
-
-    tag.save_to_path(path, WriteOptions::default())?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -785,6 +793,23 @@ mod tests {
 
         write_track_tags(&path, &TagUpdate { artist: Some("One".into()), ..Default::default() }).unwrap();
         assert_eq!(read_track_metadata(&path).unwrap().artist, "One");
+    }
+
+    #[test]
+    fn both_tags_of_a_wav_file_get_the_new_title() {
+        let (_dir, path) = working_copy("riff_info.wav");
+        for title in ["First", "Příliš žluťoučký kůň úpěl ďábelské ódy"] {
+            write_track_tags(&path, &TagUpdate { title: Some(title.into()), ..Default::default() }).unwrap();
+            assert_eq!(read_track_metadata(&path).unwrap().title, title);
+            let file = Probe::open(&path).unwrap().read().unwrap();
+            for kind in [TagType::Id3v2, TagType::RiffInfo] {
+                let tag = file.tag(kind).unwrap();
+                assert_eq!((tag.title().as_deref(), tag.artist().as_deref()), (Some(title), Some("Info Artist")), "{kind:?}");
+            }
+        }
+        write_track_tags(&path, &TagUpdate { clear: vec![TagField::Album], ..Default::default() }).unwrap();
+        let file = Probe::open(&path).unwrap().read().unwrap();
+        assert!(file.tags().iter().all(|tag| tag.album().is_none()));
     }
 
     #[test]
