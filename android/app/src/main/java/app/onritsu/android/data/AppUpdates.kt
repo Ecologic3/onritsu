@@ -64,6 +64,10 @@ class AppUpdates(
         return isAsked && file(version).exists()
     }
 
+    /** "Later" is an answer for three days. */
+    fun mayAsk(version: String, now: Long = System.currentTimeMillis()): Boolean =
+        needsUser(version) && (prefs.offeredUpdate != version || now - prefs.offeredUpdateAt !in 0L until ASK_AGAIN_MS)
+
     /** Returns a newer version, with its file if [download] is set. */
     suspend fun look(download: Boolean): String? = mutex.withLock {
         withContext(Dispatchers.IO) {
@@ -135,6 +139,7 @@ class AppUpdates(
     }
 
     companion object {
+        internal const val ASK_AGAIN_MS = 3L * 24L * 60L * 60L * 1000L
         private val STAGES = listOf("alpha", "beta", "rc")
         private val VERSION = Regex("""(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-(alpha|beta|rc)\.(\d{1,4}))?""")
 

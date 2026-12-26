@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlin.coroutines.resume
 
 private const val SERVICE = "_onritsu._tcp"
@@ -22,11 +23,15 @@ private val PRIVATE = Regex("""(10|127|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254
 
 data class FoundServer(val id: String, val name: String, val url: String)
 
+/**
+ * The host the app connects to for [url]. Null when there is none, or when a name comes before it:
+ * "http://192.168.1.5:6674@example.com" looks like the own network and leads to example.com.
+ */
+fun hostOf(url: String): String? =
+    url.trim().toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.host
+
 /** Whether [url] leads to a machine of the own network or VPN. */
-fun isPrivateAddress(url: String): Boolean {
-    val host = url.trim().substringAfter("://").substringBefore('/').substringBefore(':')
-    return PRIVATE.matches(host)
-}
+fun isPrivateAddress(url: String): Boolean = hostOf(url)?.let { PRIVATE.matches(it) } == true
 
 /** The servers that announce themselves in the network, looked for as long as this is collected. */
 fun nearbyServers(context: Context): Flow<List<FoundServer>> = callbackFlow {
@@ -82,7 +87,7 @@ private suspend fun NsdManager.lookUp(info: NsdServiceInfo): FoundServer? = with
 internal fun foundServer(name: String, texts: Map<String, ByteArray?>): FoundServer? {
     val id = texts["id"]?.decodeToString()
     val url = texts["url"]?.decodeToString()?.trimEnd('/')
-    if (id.isNullOrEmpty() || url == null || !Regex("https?://[^/\\s]+").matches(url)) return null
+    if (id.isNullOrEmpty() || url == null || !Regex("""https?://[^/\\?#@\s]+""").matches(url) || hostOf(url) == null) return null
     return FoundServer(id, name, url)
 }
 

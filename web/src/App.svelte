@@ -28,6 +28,7 @@
   import { keep } from './lib/keep.svelte';
   import { dialog } from './lib/dialog';
   import { finder } from './lib/finder.svelte';
+  import { finishSignOut, signOut } from './lib/signOut';
   import { library } from './lib/library.svelte';
   import { nav } from './lib/nav.svelte';
   import { page } from './lib/page.svelte';
@@ -123,6 +124,7 @@
     authReady = false;
     startError = null;
     try {
+      await finishSignOut();
       await keep.open();
       const setup = await api.setupStatus();
       setupRequired = setup.setup_required;
@@ -159,14 +161,13 @@
   }
 
   async function handleLogout() {
+    // What cannot be sent now stays in the outbox.
+    await player.finishSession().catch(() => {});
     try {
-      await player.finishSession();
-      await api.logout();
+      await signOut();
     } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) {
-        ui.fail(err, 'Sign out failed');
-        return;
-      }
+      ui.fail(err, 'Sign out failed');
+      return;
     }
     if (keep.isOn) void keep.forget();
     resetClientState();

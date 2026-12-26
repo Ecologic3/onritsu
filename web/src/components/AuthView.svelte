@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { ApiError, api, errorLabel, type UserInfo } from '../lib/api';
   import { formatSeconds } from '../lib/format';
+  import { finishSignOut } from '../lib/signOut';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -62,6 +63,7 @@
     error = null;
     lockedUntil = 0;
     try {
+      await finishSignOut();
       if (setupRequired) {
         const path = libraryCount === 0 ? libraryPath.trim() : '';
         if (createdOwner) {

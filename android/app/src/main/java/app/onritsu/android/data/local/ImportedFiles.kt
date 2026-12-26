@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.InputStream
 import java.util.UUID
 
 /** What the app a file comes from calls it. */
@@ -14,9 +15,23 @@ internal fun Context.nameOf(uri: Uri): String =
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull() ?: uri.lastPathSegment.orEmpty()
 
+/** Closes both. */
+internal fun sameContent(a: InputStream, b: InputStream): Boolean {
+    a.buffered().use { left ->
+        b.buffered().use { right ->
+            while (true) {
+                val x = left.read()
+                if (x != right.read()) return false
+                if (x < 0) return true
+            }
+        }
+    }
+}
+
 /** Copies files other apps share into the app's own folder. */
 class ImportedFiles(private val context: Context, private val dir: File) {
-    private val startedAt = System.currentTimeMillis()
+    /** Less two seconds, because some file systems count time in steps that long. */
+    private val startedAt = System.currentTimeMillis() - 2_000L
 
     /** A name for the file behind [uri], with an audio extension if one can be found out. */
     fun nameOf(uri: Uri): String {
@@ -35,7 +50,7 @@ class ImportedFiles(private val context: Context, private val dir: File) {
             val input = context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
             input.use { from -> temp.outputStream().use { from.copyTo(it) } }
             require(temp.length() > 0L) { "File is empty" }
-            val target = freeName(name) { File(dir, it).takeIf { file -> file.exists() }?.let { file -> sameContent(file, temp) } }
+            val target = freeName(name) { File(dir, it).takeIf { file -> file.exists() }?.let { file -> file.length() == temp.length() && sameContent(file.inputStream(), temp.inputStream()) } }
                 ?: return false
             check(temp.renameTo(File(dir, target))) { "File could not be saved" }
             return true
@@ -49,19 +64,6 @@ class ImportedFiles(private val context: Context, private val dir: File) {
         dir.walk().filter { it.isFile && it.name.startsWith(".") && it.lastModified() < startedAt }.toList().forEach { it.delete() }
         context.cacheDir.listFiles { file -> TEMPORARY.any { file.name.startsWith(it) } && file.lastModified() < startedAt }
             ?.forEach { it.deleteRecursively() }
-    }
-
-    private fun sameContent(a: File, b: File): Boolean {
-        if (a.length() != b.length()) return false
-        a.inputStream().buffered().use { left ->
-            b.inputStream().buffered().use { right ->
-                while (true) {
-                    val x = left.read()
-                    if (x != right.read()) return false
-                    if (x < 0) return true
-                }
-            }
-        }
     }
 
     companion object {

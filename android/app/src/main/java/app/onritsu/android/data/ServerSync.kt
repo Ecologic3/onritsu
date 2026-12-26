@@ -141,6 +141,7 @@ class ServerSync(
         beforeSync { pushFavoritesLocked() }
         beforeSync { pushPlaylistEditsLocked() }
 
+        val user = api.me().user
         val libraries = api.libraries().libraries
         val unavailable = libraries.filter { !it.available }.map { it.id }.toSet()
         val tracks = fetchAllTracks()
@@ -153,7 +154,8 @@ class ServerSync(
         Outcome(
             trackCount = tracks.size,
             readOnlyLibraries = libraries.filter { !it.canWrite }.map { it.id }.toSet(),
-            ownLibraries = libraries.filter { it.canManage && it.canWrite },
+            // An admin can also manage what somebody else shares.
+            ownLibraries = libraries.filter { it.canManage && it.canWrite && (it.ownerUserId == null || it.ownerUserId == user.id) },
         )
     }
 

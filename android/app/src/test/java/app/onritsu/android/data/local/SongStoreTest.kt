@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import app.onritsu.android.data.FakeMediaStore
 import app.onritsu.source.SourceFile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -33,8 +34,8 @@ class SongStoreTest {
         media = FakeMediaStore.install()
     }
 
-    private fun song(title: String = "Glass", artist: String? = "Vela", album: String? = "Tide", cover: File? = null) =
-        SourceFile(File(context.cacheDir, "song.opus").apply { writeText("sound") }, title, artist, album, cover)
+    private fun song(title: String = "Glass", artist: String? = "Vela", album: String? = "Tide", cover: File? = null, sound: String = "sound") =
+        SourceFile(File(context.cacheDir, "song.opus").apply { writeText(sound) }, title, artist, album, cover)
 
     @Test
     fun aSongIsStoredOnceWithItsTags() {
@@ -50,6 +51,28 @@ class SongStoreTest {
         assertEquals(1, media.rows.size)
         store.store(song(album = null))
         assertEquals("Music/Onritsu/Vela/", media.rows.getValue(2).getAsString(MediaStore.Audio.Media.RELATIVE_PATH))
+    }
+
+    @Test
+    fun anotherSongOfTheSameNameIsStoredToo() {
+        val first = store.store(song())
+        val second = store.store(song(sound = "another sound"))
+        assertNotEquals(first, second)
+        assertEquals("Glass (2).opus", media.rows.getValue(2).getAsString(MediaStore.Audio.Media.DISPLAY_NAME))
+        assertEquals(listOf("sound", "another sound"), listOf(1L, 2L).map { media.file(it).readText() })
+        assertEquals(listOf(first, second), listOf(store.store(song()), store.store(song(sound = "another sound"))))
+        assertEquals(2, media.rows.size)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun anotherSongOfTheSameNameIsStoredTooOnOldPhones() {
+        val first = store.store(song())
+        val second = store.store(song(sound = "another sound"))
+        assertEquals(listOf("Glass.opus", "Glass (2).opus"), listOf(first, second).map { it.lastPathSegment })
+        assertEquals(listOf("sound", "another sound"), listOf(first, second).map { File(it.path!!).readText() })
+        assertEquals(second, store.store(song(sound = "another sound")))
+        assertEquals(2, File(context.filesDir, "songs/Vela/Tide").list()!!.size)
     }
 
     @Test

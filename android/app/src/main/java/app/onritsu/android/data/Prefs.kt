@@ -162,7 +162,10 @@ class Prefs(context: Context) {
     /** The version the user was asked about. */
     var offeredUpdate: String?
         get() = sp.getString("offered_update", null)
-        set(value) = sp.edit().putString("offered_update", value).apply()
+        set(value) = sp.edit().putString("offered_update", value).putLong("offered_update_at", System.currentTimeMillis()).apply()
+
+    val offeredUpdateAt: Long
+        get() = sp.getLong("offered_update_at", 0L)
 
     var localFolderUris: Set<String>
         get() = sp.getStringSet("local_folder_uris", emptySet())?.toSet() ?: emptySet()

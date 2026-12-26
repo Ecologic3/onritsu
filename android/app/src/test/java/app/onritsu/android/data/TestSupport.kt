@@ -151,10 +151,12 @@ class FakeServer : Interceptor {
                 val user = Regex(""""username":"(.*?)"""").find(body)!!.groupValues[1]
                 200 to """{"user":{"id":"u","username":"$user","role":"admin"},"token":"ons_$user"}"""
             }
+            path == "/auth/me" -> 200 to """{"user":{"id":"u","username":"user","role":"admin"}}"""
             parts[0] == "auth" -> 200 to "{}"
             parts.last() == "upload" -> uploaded.add(body).let { upload(Regex("""filename="(.*?)"""").find(body)!!.groupValues[1]) }
             path == "/libraries" ->
-                200 to """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true,"can_manage":$isLibraryOwn}]}"""
+                200 to """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true,"can_manage":true,
+                    "owner_user_id":"${if (isLibraryOwn) "u" else "other"}"}]}"""
             path == "/tracks" -> {
                 val offset = request.url.queryParameter("offset")!!.toInt()
                 val limit = request.url.queryParameter("limit")!!.toInt()

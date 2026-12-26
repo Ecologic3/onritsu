@@ -1,6 +1,7 @@
 import { api, ApiError, fromServer, isUnreachable, setOffline, type Track, type UserInfo } from './api';
 import { answer, type Snapshot } from './snapshot';
 import { ui } from './ui.svelte';
+import { readKey, writeKey } from './storage';
 
 // The service worker plays the songs from here, see public/sw.js.
 const CACHE = 'onritsu-keep';
@@ -23,23 +24,6 @@ interface Kept {
   cover: string | null;
 }
 type Files = Record<string, Kept>;
-
-function readKey(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeKey(key: string, value: string | null) {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch {
-    // Without storage it lasts until the page is loaded again.
-  }
-}
 
 async function read<T>(cache: Cache, key: string): Promise<T | undefined> {
   const res = await cache.match(key);

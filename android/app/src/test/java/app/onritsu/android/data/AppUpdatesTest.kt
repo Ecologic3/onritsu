@@ -110,6 +110,20 @@ class AppUpdatesTest {
     }
 
     @Test
+    fun laterIsAnAnswerForThreeDays() = runBlocking {
+        val updates = updates()
+        updates.look(download = true)
+        prefs.updateToConfirm = "1.1.0"
+        assertTrue(updates.mayAsk("1.1.0"))
+        prefs.offeredUpdate = "1.1.0"
+        assertFalse(updates.mayAsk("1.1.0"))
+        assertFalse(updates.mayAsk("1.1.0", prefs.offeredUpdateAt + AppUpdates.ASK_AGAIN_MS - 1L))
+        assertTrue(updates.mayAsk("1.1.0", prefs.offeredUpdateAt + AppUpdates.ASK_AGAIN_MS))
+        prefs.offeredUpdate = "1.0.9"
+        assertTrue(updates.mayAsk("1.1.0"))
+    }
+
+    @Test
     fun versionsAreInTheOrderOfTheReleases() {
         val sorted = listOf("0.9.9", "1.0.0-alpha.2", "1.0.0-beta.1", "1.0.0-rc.1", "1.0.0-rc.12", "1.0.0", "1.0.1", "1.2.0", "1.10.0")
         for ((old, new) in sorted.zipWithNext()) {

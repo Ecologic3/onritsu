@@ -14,7 +14,8 @@ class OfflineStore(
 ) {
     private val audioDir = File(context.filesDir, "offline_audio").apply { mkdirs() }
     private val coversDir = File(context.filesDir, "offline_covers").apply { mkdirs() }
-    private val startedAt = System.currentTimeMillis()
+    /** Less two seconds, because some file systems count time in steps that long. */
+    private val startedAt = System.currentTimeMillis() - 2_000L
 
     /** Downloads whatever part of the offline copy is missing or outdated. */
     suspend fun download(requested: TrackEntity) {

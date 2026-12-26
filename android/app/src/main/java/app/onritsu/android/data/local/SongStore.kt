@@ -22,7 +22,7 @@ class SongStore(
     private val privateDir: File,
     private val writeTags: (path: String, edit: LocalTagEdit, cover: String?) -> Unit = CoreTagBridge::writeTags,
 ) {
-    /** Returns the address under which the scan finds the song. The same song is not stored twice. */
+    /** Returns the address under which the scan finds the song. The same file is not stored twice, another song of the same name becomes "name (2)". */
     fun store(song: SourceFile): Uri {
         val tags = LocalTagEdit(song.title, song.artist.orEmpty(), song.album, null, null, null, null, null)
         writeTags(song.file.path, tags, song.cover?.let { squareCover(it) }?.path)
@@ -36,24 +36,34 @@ class SongStore(
     }
 
     private fun storePrivate(file: File, folders: List<String>, name: String): Uri {
-        val target = File(folders.fold(privateDir) { dir, folder -> File(dir, folder) }, name)
-        if (!target.exists()) {
-            target.parentFile?.mkdirs()
-            // Hidden, so a scan running meanwhile does not pick it up.
-            val copy = File(target.parentFile, ".$name")
-            file.copyTo(copy, overwrite = true)
-            if (!copy.renameTo(target)) throw IOException("Song could not be saved")
-        }
+        val folder = folders.fold(privateDir) { dir, folder -> File(dir, folder) }
+        var known = File(folder, name)
+        val free = ImportedFiles.freeName(name) { candidate ->
+            known = File(folder, candidate)
+            if (known.exists()) sameContent(known.inputStream(), file.inputStream()) else null
+        } ?: return Uri.fromFile(known)
+        folder.mkdirs()
+        // Hidden, so a scan running meanwhile does not pick it up.
+        val copy = File(folder, ".$free")
+        file.copyTo(copy, overwrite = true)
+        val target = File(folder, free)
+        if (!copy.renameTo(target)) throw IOException("Song could not be saved")
         return Uri.fromFile(target)
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun storeShared(file: File, folders: List<String>, name: String): Uri {
         val folder = (listOf(Environment.DIRECTORY_MUSIC, "Onritsu") + folders).joinToString("/", postfix = "/")
-        idOf(folder, name)?.let { return address(it) }
         val resolver = context.contentResolver
+        var known: Uri? = null
+        val free = ImportedFiles.freeName(name) { candidate ->
+            known = idOf(folder, candidate)?.let { address(it) }
+            // One that cannot be read is not known to be the same.
+            known?.let { uri -> runCatching { sameContent(resolver.openInputStream(uri)!!, file.inputStream()) }.getOrDefault(false) }
+        }
+        if (free == null) return known!!
         val row = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+            put(MediaStore.Audio.Media.DISPLAY_NAME, free)
             put(MediaStore.Audio.Media.MIME_TYPE, MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "audio/*")
             put(MediaStore.Audio.Media.RELATIVE_PATH, folder)
             put(MediaStore.Audio.Media.IS_PENDING, 1)
