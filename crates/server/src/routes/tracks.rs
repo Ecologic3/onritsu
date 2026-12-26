@@ -1162,6 +1162,8 @@ mod tests {
         assert!(seen.is_sorted() && seen.windows(2).all(|w| w[0] != w[1]), "{seen:?}");
     }
 
+    // On Windows A_B and a_b are the same folder.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn folders_match_names_exactly() {
         let s = server_with(&[

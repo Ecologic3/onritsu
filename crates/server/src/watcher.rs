@@ -620,7 +620,7 @@ mod tests {
             fs::read(root.path().join("b.wav")).unwrap();
             assert_eq!(fs::read_dir(root.path().join("Artist")).unwrap().count(), 1);
         }
-        let file = fs::File::open(root.path().join("b.wav")).unwrap();
+        let file = fs::File::options().append(true).open(root.path().join("b.wav")).unwrap();
         let mtime = file.metadata().unwrap().modified().unwrap();
         file.set_modified(mtime).unwrap();
         fs::write(root.path().join("notes.txt"), "x").unwrap();

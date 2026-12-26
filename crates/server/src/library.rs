@@ -2070,10 +2070,15 @@ mod tests {
             fs::create_dir(dir).unwrap();
             fs::write(dir.join("0.wav"), wav(10)).unwrap();
         }
-        fs::File::open(&old)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400))
-            .unwrap();
+        let mut folder = fs::File::options();
+        folder.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS to open a folder at all.
+            folder.access_mode(0x100).custom_flags(0x0200_0000);
+        }
+        folder.open(&old).unwrap().set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400)).unwrap();
         assert!(!f.scan().has_changes());
         assert!(!old.exists() && current.exists());
     }

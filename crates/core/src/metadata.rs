@@ -369,7 +369,8 @@ impl EditCopy {
 
     /// Replaces the original, unless it is no longer the file that `copied` describes.
     fn replace(mut self, original: &Path, copied: &FileStamp) -> Result<(), MetadataError> {
-        File::open(&self.path)?.sync_all()?;
+        // Windows only stores what was opened for writing.
+        OpenOptions::new().write(true).open(&self.path)?.sync_all()?;
         keep_owner(original, &self.path)?;
         if FileStamp::of(original)? != *copied {
             return Err(MetadataError::FileChanged);

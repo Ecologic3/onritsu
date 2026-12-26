@@ -407,7 +407,8 @@ fn move_over(src: &StdPath, target: &StdPath) -> std::io::Result<()> {
     }
     // The subfolder is on another filesystem.
     std::fs::copy(src, target)?;
-    std::fs::File::open(target)?.sync_all()
+    // Windows only stores what was opened for writing.
+    std::fs::File::options().write(true).open(target)?.sync_all()
 }
 
 /// An upload is complete when it is placed, so its tags can be edited right away.
@@ -842,7 +843,7 @@ mod tests {
             fn walk(dir: &StdPath, root: &StdPath, out: &mut Vec<String>) {
                 for entry in std::fs::read_dir(dir).unwrap().flatten() {
                     let path = entry.path();
-                    out.push(path.strip_prefix(root).unwrap().to_str().unwrap().to_string());
+                    out.push(path.strip_prefix(root).unwrap().to_str().unwrap().replace(std::path::MAIN_SEPARATOR, "/"));
                     if path.is_dir() {
                         walk(&path, root, out);
                     }
@@ -1069,7 +1070,7 @@ mod tests {
     async fn only_admins_and_the_owner_see_where_a_library_is() {
         let s = server().await;
         let (member, member_id) = register_member(&s.app, &s.token, "neon").await;
-        let root = s.music.path().canonicalize().unwrap();
+        let root = onritsu_core::real_path(s.music.path()).unwrap();
         let shown_to = async |token: &str| {
             let (status, json) = s.call(token, "GET", "/libraries", None).await;
             assert_eq!(status, StatusCode::OK);

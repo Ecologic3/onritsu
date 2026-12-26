@@ -96,6 +96,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: choco install ffmpeg --yes --no-progress
       - run: cargo test --workspace --exclude onritsu-core-ffi --locked --no-fail-fast
+      - name: The program starts
+        shell: bash
+        env:
+          ONRITSU_BIND: 127.0.0.1:6675
+          ONRITSU_DATA_DIR: try/data
+          ONRITSU_MUSIC_DIR: try/music
+        run: |
+          mkdir -p try/music
+          cargo build --locked -p onritsu-server
+          target/debug/onritsu-server.exe > try/log.txt 2>&1 & server=$!
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "http://$ONRITSU_BIND/api/v1/health" || { cat try/log.txt; exit 1; }
+          kill $server
 
   android:
     name: Android

@@ -554,7 +554,8 @@ fn try_out(dir: &Path, db: &Path, version: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+// The versions in here are shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::db::Database;
