@@ -3,6 +3,8 @@ package app.onritsu.android.ui
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
@@ -20,6 +22,10 @@ internal class Shell(
     val navigate: (NavState) -> Unit,
 ) {
     val menus = MenuHost()
+
+    /** A color for the open page alone, see [PageAccent]. */
+    var pageAccent by mutableStateOf<Int?>(null)
+
     val nav: NavState by navState
     val queue: PlayingQueue by queueState
 

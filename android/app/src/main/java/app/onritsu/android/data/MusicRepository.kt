@@ -23,8 +23,8 @@ import app.onritsu.android.data.api.NowPlayingBodyDto
 import app.onritsu.android.data.api.OnritsuApiClient
 import app.onritsu.android.data.api.ScanReportDto
 import app.onritsu.android.data.api.ServerStatusDto
-import app.onritsu.android.data.api.StatsResponseDto
 import app.onritsu.android.data.api.TrackPatchDto
+import app.onritsu.android.data.api.TrackPlaysDto
 import app.onritsu.android.data.db.MAX_SQL_IDS
 import app.onritsu.android.data.db.OnritsuDatabase
 import app.onritsu.android.data.db.PlayEventEntity
@@ -47,6 +47,8 @@ import app.onritsu.source.SourceSong
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.ServiceLoader
 import java.util.TimeZone
 import java.util.UUID
@@ -1015,27 +1017,39 @@ class MusicRepository(
         }
     }
 
-    suspend fun fetchStats(range: String): StatsResponseDto {
-        val now = System.currentTimeMillis()
-        val since = when (range) {
-            "week" -> now / 1000L - 7L * 86400L
-            "month" -> now / 1000L - 30L * 86400L
-            "year" -> now / 1000L - 365L * 86400L
-            else -> 0L
-        }
+    suspend fun fetchStats(range: String): Stats = withContext(Dispatchers.IO) {
+        val since = StatsLayout.firstDay(range, LocalDate.now())?.atStartOfDay(ZoneId.systemDefault())?.toEpochSecond() ?: 0L
         val events = dao.getPlaysSince(since)
-        val tracks = events.map { it.trackId }.distinct().chunked(MAX_SQL_IDS)
-            .flatMap { dao.getTracksByIds(it) }
-            .associateBy { it.id }
+        val tracks = rowsOf(events.map { it.trackId })
         val artists = artists.first()
-        if (api.isConfigured()) {
-            val offsetMinutes = TimeZone.getDefault().getOffset(now) / 60_000
-            val server = resultOf { api.stats(range, offsetMinutes) }.getOrNull()
-            if (server != null) {
-                return PlayStats.merge(server, PlayStats.compute(range, events.filter { it.remoteTrackId == null }, tracks, artists))
+        val server = if (api.isConfigured()) {
+            val offsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+            resultOf { api.stats(range, offsetMinutes) }.getOrNull()
+        } else {
+            null
+        }
+        val plays = if (server == null) {
+            PlayStats.compute(range, events, tracks, artists)
+        } else {
+            PlayStats.merge(server, PlayStats.compute(range, events.filter { it.remoteTrackId == null }, tracks, artists))
+        }
+        Stats(plays, coversOf(plays.tracks))
+    }
+
+    private suspend fun rowsOf(ids: List<String>): Map<String, TrackEntity> =
+        ids.distinct().chunked(MAX_SQL_IDS).flatMap { dao.getTracksByIds(it) }.associateBy { it.id }
+
+    private suspend fun coversOf(songs: List<TrackPlaysDto>): List<Any?> {
+        val rows = rowsOf(songs.flatMap { listOf(it.trackId, "$REMOTE_ID_PREFIX${it.trackId}") })
+        val twins = rowsOf(rows.values.mapNotNull { it.twinId })
+        return songs.map { song ->
+            val row = rows[song.trackId] ?: rows["$REMOTE_ID_PREFIX${song.trackId}"]
+            when {
+                row != null -> twins[row.twinId]?.let { resolveCoverModel(it) } ?: resolveCoverModel(row)
+                song.coverHash != null -> api.coverUrl(song.trackId, 512, song.coverHash)
+                else -> null
             }
         }
-        return PlayStats.compute(range, events, tracks, artists)
     }
 
     /** The row to play after the one of [track] could not be: without a file that turned out to be gone. */

@@ -316,25 +316,28 @@ export interface StatsResponse {
   total_plays: number;
   total_listened_ms: number;
   completed_plays: number;
-  skipped_plays?: number;
-  top_tracks: Array<{
+  skipped_plays: number;
+  /** All that were played, the most played first. */
+  tracks: Array<{
     track_id: string;
     title: string;
     artist: string;
     album: string | null;
-    has_cover: boolean;
+    cover_hash: string | null;
     plays: number;
     listened_ms: number;
   }>;
-  top_artists: Array<{
+  /** With the places of their songs in `tracks`. */
+  artists: Array<{
     artist: string;
     plays: number;
     listened_ms: number;
+    tracks: number[];
   }>;
-  daily: Array<{
+  /** Days with a play. */
+  days: Array<{
     day: string;
-    plays: number;
-    listened_ms: number;
+    tracks: Array<[place: number, plays: number, listenedMs: number]>;
   }>;
 }
 

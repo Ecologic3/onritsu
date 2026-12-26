@@ -1,6 +1,7 @@
 package app.onritsu.android.ui
 
 import android.app.Application
+import app.onritsu.android.data.StatsLayout
 import app.onritsu.android.data.TrackGrouping
 import app.onritsu.android.data.api.SyncedLineDto
 import app.onritsu.android.data.db.TrackEntity
@@ -10,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 /** Sorting needs the collator of Android. */
 @RunWith(RobolectricTestRunner::class)
@@ -73,8 +75,8 @@ class LibraryListsTest {
 
     @Test
     fun datesAreTheSameInEveryLanguage() {
-        assertEquals("24 Dec 2026", dateText("2026-12-24"))
-        assertEquals("1 May 2026", dateText("2026-05-01"))
+        assertEquals("24 Dec 2026", StatsLayout.dayName(LocalDate.parse("2026-12-24"), LocalDate.of(2027, 1, 1)))
+        assertEquals("1 May 2026", StatsLayout.dayName(LocalDate.parse("2026-05-01"), LocalDate.of(2027, 1, 1)))
     }
 
     @Test

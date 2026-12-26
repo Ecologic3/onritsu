@@ -23,6 +23,7 @@
   import TagEditorModal from './components/TagEditorModal.svelte';
   import UsersView from './components/UsersView.svelte';
   import { ApiError, api, errorLabel, setUnauthorizedHandler, type UserInfo } from './lib/api';
+  import { readable, toHex } from './lib/accent';
   import { appearance } from './lib/appearance.svelte';
   import { keep } from './lib/keep.svelte';
   import { dialog } from './lib/dialog';
@@ -307,7 +308,7 @@
     {/if}
     <aside class="side"><SideMenu /></aside>
 
-    <main>
+    <main style:--accent={page.accent && toHex(readable(page.accent, appearance.theme))}>
       <PageHeader bind:this={header} />
       <div class="page scroll" bind:this={scroller} tabindex="-1">
         {#key `${nav.visits} ${page.id}`}
@@ -446,8 +447,11 @@
     }
   }
   main {
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
+    overflow: clip;
     background: radial-gradient(circle at top right, var(--soft), transparent 60%), var(--bg);
   }
   .start {

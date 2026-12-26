@@ -1,5 +1,6 @@
 package app.onritsu.android.data.api
 
+import app.onritsu.android.data.SongPlays
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -168,33 +169,47 @@ data class StatsResponseDto(
     @SerialName("total_listened_ms") val totalListenedMs: Long = 0,
     @SerialName("completed_plays") val completedPlays: Long = 0,
     @SerialName("skipped_plays") val skippedPlays: Long = 0,
-    @SerialName("top_tracks") val topTracks: List<TopTrackStatDto> = emptyList(),
-    @SerialName("top_artists") val topArtists: List<TopArtistStatDto> = emptyList(),
-    val daily: List<DailyPlaysDto> = emptyList(),
+    /** All that were played, the most played first. */
+    val tracks: List<TrackPlaysDto> = emptyList(),
+    val artists: List<ArtistPlaysDto> = emptyList(),
+    val days: List<DayPlaysDto> = emptyList(),
+)
+
+@Serializable
+data class TrackPlaysDto(
+    @SerialName("track_id") val trackId: String,
+    val title: String,
+    val artist: String,
+    @SerialName("cover_hash") val coverHash: String? = null,
+    val plays: Long,
+    @SerialName("listened_ms") val listenedMs: Long,
+)
+
+@Serializable
+data class ArtistPlaysDto(
+    val artist: String,
+    val plays: Long,
+    @SerialName("listened_ms") val listenedMs: Long,
+    /** Places in the list of tracks, the most played first. */
+    val tracks: List<Int> = emptyList(),
 )
 
 /** Plays of one local day, for example "2026-12-23". Days without a play are left out. */
 @Serializable
-data class DailyPlaysDto(
+data class DayPlaysDto(
     val day: String,
-    val plays: Long,
-)
+    /** For each song its place in the list of tracks, the plays and the milliseconds listened. */
+    val tracks: List<List<Long>>,
+) {
+    val songs: List<SongPlays> get() = tracks.map { (place, plays, listenedMs) -> SongPlays(place.toInt(), plays, listenedMs) }
 
-@Serializable
-data class TopTrackStatDto(
-    @SerialName("track_id") val trackId: String,
-    val title: String,
-    val artist: String,
-    val plays: Long,
-    @SerialName("listened_ms") val listenedMs: Long,
-)
-
-@Serializable
-data class TopArtistStatDto(
-    val artist: String,
-    val plays: Long,
-    @SerialName("listened_ms") val listenedMs: Long,
-)
+    companion object {
+        fun of(day: String, songs: List<SongPlays>) = DayPlaysDto(
+            day,
+            songs.sortedWith(compareByDescending<SongPlays> { it.plays }.thenBy { it.track }).map { listOf(it.track.toLong(), it.plays, it.listenedMs) },
+        )
+    }
+}
 
 @Serializable
 data class LibraryRecordDto(

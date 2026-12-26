@@ -14,8 +14,33 @@ function readStoredChoice(): ThemeChoice {
   }
 }
 
+/** The main color of a picture, null without one. */
+export function colorOf(url: string): Promise<Rgb | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const { naturalWidth: width, naturalHeight: height } = img;
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(img, 0, 0);
+        resolve(ctx && pickAccent(shrink(ctx.getImageData(0, 0, width, height).data, width, height)));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
 class Appearance {
   choice = $state<ThemeChoice>(readStoredChoice());
+  /** The theme that shows. */
+  theme = $state<Theme>('dark');
   private cover: Rgb | null = null;
   private requestSeq = 0;
 
@@ -30,11 +55,6 @@ class Appearance {
     window.matchMedia(LIGHT).removeEventListener('change', this.handleSystemChange);
   }
 
-  private get theme(): Theme {
-    if (this.choice !== 'system') return this.choice;
-    return window.matchMedia(LIGHT).matches ? 'light' : 'dark';
-  }
-
   choose(next: ThemeChoice) {
     this.choice = next;
     try {
@@ -47,7 +67,9 @@ class Appearance {
 
   apply() {
     const root = document.documentElement;
-    const theme = this.theme;
+    const system = window.matchMedia(LIGHT).matches ? 'light' : 'dark';
+    const theme = this.choice === 'system' ? system : this.choice;
+    this.theme = theme;
     const accent = readable(this.cover, theme);
     root.dataset.theme = theme;
     root.style.setProperty('--accent', toHex(accent));
@@ -57,35 +79,12 @@ class Appearance {
   }
 
   /** Takes the accent from a cover, or goes back to the default without one. */
-  followCover(url: string | null) {
+  async followCover(url: string | null) {
     const seq = ++this.requestSeq;
-    const use = (color: Rgb | null) => {
-      if (seq !== this.requestSeq) return;
-      this.cover = color;
-      this.apply();
-    };
-    if (!url) {
-      use(null);
-      return;
-    }
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const { naturalWidth: width, naturalHeight: height } = img;
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0);
-        use(pickAccent(shrink(ctx.getImageData(0, 0, width, height).data, width, height)));
-      } catch {
-        use(null);
-      }
-    };
-    img.onerror = () => use(null);
-    img.src = url;
+    const color = url ? await colorOf(url) : null;
+    if (seq !== this.requestSeq) return;
+    this.cover = color;
+    this.apply();
   }
 }
 

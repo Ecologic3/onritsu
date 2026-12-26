@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+const TOP_ARTISTS: usize = 12;
 const DAY_SECS: i64 = 86_400;
 /// 2000-01-01. Anything earlier is a device clock that was never set.
 const EARLIEST_PLAY: i64 = 946_684_800;
@@ -61,28 +62,30 @@ pub struct StatsQuery {
 }
 
 #[derive(Serialize)]
-pub struct TopTrackStat {
+pub struct TrackPlays {
     pub track_id: String,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
-    pub has_cover: bool,
+    pub cover_hash: Option<String>,
     pub plays: i64,
     pub listened_ms: i64,
 }
 
 #[derive(Serialize)]
-pub struct TopArtistStat {
+pub struct ArtistPlays {
     pub artist: String,
     pub plays: i64,
     pub listened_ms: i64,
+    /// Places in the list of tracks, the most played first.
+    pub tracks: Vec<usize>,
 }
 
 #[derive(Serialize)]
-pub struct DailyActivity {
+pub struct DayPlays {
     pub day: String,
-    pub plays: i64,
-    pub listened_ms: i64,
+    /// The place in the list of tracks, the plays and the milliseconds listened.
+    pub tracks: Vec<(usize, i64, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +187,19 @@ pub async fn record_plays(
     }
 }
 
+/// The first second of a range. Ranges are whole days where the user is: 7 days, 5 weeks from Monday or
+/// 12 months, each with the running one.
+fn range_start(c: &rusqlite::Connection, range: &str, now: i64, tz_offset_secs: i64) -> rusqlite::Result<i64> {
+    let steps = match range {
+        "week" => "'start of day', '-6 days'",
+        "month" => "'start of day', 'weekday 0', '-34 days'",
+        "year" => "'start of month', '-11 months'",
+        _ => return Ok(0),
+    };
+    let sql = format!("SELECT CAST(strftime('%s', ?1, 'unixepoch', {steps}) AS INTEGER)");
+    Ok(c.query_row(&sql, [now + tz_offset_secs], |r| r.get::<_, i64>(0))? - tz_offset_secs)
+}
+
 pub async fn get_stats(
     State(state): State<AppState>,
     user: AuthUser,
@@ -191,12 +207,6 @@ pub async fn get_stats(
 ) -> impl IntoResponse {
     let now = now_unix();
     let range = query.range.as_deref().unwrap_or("month");
-    let since: i64 = match range {
-        "week" => now - 7 * DAY_SECS,
-        "month" => now - 30 * DAY_SECS,
-        "year" => now - 365 * DAY_SECS,
-        _ => 0,
-    };
     let tz_offset_secs = query.tz_offset_minutes.unwrap_or(0).clamp(-14 * 60, 14 * 60) * 60;
 
     let allowed_libs = match accessible_library_ids(&state.db, &user) {
@@ -212,9 +222,9 @@ pub async fn get_stats(
                 "skipped_plays": 0,
                 "total_listened_ms": 0,
                 "completed_plays": 0,
-                "top_tracks": [],
-                "top_artists": [],
-                "daily": [],
+                "tracks": [],
+                "artists": [],
+                "days": [],
             })),
         )
             .into_response();
@@ -229,6 +239,7 @@ pub async fn get_stats(
     );
 
     let res = state.db.read(|c| {
+        let since = range_start(c, range, now, tz_offset_secs)?;
         let mut base_values: Vec<rusqlite::types::Value> =
             vec![user.id.clone().into(), since.into(), (now + DAY_SECS).into()];
         base_values.extend(allowed_libs.iter().cloned().map(Into::into));
@@ -246,69 +257,69 @@ pub async fn get_stats(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
 
-        let mut tt_stmt = c.prepare(&format!(
-            "SELECT t.id, t.title, t.artist, t.album, t.cover_hash IS NOT NULL,
-                    COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
-             {source} AND pe.skipped = 0
-             GROUP BY t.id
-             ORDER BY plays DESC, listened_ms DESC
-             LIMIT 15"
-        ))?;
-        let top_tracks: Vec<TopTrackStat> = tt_stmt
+        let tracks: Vec<TrackPlays> = c
+            .prepare(&format!(
+                "SELECT t.id, t.title, t.artist, t.album, t.cover_hash,
+                        COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
+                 {source} AND pe.skipped = 0
+                 GROUP BY t.id
+                 ORDER BY plays DESC, listened_ms DESC, t.id"
+            ))?
             .query_map(params_from_iter(base_values.clone()), |r| {
-                Ok(TopTrackStat {
+                Ok(TrackPlays {
                     track_id: r.get(0)?,
                     title: r.get(1)?,
                     artist: r.get(2)?,
                     album: r.get(3)?,
-                    has_cover: r.get(4)?,
+                    cover_hash: r.get(4)?,
                     plays: r.get(5)?,
                     listened_ms: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let mut ta_stmt = c.prepare(&format!(
-            "SELECT t.artist, COUNT(*) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
-             {source} AND pe.skipped = 0
-             GROUP BY t.artist"
-        ))?;
-        let artists = Artists::of_libraries(c, &allowed_libs)?;
-        let mut by_artist: HashMap<String, (i64, i64)> = HashMap::new();
-        let mut rows = ta_stmt.query(params_from_iter(base_values.clone()))?;
-        while let Some(r) = rows.next()? {
-            let name: String = r.get(0)?;
-            for key in artists.keys_of(&name) {
-                let sum = by_artist.entry(key.clone()).or_default();
-                *sum = (sum.0 + r.get::<_, i64>(1)?, sum.1 + r.get::<_, i64>(2)?);
+        let names = Artists::of_libraries(c, &allowed_libs)?;
+        let mut by_artist: HashMap<&str, ArtistPlays> = HashMap::new();
+        for (place, track) in tracks.iter().enumerate() {
+            for key in names.keys_of(&track.artist) {
+                let artist = by_artist.entry(key).or_insert_with(|| ArtistPlays {
+                    artist: names.name_of(key).to_string(),
+                    plays: 0,
+                    listened_ms: 0,
+                    tracks: Vec::new(),
+                });
+                artist.plays += track.plays;
+                artist.listened_ms += track.listened_ms;
+                artist.tracks.push(place);
             }
         }
-        let mut top_artists: Vec<TopArtistStat> = by_artist
-            .into_iter()
-            .map(|(key, (plays, listened_ms))| TopArtistStat { artist: artists.name_of(&key).to_string(), plays, listened_ms })
-            .collect();
-        top_artists.sort_by(|a, b| (b.listened_ms, b.plays).cmp(&(a.listened_ms, a.plays)).then_with(|| a.artist.cmp(&b.artist)));
-        top_artists.truncate(12);
+        let mut artists: Vec<ArtistPlays> = by_artist.into_values().collect();
+        artists.sort_by(|a, b| (b.plays, b.listened_ms).cmp(&(a.plays, a.listened_ms)).then_with(|| a.artist.cmp(&b.artist)));
+        artists.truncate(TOP_ARTISTS);
 
-        let mut daily_stmt = c.prepare(&format!(
-            "SELECT day, plays, listened_ms FROM (
-                SELECT strftime('%Y-%m-%d', pe.started_at + ({tz_offset_secs}), 'unixepoch') AS day,
-                       SUM(pe.skipped = 0) AS plays, COALESCE(SUM(pe.listened_ms), 0) AS listened_ms
-                {source}
-                GROUP BY day HAVING plays > 0
-                ORDER BY day DESC
-                LIMIT 60
-             ) ORDER BY day ASC"
+        let places: HashMap<&str, usize> = tracks.iter().enumerate().map(|(i, t)| (t.track_id.as_str(), i)).collect();
+        let mut day_stmt = c.prepare(&format!(
+            "SELECT strftime('%Y-%m-%d', pe.started_at + ({tz_offset_secs}), 'unixepoch') AS day, t.id,
+                    COUNT(*), COALESCE(SUM(pe.listened_ms), 0)
+             {source} AND pe.skipped = 0
+             GROUP BY day, t.id
+             ORDER BY day"
         ))?;
-        let daily: Vec<DailyActivity> = daily_stmt
-            .query_map(params_from_iter(base_values.clone()), |r| {
-                Ok(DailyActivity {
-                    day: r.get(0)?,
-                    plays: r.get(1)?,
-                    listened_ms: r.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut days: Vec<DayPlays> = Vec::new();
+        let mut rows = day_stmt.query(params_from_iter(base_values.clone()))?;
+        while let Some(r) = rows.next()? {
+            let day: String = r.get(0)?;
+            if days.last().is_none_or(|last| last.day != day) {
+                days.push(DayPlays { day, tracks: Vec::new() });
+            }
+            let id: String = r.get(1)?;
+            if let (Some(last), Some(&place)) = (days.last_mut(), places.get(id.as_str())) {
+                last.tracks.push((place, r.get(2)?, r.get(3)?));
+            }
+        }
+        for day in &mut days {
+            day.tracks.sort_by_key(|&(place, plays, _)| (-plays, place));
+        }
 
         Ok(serde_json::json!({
             "range": range,
@@ -316,9 +327,9 @@ pub async fn get_stats(
             "skipped_plays": skipped_plays,
             "total_listened_ms": total_listened_ms,
             "completed_plays": completed_plays,
-            "top_tracks": top_tracks,
-            "top_artists": top_artists,
-            "daily": daily,
+            "tracks": tracks,
+            "artists": artists,
+            "days": days,
         }))
     }).await;
 
@@ -615,9 +626,11 @@ mod tests {
         f.play(1, now_unix(), 200_000, false).await;
         let stats = f.stats("range=week").await;
         assert_eq!(stats["total_plays"], 2);
-        assert_eq!(stats["top_artists"], json!([
-            { "artist": "Ado", "plays": 2, "listened_ms": 300_000 },
-            { "artist": "Someone", "plays": 1, "listened_ms": 200_000 },
+        // The second track was listened to longer, so it comes first.
+        assert_eq!(stats["tracks"][0]["track_id"], f.tracks[1]);
+        assert_eq!(stats["artists"], json!([
+            { "artist": "Ado", "plays": 2, "listened_ms": 300_000, "tracks": [0, 1] },
+            { "artist": "Someone", "plays": 1, "listened_ms": 200_000, "tracks": [0] },
         ]));
     }
 
@@ -634,10 +647,11 @@ mod tests {
         assert_eq!(stats["skipped_plays"], 2);
         assert_eq!(stats["completed_plays"], 1);
         assert_eq!(stats["total_listened_ms"], 290_000);
-        assert_eq!(stats["top_tracks"].as_array().unwrap().len(), 1);
-        assert_eq!(stats["top_tracks"][0]["track_id"], f.tracks[0]);
-        assert_eq!(stats["top_artists"].as_array().unwrap().len(), 1);
-        assert_eq!(stats["daily"][0]["plays"], 1);
+        assert_eq!(stats["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["tracks"][0]["track_id"], f.tracks[0]);
+        assert_eq!(stats["artists"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["days"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["days"][0]["tracks"], json!([[0, 1, 200_000]]));
 
         let (_, track) = f.call("GET", &format!("/stats/tracks/{}", f.tracks[1]), Value::Null).await;
         assert_eq!(track["plays"], 0);
@@ -680,7 +694,7 @@ mod tests {
         let stats = f.stats("range=week").await;
         assert_eq!(stats["total_plays"], 2);
         assert_eq!(stats["total_listened_ms"], 400_000);
-        assert_eq!(stats["daily"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["days"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -708,12 +722,47 @@ mod tests {
         f.play(0, midnight - 1800, 1000, false).await;
         f.play(0, midnight + 1800, 1000, false).await;
         let days = |stats: Value| -> Vec<i64> {
-            stats["daily"].as_array().unwrap().iter().map(|d| d["plays"].as_i64().unwrap()).collect()
+            stats["days"].as_array().unwrap().iter().map(|d| d["tracks"][0][1].as_i64().unwrap()).collect()
         };
         assert_eq!(days(f.stats("range=week").await), [1, 1]);
         assert_eq!(days(f.stats("range=week&tz_offset_minutes=60").await), [2]);
         assert_eq!(days(f.stats("range=week&tz_offset_minutes=-60").await), [2]);
         assert_eq!(days(f.stats("range=week&tz_offset_minutes=-9223372036854775808").await), [2]);
+    }
+
+    #[tokio::test]
+    async fn days_list_their_songs_the_most_played_first() {
+        let f = Fixture::new().await;
+        let now = now_unix();
+        let today = now - now % DAY_SECS;
+        for (track, at) in [(0, today - DAY_SECS), (0, today - DAY_SECS), (0, today), (1, today), (1, today)] {
+            f.play(track, at, 100_000, false).await;
+        }
+        let stats = f.stats("range=week").await;
+        assert_eq!(stats["tracks"][0]["track_id"], f.tracks[0]);
+        let days = stats["days"].as_array().unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0]["tracks"], json!([[0, 2, 200_000]]));
+        assert_eq!(days[1]["tracks"], json!([[1, 2, 200_000], [0, 1, 100_000]]));
+    }
+
+    #[test]
+    fn ranges_are_whole_days_where_the_user_is() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        // Saturday, 26 December 2026, 23:30 UTC.
+        let now = 1_798_327_800;
+        let start = |range, now, offset| -> String {
+            let at = range_start(&c, range, now, offset).unwrap() + offset;
+            c.query_row("SELECT datetime(?1, 'unixepoch')", [at], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(start("week", now, 0), "2026-12-20 00:00:00");
+        assert_eq!(start("month", now, 0), "2026-11-23 00:00:00");
+        assert_eq!(start("year", now, 0), "2026-01-01 00:00:00");
+        assert_eq!(range_start(&c, "all", now, 0).unwrap(), 0);
+        // Already Sunday in Slovakia, which still belongs to the same week. Monday starts the next.
+        assert_eq!(start("week", now, 3600), "2026-12-21 00:00:00");
+        assert_eq!(start("month", now, 3600), "2026-11-23 00:00:00");
+        assert_eq!(start("month", now + DAY_SECS, 3600), "2026-11-30 00:00:00");
     }
 
     #[test]

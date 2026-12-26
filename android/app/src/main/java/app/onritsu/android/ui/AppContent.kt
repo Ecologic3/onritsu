@@ -237,13 +237,15 @@ private fun MainSurface(
         ) { innerPadding ->
             Row(Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
                 if (wide) SideMenu(shell, MENU_WIDTH)
-                Box(Modifier.weight(1f).fillMaxHeight().pageGlow(colors), contentAlignment = Alignment.BottomCenter) {
-                    val sides = WindowInsetsSides.Vertical + if (wide) WindowInsetsSides.End else WindowInsetsSides.Horizontal
-                    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(sides))) {
-                        SessionBanner(shell.model)
-                        Box(Modifier.weight(1f)) { page() }
+                PageAccent(shell.pageAccent) {
+                    Box(Modifier.weight(1f).fillMaxHeight().pageGlow(colors), contentAlignment = Alignment.BottomCenter) {
+                        val sides = WindowInsetsSides.Vertical + if (wide) WindowInsetsSides.End else WindowInsetsSides.Horizontal
+                        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(sides))) {
+                            SessionBanner(shell.model)
+                            Box(Modifier.weight(1f)) { page() }
+                        }
+                        MessageBar(message, Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(sides)).padding(bottom = 16.dp))
                     }
-                    MessageBar(message, Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(sides)).padding(bottom = 16.dp))
                 }
             }
         }

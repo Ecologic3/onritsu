@@ -1158,9 +1158,9 @@ pub(crate) mod tests {
             .unwrap();
         let stats_json = json_body(stats).await;
         assert_eq!(stats_json["total_plays"], 0);
-        assert_eq!(stats_json["top_tracks"].as_array().unwrap().len(), 0);
+        assert_eq!(stats_json["tracks"].as_array().unwrap().len(), 0);
 
-        // Stats daily keeps the latest 60 days, not the oldest.
+        // Stats have every day, up to today.
         let plays: Vec<serde_json::Value> = (0..65)
             .map(|i| {
                 serde_json::json!({
@@ -1198,9 +1198,9 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        let daily = json_body(stats).await["daily"].as_array().unwrap().clone();
-        assert_eq!(daily.len(), 60);
-        assert_eq!(daily.last().unwrap()["day"], expected_today);
+        let days = json_body(stats).await["days"].as_array().unwrap().clone();
+        assert_eq!(days.len(), 65);
+        assert_eq!(days.last().unwrap()["day"], expected_today);
 
         // Invalid cover rejected, valid PNG accepted and thumbnail served.
         let bad = base64::engine::general_purpose::STANDARD.encode(b"not an image");

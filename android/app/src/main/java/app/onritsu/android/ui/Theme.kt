@@ -18,6 +18,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -100,6 +101,27 @@ private val BaseText = TextStyle(
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
 
+private suspend fun MutableState<Color>.moveTo(target: Color) {
+    val from = value
+    // Runs in no time when animations are switched off in the system settings.
+    if (from != target) {
+        animate(0f, 1f, animationSpec = tween(ACCENT_CHANGE_MS, easing = ACCENT_EASING)) { part, _ ->
+            value = mixSrgb(from, target, part)
+        }
+    }
+}
+
+/** Gives a page the accent of another cover than the playing one, null for the usual one. */
+@Composable
+internal fun PageAccent(coverAccent: Int?, content: @Composable () -> Unit) {
+    val usual = colors
+    val target = coverAccent?.let { Color(AccentColor.forTheme(it, usual.isDark)) }
+    val accent = remember(usual) { mutableStateOf(usual.accent) }
+    val own = remember(usual) { OnritsuColors(usual.isDark, accent) }
+    LaunchedEffect(usual, target) { if (target == null) accent.value = usual.accent else accent.moveTo(target) }
+    CompositionLocalProvider(LocalColors provides if (target == null) usual else own, content = content)
+}
+
 @Composable
 fun OnritsuTheme(coverAccent: Int?, themeMode: String, content: @Composable () -> Unit) {
     // Read with every theme: enableEdgeToEdge() sets the colors of the system bars again whenever it changes.
@@ -107,15 +129,7 @@ fun OnritsuTheme(coverAccent: Int?, themeMode: String, content: @Composable () -
     val darkTheme = if (themeMode == "system") systemIsDark else themeMode == "dark"
     val target = Color(AccentColor.forTheme(coverAccent, darkTheme))
     val accent = remember { mutableStateOf(target) }
-    LaunchedEffect(target) {
-        val from = accent.value
-        // Runs in no time when animations are switched off in the system settings.
-        if (from != target) {
-            animate(0f, 1f, animationSpec = tween(ACCENT_CHANGE_MS, easing = ACCENT_EASING)) { part, _ ->
-                accent.value = mixSrgb(from, target, part)
-            }
-        }
-    }
+    LaunchedEffect(target) { accent.moveTo(target) }
     val own = remember(darkTheme) { OnritsuColors(darkTheme, accent) }
     // For the few Material parts in use: the drawer, the sheet, ripples and text selection.
     val scheme = remember(target, darkTheme) {

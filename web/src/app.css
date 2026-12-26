@@ -20,12 +20,17 @@
   --on-accent: #091018;
   /* Follows the cover of the playing song, see lib/appearance.svelte.ts. */
   --accent: #4cc9f0;
+  --inset: 20px;
+  --bar: 0px;
+}
+
+/* A page can have an accent of its own. */
+:root,
+main {
   --soft: color-mix(in srgb, var(--accent) 20%, transparent);
   --bg: color-mix(in srgb, var(--accent) 4%, var(--base-bg));
   --up: color-mix(in srgb, var(--accent) 8%, var(--base-up));
   --hover: color-mix(in srgb, var(--accent) 13%, var(--base-hover));
-  --inset: 20px;
-  --bar: 0px;
   transition: --accent 600ms;
 }
 

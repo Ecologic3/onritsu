@@ -1,9 +1,10 @@
 package app.onritsu.android.data
 
 import app.onritsu.android.data.MusicRepository.Companion.normalized
-import app.onritsu.android.data.api.DailyPlaysDto
+import app.onritsu.android.data.api.ArtistPlaysDto
+import app.onritsu.android.data.api.DayPlaysDto
 import app.onritsu.android.data.api.StatsResponseDto
-import app.onritsu.android.data.api.TopArtistStatDto
+import app.onritsu.android.data.api.TrackPlaysDto
 import app.onritsu.android.data.db.PlayEventEntity
 import app.onritsu.android.data.local.ImportedFiles
 import app.onritsu.android.data.local.LocalScanner
@@ -14,6 +15,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.ZoneId
 
 class LibraryLogicTest {
@@ -47,7 +49,8 @@ class LibraryLogicTest {
         assertEquals(2L, stats.totalPlays)
         assertEquals(1L, stats.skippedPlays)
         assertEquals(18_000L, stats.totalListenedMs)
-        assertEquals(listOf(1L, 1L), stats.topTracks.map { it.plays })
+        assertEquals(listOf(1L, 1L), stats.tracks.map { it.plays })
+        assertEquals(10_000L, stats.days.single().songs.sumOf { it.listenedMs })
     }
 
     @Test
@@ -59,7 +62,7 @@ class LibraryLogicTest {
         assertEquals(1L, stats.completedPlays)
         assertEquals(0L, stats.skippedPlays)
         assertEquals(9_000L, stats.totalListenedMs)
-        assertEquals(stats.totalPlays, stats.daily.sumOf { it.plays })
+        assertEquals(stats.totalPlays, stats.days.sumOf { day -> day.songs.sumOf { it.plays } })
     }
 
     @Test
@@ -67,24 +70,31 @@ class LibraryLogicTest {
         val tracks = mapOf("a" to localTrack("a"))
         val midnight = 1_766_448_000L // 2025-12-23 00:00 UTC
         val events = listOf(-1_800L, 1_800L, 3_600L).map { play("a", it + 9_000L).copy(startedAt = midnight + it) }
-        fun days(zone: String) = PlayStats.compute("week", events, tracks, zone = ZoneId.of(zone)).daily
-        assertEquals(listOf(DailyPlaysDto("2025-12-22", 1L), DailyPlaysDto("2025-12-23", 2L)), days("UTC"))
-        assertEquals(listOf(DailyPlaysDto("2025-12-23", 3L)), days("Europe/Bratislava"))
-
-        val server = StatsResponseDto(daily = listOf(DailyPlaysDto("2025-12-21", 4L), DailyPlaysDto("2025-12-23", 1L)))
-        val merged = PlayStats.merge(server, StatsResponseDto(daily = days("UTC")))
-        assertEquals(listOf("2025-12-21" to 4L, "2025-12-22" to 1L, "2025-12-23" to 3L), merged.daily.map { it.day to it.plays })
+        fun days(zone: String) = PlayStats.compute("week", events, tracks, zone = ZoneId.of(zone)).days
+        fun plays(days: List<DayPlaysDto>) = days.map { day -> day.day to day.songs.map { it.plays } }
+        assertEquals(listOf("2025-12-22" to listOf(1L), "2025-12-23" to listOf(2L)), plays(days("UTC")))
+        assertEquals(listOf("2025-12-23" to listOf(3L)), plays(days("Europe/Bratislava")))
     }
 
     @Test
-    fun topArtistsCountAllTheirSongsNotJustTheTopOnes() {
-        // 15 songs of X are played twice, 40 songs of Y once each.
-        val tracks = (List(15) { localTrack("x$it", artist = "X") } + List(40) { localTrack("y$it", artist = "Y") })
-            .associateBy { it.id }
-        val events = List(15) { listOf(play("x$it", 1_000), play("x$it", 1_001)) }.flatten() + List(40) { play("y$it", 1_000) }
+    fun rangesAreWholeDaysLikeOnTheServer() {
+        val today = LocalDate.of(2026, 12, 26)
+        val sunday = today.plusDays(1)
+        assertEquals("2026-12-20", StatsLayout.firstDay("week", today).toString())
+        assertEquals("2026-11-23", StatsLayout.firstDay("month", today).toString())
+        assertEquals("2026-01-01", StatsLayout.firstDay("year", today).toString())
+        assertEquals("2026-11-23", StatsLayout.firstDay("month", sunday).toString())
+        assertEquals("2026-11-30", StatsLayout.firstDay("month", sunday.plusDays(1)).toString())
+        assertNull(StatsLayout.firstDay("all", today))
+    }
+
+    @Test
+    fun artistsNameTheirSongsByTheMostPlayed() {
+        val tracks = listOf(localTrack("a", artist = "X"), localTrack("b", artist = "X & Y"), localTrack("c", artist = "Y")).associateBy { it.id }
+        val events = listOf(play("a", 1_000), play("b", 1_000), play("b", 1_001), play("c", 5_000))
         val stats = PlayStats.compute("all", events, tracks)
-        assertEquals(listOf("Y" to 40L, "X" to 30L), stats.topArtists.map { it.artist to it.plays })
-        assertTrue(stats.topTracks.all { it.artist == "X" })
+        assertEquals(listOf("b", "c", "a"), stats.tracks.map { it.trackId })
+        assertEquals(listOf(ArtistPlaysDto("Y", 3L, 7_001L, listOf(0, 1)), ArtistPlaysDto("X", 3L, 3_001L, listOf(0, 2))), stats.artists)
     }
 
     @Test
@@ -92,20 +102,40 @@ class LibraryLogicTest {
         val artists = List(13) { "A%02d".format(it) }
         val tracks = artists.map { localTrack(it, artist = it) }.associateBy { it.id }
         val events = artists.reversed().map { play(it, 1_000) } + play("A12", 1_001).copy(listenedMs = 0L)
-        assertEquals(listOf("A12") + artists.take(11), PlayStats.compute("all", events, tracks).topArtists.map { it.artist })
+        assertEquals(listOf("A12") + artists.take(11), PlayStats.compute("all", events, tracks).artists.map { it.artist })
     }
 
     @Test
     fun serverAndDevicePlaysAddUp() {
-        val server = StatsResponseDto(range = "week", totalPlays = 3L, topArtists = listOf(TopArtistStatDto("X", 3L, 30L)))
+        fun song(id: String, plays: Long) = TrackPlaysDto(id, id, "X", null, plays, plays * 10L)
+        val server = StatsResponseDto(
+            range = "week", totalPlays = 4L,
+            tracks = listOf(song("s1", 3L), song("s2", 1L)),
+            artists = listOf(ArtistPlaysDto("X", 4L, 40L, listOf(0, 1))),
+            days = listOf(day("2025-12-21", SongPlays(0, 3L, 30L)), day("2025-12-23", SongPlays(1, 1L, 10L))),
+        )
         val device = StatsResponseDto(
-            range = "week", totalPlays = 2L,
-            topArtists = listOf(TopArtistStatDto("X", 1L, 10L), TopArtistStatDto("Y", 1L, 35L)),
+            range = "week", totalPlays = 6L,
+            tracks = listOf(song("d1", 4L), song("d2", 2L)),
+            artists = listOf(ArtistPlaysDto("Y", 4L, 40L, listOf(0)), ArtistPlaysDto("x", 2L, 20L, listOf(1))),
+            days = listOf(day("2025-12-22", SongPlays(0, 4L, 40L)), day("2025-12-23", SongPlays(1, 2L, 20L))),
         )
         val merged = PlayStats.merge(server, device)
-        assertEquals(5L, merged.totalPlays)
-        assertEquals(listOf(TopArtistStatDto("X", 4L, 40L), TopArtistStatDto("Y", 1L, 35L)), merged.topArtists)
+        assertEquals(10L, merged.totalPlays)
+        assertEquals(listOf("d1", "s1", "d2", "s2"), merged.tracks.map { it.trackId })
+        assertEquals(listOf(ArtistPlaysDto("X", 6L, 60L, listOf(1, 2, 3)), ArtistPlaysDto("Y", 4L, 40L, listOf(0))), merged.artists)
+        assertEquals(
+            listOf(
+                day("2025-12-21", SongPlays(1, 3L, 30L)),
+                day("2025-12-22", SongPlays(0, 4L, 40L)),
+                day("2025-12-23", SongPlays(2, 2L, 20L), SongPlays(3, 1L, 10L)),
+            ),
+            merged.days,
+        )
+        assertEquals(server, PlayStats.merge(server, StatsResponseDto()))
     }
+
+    private fun day(day: String, vararg songs: SongPlays) = DayPlaysDto.of(day, songs.toList())
 
     @Test
     fun playlistNamesAreAsLongAsOnTheServer() {

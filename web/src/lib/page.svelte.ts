@@ -1,3 +1,4 @@
+import type { Rgb } from './accent';
 import {
   api,
   type AlbumSummary,
@@ -51,6 +52,8 @@ class Page {
   /** The rows have handles to move them. */
   reordering = $state(false);
   statsRange = $state<StatsRange>('month');
+  /** The accent of this page, null for the one of the playing song. */
+  accent = $state.raw<Rgb | null>(null);
 
   /** The own playlist that is open. */
   playlist = $derived(library.playlists.find((p) => p.id === this.route.playlist) ?? null);

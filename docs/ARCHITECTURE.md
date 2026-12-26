@@ -108,7 +108,7 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET /smart-playlists`, `GET /smart-playlists/{kind}`: `most-played`, `recently-added`, `never-played`, `favorites`
 - `POST/DELETE /favorites/{track_id}`
 - `POST /plays`: batches, safe to send twice. Both apps send a play when it lasted at least 8 seconds of real time. `completed` means the song ran to its end, also when it fades into the next one. `skipped` means another song was started before that. Closing the player, the page or the app is neither. `source` is cut to 64 characters.
-- `GET /stats?range=week|month|year|all&tz_offset_minutes=60`: daily buckets use the given offset, in minutes east of UTC. Skipped plays do not count as plays and are returned as `skipped_plays`.
+- `GET /stats?range=week|month|year|all&tz_offset_minutes=60`: 7 days, 5 weeks from Monday, 12 months or everything, each with the running one. Days use the given offset, in minutes east of UTC. `tracks` holds every played song, the most played first. `artists` (12) and `days` name songs by their place in it: a day has `[place, plays, listened_ms]` for each of its songs. Skipped plays do not count as plays and are returned as `skipped_plays`.
 - `GET /stats/tracks/{id}`
 - `GET/POST /now-playing`: includes `public_cover_url`. `playing` turns false once the track must have ended (remaining time at the reported speed plus 30 seconds)
 

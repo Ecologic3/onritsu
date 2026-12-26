@@ -1,16 +1,28 @@
 package app.onritsu.android.ui
 
 import app.onritsu.android.data.Artists
+import app.onritsu.android.data.PlayRecord
+import app.onritsu.android.data.SongPlays
+import app.onritsu.android.data.StatsLayout
+import app.onritsu.android.data.Tile
+import app.onritsu.android.data.api.DayPlaysDto
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.int
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
+import java.time.LocalDate
 
 /** Compares icons and colors with the files of the web app. */
 class BlueprintTest {
@@ -43,6 +55,46 @@ class BlueprintTest {
             val (accent, dark, light) = listOf("accent", "dark", "light").map { color(vector.jsonObject[it]!!.jsonPrimitive.content) }
             assertEquals(dark, AccentColor.readable(accent, dark = true))
             assertEquals(light, AccentColor.readable(accent, dark = false))
+        }
+    }
+
+    @Test
+    fun statsAreArrangedLikeOnTheWeb() {
+        val vectors = web("stats.vectors.json").jsonObject
+        fun plays(vector: JsonElement) = vector.jsonObject["plays"]!!.jsonArray.mapIndexed { i, plays -> SongPlays(i, plays.jsonPrimitive.long) }
+        fun check(vector: JsonElement, tiles: List<Tile>) {
+            val expected = vector.jsonObject["tiles"]!!.jsonArray.map { it.jsonArray }
+            assertEquals(expected.map { it[0].jsonPrimitive.intOrNull to it[1].jsonPrimitive.long }, tiles.map { it.track to it.plays })
+            for ((tile, numbers) in tiles.zip(expected)) {
+                listOf(tile.x, tile.y, tile.w, tile.h).forEachIndexed { i, own -> assertEquals(numbers[i + 2].jsonPrimitive.double, own, 0.001) }
+            }
+        }
+        for (vector in vectors["bars"]!!.jsonArray) {
+            val (width, height) = listOf("width", "height").map { vector.jsonObject[it]!!.jsonPrimitive.double }
+            check(vector, StatsLayout.bar(plays(vector), width, height))
+        }
+        for (vector in vectors["walls"]!!.jsonArray) {
+            val wall = StatsLayout.wall(plays(vector))
+            assertEquals(vector.jsonObject["height"]!!.jsonPrimitive.int, wall.height)
+            check(vector, wall.tiles)
+        }
+        for (vector in vectors["periods"]!!.jsonArray.map { it.jsonObject }) {
+            val days = Json.decodeFromJsonElement<List<DayPlaysDto>>(vector["days"]!!)
+            val (unit, periods) = StatsLayout.periods(days, vector["range"]!!.jsonPrimitive.content, LocalDate.parse(vector["today"]!!.jsonPrimitive.content))
+            assertEquals(vector["unit"]!!.jsonPrimitive.content, unit.name.lowercase())
+            val expected = vector["periods"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(expected.map { it["label"]!!.jsonPrimitive.content to it["name"]!!.jsonPrimitive.content }, periods.map { it.label to it.name })
+            assertEquals(expected.map { it["plays"]!!.jsonPrimitive.long to it["listenedMs"]!!.jsonPrimitive.long }, periods.map { it.plays to it.listenedMs })
+            assertEquals(
+                expected.map { period -> period["songs"]!!.jsonArray.map { song -> song.jsonArray.map { it.jsonPrimitive.long } } },
+                periods.map { period -> period.songs.map { listOf(it.track.toLong(), it.plays, it.listenedMs) } },
+            )
+            val (repeat, busiest) = StatsLayout.records(days)
+            val records = vector["records"]!!.jsonObject
+            fun record(name: String) = (records[name] as? JsonObject)?.let {
+                PlayRecord(it["day"]!!.jsonPrimitive.content, it["plays"]!!.jsonPrimitive.long, it["track"]?.jsonPrimitive?.int)
+            }
+            assertEquals(record("repeat") to record("busiest"), repeat to busiest)
         }
     }
 
