@@ -102,7 +102,9 @@ class OnritsuPlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        // Left behind by a process that was killed: its session is gone.
+        // Left behind by a process that was killed: its session is gone. For Android the service that
+        // it starts again is still in the foreground, and such a notification cannot be cancelled.
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         cancelNotification()
         val app = application as OnritsuApp
         val okHttpFactory = OkHttpDataSource.Factory(app.repository.api.httpClient)

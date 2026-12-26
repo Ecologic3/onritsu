@@ -95,7 +95,7 @@ class OnritsuCoverWidgetReceiver : GlanceAppWidgetReceiver() {
 
 abstract class PlayerWidget(private val hasCover: Boolean) : GlanceAppWidget() {
     /** Wide enough for the title next to all three buttons. A launcher with many columns gives less. */
-    private val full = DpSize(if (hasCover) 280.dp else 220.dp, 40.dp)
+    private val full = DpSize(if (hasCover) 270.dp else 220.dp, 40.dp)
     override val sizeMode = SizeMode.Responsive(setOf(DpSize(110.dp, 40.dp), full))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {

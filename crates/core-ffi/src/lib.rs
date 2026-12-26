@@ -1,7 +1,9 @@
 use jni::JNIEnv;
-use jni::objects::{JClass, JString};
-use jni::sys::{jint, jstring};
-use onritsu_core::{MetadataError, TagField, TagUpdate, write_track_tags};
+use jni::objects::{JClass, JObject, JString};
+use jni::sys::{jint, jobjectArray, jstring};
+use onritsu_core::{MetadataError, TagField, TagUpdate, UNKNOWN_ARTIST, read_wav_tags, write_track_tags};
+use std::fs::File;
+use std::os::fd::FromRawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -116,6 +118,55 @@ pub extern "system" fn Java_app_onritsu_android_data_local_CoreTagBridge_nativeW
     }
 }
 
+/// Title, artist, album, album artist, genre, year, track and disc. `None` where the file has none.
+/// Its cover is written to `cover`.
+pub fn wav_tags(file: File, cover: &Path) -> Option<[Option<String>; 8]> {
+    let tags = read_wav_tags(file).ok()?;
+    if let Some(art) = &tags.cover {
+        std::fs::write(cover, &art.data).ok()?;
+    }
+    let number = |n: Option<u32>| n.map(|n| n.to_string());
+    Some([
+        Some(tags.title).filter(|title| !title.is_empty()),
+        Some(tags.artist).filter(|artist| artist != UNKNOWN_ARTIST),
+        tags.album,
+        tags.album_artist,
+        tags.genre,
+        number(tags.year),
+        number(tags.track_number),
+        number(tags.disc_number),
+    ])
+}
+
+fn string_array(env: &mut JNIEnv<'_>, values: &[Option<String>]) -> jni::errors::Result<jobjectArray> {
+    let array = env.new_object_array(values.len() as jint, "java/lang/String", JObject::null())?;
+    for (i, value) in values.iter().enumerate() {
+        if let Some(value) = value {
+            let value = env.new_string(value)?;
+            env.set_object_array_element(&array, i as jint, value)?;
+        }
+    }
+    Ok(array.into_raw())
+}
+
+/// Returns the values of [`wav_tags`], or `null` if the file cannot be read. Closes `fd`.
+///
+/// # Safety
+/// `fd` must be an open file that belongs to nobody else.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_app_onritsu_android_data_local_CoreTagBridge_nativeReadWavTags<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    cover: JString<'local>,
+) -> jobjectArray {
+    let file = unsafe { File::from_raw_fd(fd) };
+    read_opt_jstring(&mut env, cover)
+        .and_then(|cover| wav_tags(file, Path::new(&cover)))
+        .and_then(|tags| string_array(&mut env, &tags).ok())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +224,25 @@ mod tests {
 
         let missing = TagFields { cover: Some("/nowhere".into()), ..full_fields() };
         assert!(apply_tag_update(&wav_path, missing).is_err());
+    }
+
+    #[test]
+    fn reads_what_android_does_not_find_in_wav_files() {
+        let dir = tempdir().unwrap();
+        let (wav_path, cover) = (sample_wav(&dir), dir.path().join("cover"));
+        let read = || wav_tags(File::open(&wav_path).unwrap(), &cover);
+        assert_eq!(read().unwrap(), [const { None }; 8]);
+        assert!(!cover.exists());
+
+        let picture = dir.path().join("picture");
+        std::fs::write(&picture, b"\xff\xd8\xff a picture").unwrap();
+        apply_tag_update(&wav_path, TagFields { cover: Some(picture.display().to_string()), ..full_fields() }).unwrap();
+        let tags = ["Android Tag", "Onritsu Artist", "Onritsu Album", "Various", "Electronic", "2026", "7", "2"];
+        assert_eq!(read().unwrap(), tags.map(|tag| Some(tag.to_string())));
+        assert_eq!(std::fs::read(&cover).unwrap(), std::fs::read(&picture).unwrap());
+
+        std::fs::write(&wav_path, "not audio").unwrap();
+        assert_eq!(read(), None);
     }
 
     #[test]

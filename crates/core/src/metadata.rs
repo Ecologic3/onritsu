@@ -12,6 +12,7 @@ use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
+use std::io::BufReader;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -240,11 +241,25 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
         // The tag library does not know the length of fragmented MP4 files.
         duration_ms = probe_media(path).map_or(0, |probed| probed.duration_ms);
     }
+    Ok(describe(&tagged_file, format, duration_ms, title_from_file_name(path)))
+}
+
+/// Reads the tags of a WAV file that is already open. Android cannot read them itself, and gives
+/// files without a path. The title is empty if there is none.
+pub fn read_wav_tags(file: File) -> Result<TrackMetadata, MetadataError> {
+    let read = || -> Result<TrackMetadata, MetadataError> {
+        let tagged_file = Probe::with_file_type(BufReader::new(file), FileType::Wav).read()?;
+        let duration_ms = tagged_file.properties().duration().as_millis() as u64;
+        Ok(describe(&tagged_file, AudioFormat::Wav, duration_ms, String::new()))
+    };
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(MetadataError::Corrupt))
+}
+
+fn describe(tagged_file: &TaggedFile, format: AudioFormat, duration_ms: u64, fallback_title: String) -> TrackMetadata {
+    let properties = tagged_file.properties();
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
-
-    let fallback_title = title_from_file_name(path);
 
     let title = tag
         .and_then(|t| t.title().map(|s| s.trim().to_string()))
@@ -270,7 +285,7 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
 
     let cover = tag.and_then(extract_cover);
 
-    Ok(TrackMetadata {
+    TrackMetadata {
         format,
         duration_ms,
         bitrate_kbps: properties.audio_bitrate(),
@@ -285,7 +300,7 @@ fn read_metadata(path: &Path) -> Result<TrackMetadata, MetadataError> {
         year: tag.and_then(|t| t.year()).filter(|y| *y > 0),
         genre,
         cover,
-    })
+    }
 }
 
 fn extract_cover(tag: &Tag) -> Option<CoverArt> {

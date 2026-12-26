@@ -1,6 +1,8 @@
 package app.onritsu.android.ui
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -64,10 +66,16 @@ internal fun AddMusicPage(shell: Shell, entry: NavEntry) {
     }
 }
 
+/** Up to Android 10 the picker hides the storage of the phone until this is asked for. */
+private class PickFolder : ActivityResultContracts.OpenDocumentTree() {
+    override fun createIntent(context: Context, input: Uri?): Intent =
+        super.createIntent(context, input).putExtra("android.content.extra.SHOW_ADVANCED", true)
+}
+
 @Composable
 private fun ThisPhone(model: MainViewModel) {
     val context = LocalContext.current
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    val folderPicker = rememberLauncherForActivityResult(PickFolder()) { uri ->
         if (uri != null) model.addFolder(uri)
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

@@ -1,5 +1,8 @@
 package app.onritsu.android.data.local
 
+import android.os.ParcelFileDescriptor
+import java.io.File
+
 /**
  * JNI bridge to the Rust `onritsu-core` tag writer (`libonritsu_core_ffi.so`), built by
  * `scripts/build-android-ffi.sh`. A build without the library runs, but cannot edit on-device files.
@@ -31,6 +34,29 @@ object CoreTagBridge {
         discNumber: Int,
         cover: String?,
     ): String?
+
+    /** Takes over [fd]. Null if the file cannot be read, else eight tags. Its cover goes into the file [cover]. */
+    @JvmStatic
+    private external fun nativeReadWavTags(fd: Int, cover: String): Array<String?>?
+
+    /** What a WAV file says about itself, which Android does not read. Its cover is written to [cover]. */
+    fun readWavTags(file: ParcelFileDescriptor, cover: File): MediaStoreTags? {
+        if (!isNativeLoaded) return null.also { file.close() }
+        val tags = nativeReadWavTags(file.detachFd(), cover.path)
+        return tags?.let { (title, artist, album, albumArtist, genre) ->
+            MediaStoreTags(
+                title = title,
+                artist = artist,
+                album = album,
+                albumArtist = albumArtist,
+                genre = genre,
+                durationMs = 0L,
+                year = tags[5]?.toIntOrNull(),
+                trackNumber = tags[6]?.toIntOrNull(),
+                discNumber = tags[7]?.toIntOrNull(),
+            )
+        }
+    }
 
     /**
      * Writes [edit] as the complete new state: fields that are null in it are cleared in the file.

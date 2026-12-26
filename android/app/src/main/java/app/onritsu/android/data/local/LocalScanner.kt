@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
@@ -294,7 +295,8 @@ class LocalScanner(private val context: Context) : LocalFileReader {
 
     override fun readTags(file: LocalFile, trackId: String): LocalTags {
         val fallbackTitle = file.name.substringBeforeLast('.', file.name)
-        val known = file.mediaStoreTags
+        val (own, ownCover) = if (file.extension == "wav") readWav(file) else null to null
+        val known = own?.orElse(file.mediaStoreTags) ?: file.mediaStoreTags
         val mmr = MediaMetadataRetriever()
         try {
             if (file.path != null) mmr.setDataSource(file.path) else mmr.setDataSource(context, Uri.parse(file.uri))
@@ -313,7 +315,7 @@ class LocalScanner(private val context: Context) : LocalFileReader {
                 genre = known?.genre ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_GENRE),
                 durationMs = known?.durationMs?.takeIf { it > 0L }
                     ?: mmr.text(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L,
-                coverPath = mmr.embeddedPicture?.let { saveCover(trackId, it) },
+                coverPath = (ownCover ?: mmr.embeddedPicture)?.let { saveCover(trackId, it) },
             )
         } catch (_: Exception) {
             return LocalTags(
@@ -326,10 +328,27 @@ class LocalScanner(private val context: Context) : LocalFileReader {
                 year = known?.year,
                 genre = known?.genre,
                 durationMs = known?.durationMs ?: 0L,
-                coverPath = null,
+                coverPath = ownCover?.let { saveCover(trackId, it) },
             )
         } finally {
             runCatching { mmr.release() }
+        }
+    }
+
+    /** Tags and cover of a WAV file. Android does not find them, so an edit would be gone after the next scan. */
+    private fun readWav(file: LocalFile): Pair<MediaStoreTags?, ByteArray?> {
+        val cover = File.createTempFile("tags_", null, context.cacheDir)
+        return try {
+            val opened = if (file.path != null) {
+                ParcelFileDescriptor.open(File(file.path), ParcelFileDescriptor.MODE_READ_ONLY)
+            } else {
+                context.contentResolver.openFileDescriptor(Uri.parse(file.uri), "r")
+            }
+            opened?.let { CoreTagBridge.readWavTags(it, cover) } to cover.readBytes().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null to null
+        } finally {
+            cover.delete()
         }
     }
 

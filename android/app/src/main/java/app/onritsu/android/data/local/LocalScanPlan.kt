@@ -15,7 +15,19 @@ data class MediaStoreTags(
     val trackNumber: Int?,
     val discNumber: Int?,
     val year: Int?,
-)
+) {
+    fun orElse(other: MediaStoreTags?) = MediaStoreTags(
+        title = title ?: other?.title,
+        artist = artist ?: other?.artist,
+        album = album ?: other?.album,
+        albumArtist = albumArtist ?: other?.albumArtist,
+        genre = genre ?: other?.genre,
+        durationMs = durationMs.takeIf { it > 0L } ?: other?.durationMs ?: 0L,
+        trackNumber = trackNumber ?: other?.trackNumber,
+        discNumber = discNumber ?: other?.discNumber,
+        year = year ?: other?.year,
+    )
+}
 
 /** An audio file as listed by the scanner, before any tags are read. */
 data class LocalFile(
