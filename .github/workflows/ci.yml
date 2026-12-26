@@ -3,6 +3,8 @@ name: Onritsu CI
 on:
   push:
     branches: [main]
+    # Texts and the website need no builds. pages.yml checks the website before it goes live.
+    paths-ignore: ["**.md", "docs/**", "site/**"]
   pull_request:
   workflow_call:
 

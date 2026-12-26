@@ -38,13 +38,14 @@ jobs:
           PLAY_KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          APK_REPOSITORY: ${{ vars.APK_REPOSITORY }}
+          SETUPS_ELSEWHERE: ${{ vars.SETUPS_ELSEWHERE }}
+          APK_REPOSITORY: ${{ secrets.APK_REPOSITORY }}
           APK_DEPLOY_KEY: ${{ secrets.APK_DEPLOY_KEY }}
           PLAY_TRACK: ${{ vars.PLAY_TRACK }}
           PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
         run: |
           needed=(PLAY_KEYSTORE_B64 PLAY_KEYSTORE_PASSWORD)
-          if [ -n "$APK_REPOSITORY" ]; then needed+=(APK_DEPLOY_KEY); else needed+=(ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD); fi
+          if [ -n "$SETUPS_ELSEWHERE" ]; then needed+=(APK_REPOSITORY APK_DEPLOY_KEY); else needed+=(ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD); fi
           if [ -n "$PLAY_TRACK" ]; then needed+=(PLAY_SERVICE_ACCOUNT); fi
           missing=()
           for name in "${needed[@]}"; do
@@ -128,7 +129,7 @@ jobs:
           retention-days: 30
       # Another repository can build it instead, see "Releases" in CONTRIBUTING.md.
       - name: Build the APK
-        if: vars.APK_REPOSITORY == ''
+        if: vars.SETUPS_ELSEWHERE == ''
         working-directory: android
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -142,7 +143,7 @@ jobs:
           ./gradlew :app:assembleRelease --no-daemon -PONRITSU_ANDROID_AUTO=true "-PONRITSU_UPDATES_FROM=$UPDATES_FROM" \
             "-PONRITSU_VERSION_NAME=$ONRITSU_VERSION_NAME" "-PONRITSU_VERSION_CODE=$ONRITSU_VERSION_CODE"
       - name: Check the APK
-        if: vars.APK_REPOSITORY == ''
+        if: vars.SETUPS_ELSEWHERE == ''
         run: |
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
           apk=android/app/build/outputs/apk/release/app-release.apk
@@ -157,7 +158,7 @@ jobs:
           mkdir assets
           cp "$apk" "assets/onritsu-$ONRITSU_VERSION_NAME.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: vars.APK_REPOSITORY == ''
+        if: vars.SETUPS_ELSEWHERE == ''
         with:
           name: assets-android
           path: assets
@@ -175,10 +176,10 @@ jobs:
       VERSION: ${{ needs.preflight.outputs.version }}
       STABLE: ${{ needs.preflight.outputs.stable }}
       GH_TOKEN: ${{ github.token }}
-      APK_REPOSITORY: ${{ vars.APK_REPOSITORY }}
+      SETUPS_ELSEWHERE: ${{ vars.SETUPS_ELSEWHERE }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: vars.APK_REPOSITORY == ''
+        if: vars.SETUPS_ELSEWHERE == ''
         with:
           name: assets-android
           path: assets
@@ -188,9 +189,8 @@ jobs:
           if [ "$STABLE" = true ]; then
             kind=(--latest)
           fi
-          if [ -n "$APK_REPOSITORY" ]; then
-            more=(--notes "Downloads: $GITHUB_SERVER_URL/$APK_REPOSITORY/releases/tag/$GITHUB_REF_NAME")
-          else
+          more=()
+          if [ -z "$SETUPS_ELSEWHERE" ]; then
             (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
             more=(assets/*)
           fi
@@ -219,12 +219,12 @@ jobs:
   apk:
     name: Setups in their own repository
     needs: publish
-    if: vars.APK_REPOSITORY != ''
+    if: vars.SETUPS_ELSEWHERE != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      APK_REPOSITORY: ${{ vars.APK_REPOSITORY }}
+      APK_REPOSITORY: ${{ secrets.APK_REPOSITORY }}
       APK_DEPLOY_KEY: ${{ secrets.APK_DEPLOY_KEY }}
     steps:
       - name: Push the same tag there, which starts its release
