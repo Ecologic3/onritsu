@@ -15,8 +15,10 @@ flate2.workspace = true
 form_urlencoded.workspace = true
 hex.workspace = true
 http-body = "1"
+if-addrs.workspace = true
 image.workspace = true
 md-5.workspace = true
+mdns-sd.workspace = true
 mime_guess.workspace = true
 notify.workspace = true
 onritsu-core = { path = "../core" }

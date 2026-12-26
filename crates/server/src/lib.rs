@@ -3,6 +3,7 @@ pub mod artists;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod lan;
 pub mod library;
 pub mod migrate;
 pub mod routes;
@@ -59,6 +60,9 @@ pub(crate) mod tests {
             transcode_cache_mb: 1024,
             trusted_proxies: config::loopback_proxies(),
             auto_update: true,
+            importer: None,
+            discovery: false,
+            local_setup: false,
         };
         let db = Database::open(&config.db_path()).unwrap();
         (
@@ -207,7 +211,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn health_endpoint_reports_ok_and_setup_required() {
         let (_dir, state) = test_state();
-        let app = build_app(state);
+        let app = build_app(state.clone());
 
         let res = app
             .oneshot(
@@ -230,6 +234,7 @@ pub(crate) mod tests {
         assert_eq!(json["api_version"], 1);
         assert_eq!(json["min_app_api_version"], 1);
         assert!(json.get("track_count").is_none());
+        assert_eq!(json["server_id"], state.db.server_id().unwrap());
     }
 
     #[tokio::test]

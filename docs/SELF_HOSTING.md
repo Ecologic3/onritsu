@@ -105,6 +105,12 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
+## Phones in the same network
+
+The app lists the servers it finds in the local network when you sign in. For that the server announces itself over mDNS (`_onritsu._tcp`), with `ONRITSU_PUBLIC_URL` or its address in the network. Settings in the web app shows the same address. When the router gives the machine another one, the app follows, as long as the connection is plain HTTP inside a private network.
+
+A server that only listens on loopback does not announce itself, nor does one in a container, which does not know the address of its host. A firewall on the machine has to let the port in: `sudo ufw allow 8080/tcp`, or `sudo firewall-cmd --permanent --add-port=8080/tcp && sudo firewall-cmd --reload`.
+
 ## Reverse Proxy (TLS)
 
 Use HTTPS as soon as the server is reachable from outside the machine. Browsers need it to install the web app, to keep songs offline and to copy to the clipboard, and it protects the session cookie.
@@ -193,6 +199,11 @@ Set `ONRITSU_CA_FILE` to a PEM file if your server uses a private certificate au
 | `ONRITSU_PUBLIC_URL` | *(the listen address, or the address in the browser when listening on `0.0.0.0`)* | Base URL that importers use to send files back. Also accepted as the address of the web app |
 | `ONRITSU_AUTO_UPDATE` | `true` | `false` turns off [updates](#updating) |
 | `ONRITSU_TRUSTED_PROXIES` | loopback | Comma-separated IP addresses or CIDR ranges whose `X-Forwarded-For` is believed |
+| `ONRITSU_DISCOVERY` | `true` | `false` stops the server from [announcing itself](#phones-in-the-same-network) in the local network |
+| `ONRITSU_LOCAL_SETUP` | `false` | `true` lets only the machine itself create the first account |
+| `ONRITSU_IMPORTER_URL` | *(unset)* | Address of an [importer](#external-http-sidecar-importer-protocol) to register on startup |
+| `ONRITSU_IMPORTER_NAME`, `ONRITSU_IMPORTER_SECRET` | `Importer`, *(unset)* | Its name and shared secret |
+| `ONRITSU_STOP_WITH_STDIN` | *(unset)* | Set it to `1` in a program that starts the server, and the server stops when its standard input is closed. The clean way on Windows |
 | `ONRITSU_TRANSCODE_CACHE_MB` | `1024` | Size limit of the transcode cache in MiB, at least `64` |
 | `RUST_LOG` | `info` | Log level (`error`, `warn`, `info`, `debug`) |
 

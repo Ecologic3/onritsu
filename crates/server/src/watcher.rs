@@ -4,7 +4,7 @@ use crate::library::{
 };
 use notify::event::{CreateKind, Flag, ModifyKind, RemoveKind};
 use notify::{ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use onritsu_core::{AudioFormat, is_ignored_path};
+use onritsu_core::{AudioFormat, is_ignored_path, relative_path};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -428,12 +428,10 @@ impl LibraryWatcher {
     /// Whether the database already matches a changed path, as after our own uploads, tag edits
     /// and deletions.
     fn is_indexed(&self, id: &str, root: &Path, path: &Path) -> bool {
-        let Some(rel) = path.strip_prefix(root).ok().and_then(|p| p.to_str()) else {
-            return false;
-        };
-        if AudioFormat::from_path(path).is_none() {
+        if !path.starts_with(root) || path.to_str().is_none() || AudioFormat::from_path(path).is_none() {
             return false;
         }
+        let rel = relative_path(root, path);
         let on_disk = match std::fs::metadata(path) {
             Ok(meta) if meta.is_file() => Some((
                 meta.len() as i64,

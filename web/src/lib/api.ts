@@ -67,6 +67,8 @@ export interface HealthResponse {
 
 export interface ServerStatus {
   version: string;
+  /** Where phones in the same network reach the server. */
+  address?: string | null;
   schema_version: number;
   total_tracks: number;
   analyzed_loudness: number;

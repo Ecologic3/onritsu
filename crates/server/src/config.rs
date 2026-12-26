@@ -84,6 +84,14 @@ fn parse_cache_mb(raw: &str) -> Option<u64> {
     mb.map(|mb| mb.max(64))
 }
 
+/// An importer that comes with the installation, so that nobody has to register it.
+#[derive(Debug, Clone)]
+pub struct PresetImporter {
+    pub url: String,
+    pub name: String,
+    pub secret: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind_addr: SocketAddr,
@@ -94,6 +102,22 @@ pub struct Config {
     pub trusted_proxies: Vec<ProxyNet>,
     /// Only matters in official builds, see [`crate::update`].
     pub auto_update: bool,
+    pub importer: Option<PresetImporter>,
+    /// Whether the server announces itself in the local network, see [`crate::lan`].
+    pub discovery: bool,
+    /// Whether only this machine may create the first account.
+    pub local_setup: bool,
+}
+
+fn text_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn switch_var(name: &str, default: bool) -> bool {
+    text_var(name).map_or(default, |s| {
+        let off = ["false", "0", "no", "off"].contains(&s.to_lowercase().as_str());
+        !off
+    })
 }
 
 impl Config {
@@ -127,8 +151,17 @@ impl Config {
                 .map_err(|e| anyhow::anyhow!("ONRITSU_TRUSTED_PROXIES: {e}"))?,
             _ => loopback_proxies(),
         };
-        let auto_update = !std::env::var("ONRITSU_AUTO_UPDATE")
-            .is_ok_and(|s| ["false", "0", "no", "off"].contains(&s.trim().to_lowercase().as_str()));
+        let importer = text_var("ONRITSU_IMPORTER_URL")
+            .map(|url| {
+                let is_url = url.starts_with("http://") || url.starts_with("https://");
+                anyhow::ensure!(is_url, "ONRITSU_IMPORTER_URL: '{url}' must start with http:// or https://");
+                Ok(PresetImporter {
+                    url: url.trim_end_matches('/').to_string(),
+                    name: text_var("ONRITSU_IMPORTER_NAME").unwrap_or_else(|| "Importer".into()),
+                    secret: text_var("ONRITSU_IMPORTER_SECRET"),
+                })
+            })
+            .transpose()?;
 
         Ok(Self {
             bind_addr,
@@ -137,7 +170,10 @@ impl Config {
             public_url,
             transcode_cache_mb,
             trusted_proxies,
-            auto_update,
+            auto_update: switch_var("ONRITSU_AUTO_UPDATE", true),
+            importer,
+            discovery: switch_var("ONRITSU_DISCOVERY", true),
+            local_setup: switch_var("ONRITSU_LOCAL_SETUP", false),
         })
     }
 
@@ -233,6 +269,9 @@ mod tests {
             transcode_cache_mb: 64,
             trusted_proxies: loopback_proxies(),
             auto_update: true,
+            importer: None,
+            discovery: false,
+            local_setup: false,
         };
         assert_eq!(config.callback_base_url(), None);
         config.bind_addr = "192.168.1.5:8080".parse().unwrap();

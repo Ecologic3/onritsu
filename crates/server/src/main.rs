@@ -4,8 +4,10 @@ use onritsu_server::analysis::{spawn_analysis_worker, stop_ffmpeg};
 use onritsu_server::auth::{LoginGuard, reset_password, spawn_session_cleanup};
 use onritsu_server::config::Config;
 use onritsu_server::db::Database;
+use onritsu_server::lan;
 use onritsu_server::library::ensure_default_library;
 use onritsu_server::migrate::migrate_legacy_db;
+use onritsu_server::routes::importers::ensure_preset_importer;
 use onritsu_server::update;
 use onritsu_server::watcher::spawn_library_watcher;
 use onritsu_server::{AppState, build_app};
@@ -52,12 +54,17 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("Could not register ONRITSU_MUSIC_DIR '{}': {err}", music_dir.display());
     }
 
+    if let Some(ref importer) = config.importer {
+        ensure_preset_importer(&db, importer)?;
+    }
+
     // Watcher scans all registered libraries once on startup and watches them live.
     spawn_library_watcher(db.clone(), config.cache_dir());
     spawn_analysis_worker(db.clone());
     spawn_session_cleanup(db.clone());
 
     let bind_addr = config.bind_addr;
+    let announced = config.clone();
     let state = AppState {
         config,
         db: db.clone(),
@@ -75,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
         let _ = tcp.set_nodelay(true);
     });
     tracing::info!("onritsu-server listening on http://{bind_addr}");
+    lan::announce(&announced, &db.server_id()?);
 
     let (stopping_tx, stopping_rx) = oneshot::channel::<()>();
     let restarts = Arc::new(AtomicBool::new(false));
@@ -146,6 +154,21 @@ fn run_command(config: &Config, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A program that starts the server can hold its input open, and the server stops when it is closed.
+/// Works on every system, also when the program crashes.
+async fn starter_gone() {
+    if std::env::var_os("ONRITSU_STOP_WITH_STDIN").is_none() {
+        return std::future::pending().await;
+    }
+    // Not on a thread of the runtime, which would wait for it.
+    let (gone, wait) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        let _ = gone.send(());
+    });
+    let _ = wait.await;
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -160,12 +183,21 @@ async fn shutdown_signal() {
         }
     };
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
+    #[cfg(windows)]
+    let terminate = async {
+        use tokio::signal::windows::{ctrl_close, ctrl_shutdown};
+        if let (Ok(mut close), Ok(mut shutdown)) = (ctrl_close(), ctrl_shutdown()) {
+            tokio::select! {
+                _ = close.recv() => {}
+                _ = shutdown.recv() => {}
+            }
+        }
+    };
 
     tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
+        () = ctrl_c => {}
+        () = terminate => {}
+        () = starter_gone() => {}
     }
     tracing::info!("shutting down onritsu-server");
 }

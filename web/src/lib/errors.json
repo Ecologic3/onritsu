@@ -31,6 +31,7 @@
   "no_valid_audio": "No readable audio files",
   "not_found": "Not found",
   "payload_too_large": "Too large",
+  "setup_only_on_server": "Create the first account on the server",
   "tag_write_failed": "Could not be saved",
   "tags_not_supported_for_format": "Tags of this file cannot be edited",
   "tags_not_writable": "Tags of this file cannot be edited",

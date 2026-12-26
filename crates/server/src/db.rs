@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -231,6 +231,19 @@ impl Database {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             reader: Arc::new(tokio::sync::Mutex::new(reader)),
+        })
+    }
+
+    /// Tells this server from every other one, wherever it is reached.
+    pub fn server_id(&self) -> rusqlite::Result<String> {
+        self.with_conn(|c| {
+            let saved = || c.query_row("SELECT value FROM schema_meta WHERE key = 'server_id'", [], |r| r.get(0)).optional();
+            if let Some(id) = saved()? {
+                return Ok(id);
+            }
+            let new = uuid::Uuid::now_v7().simple().to_string();
+            c.execute("INSERT INTO schema_meta (key, value) VALUES ('server_id', ?1)", [&new])?;
+            Ok(new)
         })
     }
 

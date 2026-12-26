@@ -27,9 +27,13 @@
   const CROSSFADES = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12];
 
   let version = $state('');
+  let address = $state<string | null>(null);
   void api
-    .health()
-    .then((res) => { version = `v${res.version}`; })
+    .status()
+    .then((res) => {
+      version = `v${res.version}`;
+      address = res.address ?? null;
+    })
     .catch(() => {});
 
   function seconds(secs: number): string {
@@ -122,6 +126,9 @@
   {/if}
 {/if}
 {@render link('Libraries', library.loaded ? String(library.libraries.length) : '', 'libraries')}
+{#if address}
+  <div class="entry"><span class="grow">Address in your network</span><span class="value cut">{address}</span></div>
+{/if}
 {@render link('Server status', version, 'status')}
 
 <h2 class="heading">Users and access</h2>

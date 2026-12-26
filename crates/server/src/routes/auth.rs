@@ -145,6 +145,7 @@ pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn post_setup(
     State(state): State<AppState>,
+    client: ClientAddr,
     request_headers: HeaderMap,
     Json(body): Json<SetupRequest>,
 ) -> impl IntoResponse {
@@ -160,6 +161,9 @@ pub async fn post_setup(
         Ok(_) => {}
         Err(err) => return internal_error("post_setup", err),
     }
+    if state.config.local_setup && !client.ip.is_loopback() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "setup_only_on_server" }))).into_response();
+    }
 
     let username = match validate_credentials(&body.username, &body.password) {
         Ok(u) => u,
@@ -174,7 +178,7 @@ pub async fn post_setup(
         Some(raw) => {
             let path = PathBuf::from(raw.trim());
             let resolved = tokio::task::spawn_blocking(move || {
-                std::fs::read_dir(&path).and_then(|_| std::fs::canonicalize(&path))
+                std::fs::read_dir(&path).and_then(|_| onritsu_core::real_path(&path))
             })
             .await;
             match resolved {
@@ -1166,6 +1170,25 @@ mod tests {
         assert_eq!(members, [bob_id]);
         let libs = json_body(send(&app, "GET", "/api/v1/libraries", Some(&owner), None, None).await).await;
         assert_eq!(libs["libraries"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_first_account_can_be_left_to_the_machine_itself() {
+        let (_dir, mut state) = test_state();
+        state.config.local_setup = true;
+        let app = build_app(state.clone());
+        for (peer, status) in [("192.168.1.9:40000", StatusCode::FORBIDDEN), ("127.0.0.1:40000", StatusCode::CREATED)] {
+            let peer: SocketAddr = peer.parse().unwrap();
+            let body = json!({ "username": "adam", "password": "supersecret123", "mode": "bearer" });
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/v1/setup")
+                .extension(ConnectInfo(peer))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status, "{peer}");
+        }
     }
 
     #[tokio::test]

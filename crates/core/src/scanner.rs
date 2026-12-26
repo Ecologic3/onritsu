@@ -70,13 +70,21 @@ pub fn root_is_empty(root: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn relative_path(root: &Path, path: &Path) -> String {
+/// The path of a file inside a library, with `/` on every system.
+pub fn relative_path(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
     if MAIN_SEPARATOR == '/' {
         rel.into_owned()
     } else {
         rel.replace(MAIN_SEPARATOR, "/")
     }
+}
+
+/// The path without links. Windows gives it as `\\?\C:\Music`, which nobody would recognise.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    let short = real.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'));
+    Ok(short.map(PathBuf::from).unwrap_or(real))
 }
 
 /// Recursively walks `root` and collects all supported audio files with normalized relative paths.

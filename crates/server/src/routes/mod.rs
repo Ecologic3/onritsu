@@ -37,6 +37,7 @@ struct HealthResponse {
     version: &'static str,
     api_version: u32,
     min_app_api_version: u32,
+    server_id: String,
     setup_required: bool,
 }
 
@@ -124,6 +125,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, R
         version: env!("CARGO_PKG_VERSION"),
         api_version: API_VERSION,
         min_app_api_version: MIN_APP_API_VERSION,
+        server_id: state.db.server_id().map_err(|err| internal_error("health", err))?,
         setup_required: users == 0,
     }))
 }
@@ -131,6 +133,8 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, R
 #[derive(Serialize)]
 struct ServerStatusResponse {
     version: &'static str,
+    /// For phones in the same network.
+    address: Option<String>,
     schema_version: i64,
     total_tracks: i64,
     analyzed_loudness: i64,
@@ -180,6 +184,7 @@ async fn server_status(
 
     Ok(Json(ServerStatusResponse {
         version: env!("CARGO_PKG_VERSION"),
+        address: crate::lan::url(&state.config),
         schema_version,
         total_tracks,
         analyzed_loudness,

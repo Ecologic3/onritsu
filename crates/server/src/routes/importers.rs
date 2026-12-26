@@ -3,6 +3,8 @@ use crate::auth::{
     AdminUser, AuthUser, ClientAddr, IMPORTER_CALLBACK_TTL_SECS, create_importer_callback_token,
     delete_session, is_secure_request, user_can_access_library, user_can_write_library,
 };
+use crate::config::PresetImporter;
+use crate::db::Database;
 use crate::library::now_unix;
 use crate::routes::{internal_error, remote_body, remote_json};
 use axum::extract::{Path, Query, State};
@@ -186,6 +188,20 @@ pub async fn list_importers(State(state): State<AppState>, user: AuthUser) -> im
         Ok(importers) => (StatusCode::OK, Json(serde_json::json!({ "importers": importers }))).into_response(),
         Err(err) => internal_error("list_importers", err),
     }
+}
+
+/// Registers the importer that comes with the installation, and keeps its address up to date.
+pub fn ensure_preset_importer(db: &Database, preset: &PresetImporter) -> rusqlite::Result<()> {
+    db.with_conn(|c| {
+        c.execute(
+            "INSERT INTO importers (id, name, base_url, shared_secret, enabled, created_at)
+             SELECT 'preset', ?1, ?2, ?3, 1, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM importers WHERE base_url = ?2 AND id <> 'preset')
+             ON CONFLICT(id) DO UPDATE SET base_url = excluded.base_url, shared_secret = excluded.shared_secret",
+            params![preset.name, preset.url, preset.secret, now_unix()],
+        )
+    })?;
+    Ok(())
 }
 
 pub async fn create_importer(
@@ -500,6 +516,7 @@ mod tests {
     use crate::tests::{json_body, register_member, send, setup_owner_bearer, test_state};
     use crate::{AppState, build_app};
     use axum::body::Body;
+    use super::{PresetImporter, ensure_preset_importer};
     use axum::extract::ConnectInfo;
     use axum::http::{Request, StatusCode, header};
     use axum::response::Response;
@@ -555,6 +572,37 @@ mod tests {
             .db
             .with_conn(|c| c.query_row("SELECT COUNT(*) FROM sessions WHERE scope = 'upload'", [], |r| r.get(0)))
             .unwrap()
+    }
+
+    #[test]
+    fn the_importer_of_the_installation_registers_itself_once() {
+        let (_dir, state) = test_state();
+        let preset = |url: &str, secret: &str| PresetImporter {
+            url: url.into(),
+            name: "Songs".into(),
+            secret: Some(secret.into()),
+        };
+        let all = || -> Vec<(String, String, String, bool)> {
+            state
+                .db
+                .with_conn(|c| {
+                    c.prepare("SELECT name, base_url, COALESCE(shared_secret, ''), enabled FROM importers ORDER BY id")?
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                        .collect()
+                })
+                .unwrap()
+        };
+        ensure_preset_importer(&state.db, &preset("http://127.0.0.1:1000", "a")).unwrap();
+        state.db.with_conn(|c| c.execute("UPDATE importers SET name = 'Mine', enabled = 0", [])).unwrap();
+        ensure_preset_importer(&state.db, &preset("http://127.0.0.1:2000", "b")).unwrap();
+        // A changed name and the switch stay.
+        assert_eq!(all(), [("Mine".into(), "http://127.0.0.1:2000".into(), "b".into(), false)]);
+
+        state.db.with_conn(|c| c.execute("DELETE FROM importers", [])).unwrap();
+        let by_hand = "INSERT INTO importers VALUES ('side', 'By hand', 'http://127.0.0.1:2000', NULL, 1, 0)";
+        state.db.with_conn(|c| c.execute(by_hand, [])).unwrap();
+        ensure_preset_importer(&state.db, &preset("http://127.0.0.1:2000", "b")).unwrap();
+        assert_eq!(all().len(), 1);
     }
 
     #[tokio::test]

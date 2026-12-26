@@ -228,7 +228,7 @@ pub fn create_library(
     owner_user_id: Option<&str>,
     is_shared: bool,
 ) -> anyhow::Result<LibraryRecord> {
-    let canonical = match fs::canonicalize(root_path) {
+    let canonical = match onritsu_core::real_path(root_path) {
         Ok(path) if path.is_dir() => path,
         Err(err) if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             anyhow::bail!("library path '{}' is not accessible: {err}", root_path.display());
@@ -288,7 +288,7 @@ pub fn ensure_default_library(db: &Database, music_dir: &Path) -> anyhow::Result
         );
         return Ok(None);
     }
-    let canonical = fs::canonicalize(music_dir)?;
+    let canonical = onritsu_core::real_path(music_dir)?;
     let path_str = canonical.to_string_lossy().to_string();
 
     let existing: Option<String> = db.with_conn(|c| {
