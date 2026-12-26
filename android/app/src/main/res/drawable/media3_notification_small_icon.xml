@@ -1,10 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The bars of site/icon.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M4,10h1.5a1,1 0 0 1 1,1v2a1,1 0 0 1 -1,1h-1.5a1,1 0 0 1 -1,-1v-2a1,1 0 0 1 1,-1z M9,6.5h1.5a1,1 0 0 1 1,1v9a1,1 0 0 1 -1,1h-1.5a1,1 0 0 1 -1,-1v-9a1,1 0 0 1 1,-1z M14,4h1.5a1,1 0 0 1 1,1v14a1,1 0 0 1 -1,1h-1.5a1,1 0 0 1 -1,-1v-14a1,1 0 0 1 1,-1z M19,8h1.5a1,1 0 0 1 1,1v6a1,1 0 0 1 -1,1h-1.5a1,1 0 0 1 -1,-1v-6a1,1 0 0 1 1,-1z" />
+    <group
+        android:scaleX="0.2273"
+        android:scaleY="0.2273"
+        android:translateX="-3.4564"
+        android:translateY="-2.5472">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M24,60a6,6 0 0 1 12 0v8a6,6 0 0 1 -12 0v-8z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M44,40a6,6 0 0 1 12 0v48a6,6 0 0 1 -12 0v-48z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M64,28a6,6 0 0 1 12 0v72a6,6 0 0 1 -12 0v-72z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M84,48a6,6 0 0 1 12 0v32a6,6 0 0 1 -12 0v-32z" />
+        <path
+            android:fillAlpha="0.7"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M104,60a4,4 0 0 1 8 0v8a4,4 0 0 1 -8 0v-8z" />
+    </group>
 </vector>
