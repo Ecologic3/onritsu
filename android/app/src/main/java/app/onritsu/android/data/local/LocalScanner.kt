@@ -353,7 +353,7 @@ class LocalScanner(private val context: Context) : LocalFileReader {
     }
 
     /** The name holds the content hash, so a changed cover gets a new address. */
-    private fun saveCover(trackId: String, bytes: ByteArray): String? {
+    fun saveCover(trackId: String, bytes: ByteArray): String? {
         if (bytes.isEmpty()) return null
         val file = File(coversDir, "${trackId}_${sha256(bytes).take(16)}.jpg")
         return runCatching {

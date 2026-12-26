@@ -491,13 +491,14 @@ fn edit_tags(path: &Path, update: &TagUpdate) -> Result<(), MetadataError> {
             "image/webp" => MimeType::Unknown("image/webp".to_string()),
             _ => MimeType::Jpeg,
         };
-        tag.remove_picture_type(PictureType::CoverFront);
-        tag.push_picture(Picture::new_unchecked(
-            PictureType::CoverFront,
-            Some(mime_type),
-            None,
-            bytes.clone(),
-        ));
+        let picture = Picture::new_unchecked(PictureType::CoverFront, Some(mime_type), None, bytes.clone());
+        // Without a front cover the first picture was the one that players showed, see extract_cover.
+        if tag.pictures().iter().any(|p| p.pic_type() == PictureType::CoverFront) || tag.picture_count() == 0 {
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(picture);
+        } else {
+            tag.set_picture(0, picture);
+        }
     }
     tag.save_to_path(path, WriteOptions::default())?;
 
@@ -851,6 +852,42 @@ mod tests {
             )
             .unwrap();
             assert!(read_track_metadata(&path).unwrap().cover.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_new_cover_takes_the_place_of_the_one_that_was_shown() {
+        for name in ["tagged.mp3", "tagged.flac", "opus_in.ogg", "audio.mp4", "riff_info.wav"] {
+            let (_dir, path) = working_copy(name);
+            let set_cover = |cover: Vec<u8>| {
+                let update = TagUpdate { cover: Some((cover, "image/png".into())), ..Default::default() };
+                write_track_tags(&path, &update).unwrap();
+            };
+            let pictures = || {
+                let file = open_tagged_file(&path).unwrap();
+                file.primary_tag().unwrap().pictures().iter().map(|p| p.data().to_vec()).collect::<Vec<_>>()
+            };
+            // Many programs do not mark the cover as the front cover, and MP4 has no marks at all.
+            let mut file = open_tagged_file(&path).unwrap();
+            if file.primary_tag().is_none() {
+                let kind = file.primary_tag_type();
+                file.insert_tag(Tag::new(kind));
+            }
+            let tag = file.primary_tag_mut().unwrap();
+            while tag.picture_count() > 0 {
+                tag.remove_picture(0);
+            }
+            tag.push_picture(Picture::new_unchecked(PictureType::Other, Some(MimeType::Png), None, PNG.to_vec()));
+            tag.push_picture(Picture::new_unchecked(PictureType::Artist, Some(MimeType::Png), None, PNG.repeat(2)));
+            tag.save_to_path(&path, WriteOptions::default()).unwrap();
+
+            for new in [PNG.repeat(3), PNG.repeat(4)] {
+                set_cover(new.clone());
+                assert_eq!(read_track_metadata(&path).unwrap().cover.unwrap().data, new, "{name}");
+                let found = pictures();
+                assert_eq!(found.len(), 2, "{name}");
+                assert!(found.contains(&PNG.repeat(2)), "{name}: the picture of the artist is gone");
+            }
         }
     }
 

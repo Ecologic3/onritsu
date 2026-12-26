@@ -18,13 +18,19 @@ pub struct TagFields {
     pub year: Option<u32>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
-    /// Path of a JPEG or PNG. `None` leaves the cover unchanged.
+    /// Path of a JPEG, PNG or WebP. `None` leaves the cover unchanged, an empty path removes it.
     pub cover: Option<String>,
 }
 
 fn read_cover(path: &str) -> Result<(Vec<u8>, String), String> {
     let data = std::fs::read(path).map_err(|err| err.to_string())?;
-    let mime = if data.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+    let mime = if data.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
     Ok((data, mime.to_string()))
 }
 
@@ -34,7 +40,8 @@ pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
         (TagField::TrackNumber, fields.track_number),
         (TagField::DiscNumber, fields.disc_number),
     ];
-    let cover = fields.cover.as_deref().map(read_cover).transpose()?;
+    let clear_cover = fields.cover.as_deref() == Some("");
+    let cover = fields.cover.as_deref().filter(|path| !path.is_empty()).map(read_cover).transpose()?;
     let update = TagUpdate {
         title: fields.title.filter(|s| !s.trim().is_empty()),
         artist: fields.artist.filter(|s| !s.trim().is_empty()),
@@ -50,7 +57,7 @@ pub fn apply_tag_update(path: &Path, fields: TagFields) -> Result<(), String> {
             .map(|(field, _)| field)
             .collect(),
         cover,
-        ..Default::default()
+        clear_cover,
     };
     write_track_tags(path, &update).map_err(|err| match err {
         // The full text names the path of the app's private copy.
@@ -224,6 +231,18 @@ mod tests {
 
         let missing = TagFields { cover: Some("/nowhere".into()), ..full_fields() };
         assert!(apply_tag_update(&wav_path, missing).is_err());
+
+        let webp = b"RIFF\x04\0\0\0WEBP";
+        std::fs::write(&cover, webp).unwrap();
+        let fields = TagFields { cover: Some(cover.display().to_string()), ..full_fields() };
+        apply_tag_update(&wav_path, fields).unwrap();
+        let stored = read_track_metadata(&wav_path).unwrap().cover.unwrap();
+        assert_eq!((stored.mime_type.as_str(), stored.data.as_slice()), ("image/webp", webp.as_slice()));
+
+        apply_tag_update(&wav_path, TagFields { cover: Some(String::new()), ..full_fields() }).unwrap();
+        let tags = read_track_metadata(&wav_path).unwrap();
+        assert!(tags.cover.is_none());
+        assert_eq!(tags.title, "Android Tag");
     }
 
     #[test]

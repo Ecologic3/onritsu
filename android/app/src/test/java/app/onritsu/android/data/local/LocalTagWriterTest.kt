@@ -19,12 +19,16 @@ class LocalTagWriterTest : AndroidDataTest() {
     @Before
     fun createFile() = file.writeText("original")
 
-    private fun write(track: app.onritsu.android.data.db.TrackEntity = this.track, writeTags: (String, LocalTagEdit) -> Unit) =
-        runBlocking { LocalTagWriter(context, writeTags) { true }.write(track, edit) }
+    private fun write(
+        track: app.onritsu.android.data.db.TrackEntity = this.track,
+        cover: CoverEdit = CoverEdit.Keep,
+        writeTags: (String, LocalTagEdit, String?) -> Unit,
+    ) = runBlocking { LocalTagWriter(context, writeTags) { true }.write(track, edit, cover) }
 
     @Test
     fun replacesTheFileWithTheTaggedCopy() {
-        val result = write { path, edit ->
+        val result = write { path, edit, cover ->
+            assertEquals(null, cover)
             assertEquals("original", file.readText())
             File(path).appendText("+${edit.title}")
         }
@@ -35,7 +39,7 @@ class LocalTagWriterTest : AndroidDataTest() {
 
     @Test
     fun aFailedWriteLeavesTheFileAlone() {
-        val result = write { path, _ ->
+        val result = write { path, _, _ ->
             File(path).writeText("broken")
             throw IOException("Unsupported file")
         }
@@ -45,14 +49,23 @@ class LocalTagWriterTest : AndroidDataTest() {
     }
 
     @Test
+    fun handsOverTheCoverAsAFileAndRemovesItWithAnEmptyPath() {
+        val pictures = mutableListOf<String?>()
+        write(cover = CoverEdit.Replace("picture".toByteArray())) { _, _, cover -> pictures += File(cover!!).readText() }
+        write(cover = CoverEdit.Remove) { _, _, cover -> pictures += cover }
+        assertEquals(listOf("picture", ""), pictures)
+        assertEquals(0, context.cacheDir.list { _, name -> name.startsWith("tags_") }!!.size)
+    }
+
+    @Test
     fun savedServerTracksAreNotEditedInPlace() {
-        val result = write(track.copy(remoteId = "r")) { _, _ -> throw AssertionError() }
+        val result = write(track.copy(remoteId = "r")) { _, _, _ -> throw AssertionError() }
         assertEquals(TagWriteResult.Failed("Needs a connection to the server"), result)
     }
 
     @Test
     fun withoutTheNativeLibraryNothingIsTouched() = runBlocking {
-        val writer = LocalTagWriter(context, { _, _ -> throw AssertionError() }) { false }
+        val writer = LocalTagWriter(context, { _, _, _ -> throw AssertionError() }) { false }
         assertTrue(writer.write(track, edit) is TagWriteResult.Failed)
     }
 }

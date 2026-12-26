@@ -31,6 +31,10 @@ main {
   --bg: color-mix(in srgb, var(--accent) 4%, var(--base-bg));
   --up: color-mix(in srgb, var(--accent) 8%, var(--base-up));
   --hover: color-mix(in srgb, var(--accent) 13%, var(--base-hover));
+}
+
+:root,
+main.moves {
   transition: --accent 600ms;
 }
 

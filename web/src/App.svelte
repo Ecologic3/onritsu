@@ -299,6 +299,17 @@
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   });
+
+  /** The first color of a page is there at once, only a change between two covers moves. */
+  let ownAccent = $state(false);
+  $effect(() => {
+    if (!page.accent) {
+      ownAccent = false;
+      return;
+    }
+    const timer = setTimeout(() => { ownAccent = true; }, 50);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 {#if library.user}
@@ -309,7 +320,7 @@
     {/if}
     <aside class="side"><SideMenu /></aside>
 
-    <main style:--accent={page.accent && toHex(readable(page.accent, appearance.theme))}>
+    <main class={{ moves: ownAccent }} style:--accent={page.accent && toHex(readable(page.accent, appearance.theme))}>
       <PageHeader bind:this={header} />
       <div class="page scroll" bind:this={scroller} tabindex="-1">
         {#key `${nav.visits} ${page.id}`}

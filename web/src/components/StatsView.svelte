@@ -68,7 +68,12 @@
     error = null;
     try {
       const res = await api.stats(range);
+      const top = res.tracks.at(0);
+      const url = top && coverUrl(top, 128);
+      const color = url ? await colorOf(url) : null;
       if (seq !== loadSeq) return;
+      // First the color, so that nothing appears in another one.
+      page.accent = color;
       stats = res;
       marked = null;
       onWall = 1;
@@ -109,14 +114,6 @@
     return color === undefined ? undefined : toHex(readable(color, appearance.theme));
   }
 
-  $effect(() => {
-    const url = first && coverUrl(first, 128);
-    let current = true;
-    if (!url) page.accent = null;
-    else void colorOf(url).then((color) => { if (current) page.accent = color; });
-    return () => { current = false; };
-  });
-
   /** The picture behind the header moves with the page. */
   function followScroll(node: HTMLElement) {
     const scroller = node.closest('.scroll');
@@ -127,7 +124,10 @@
 
   onMount(() => {
     void load(page.statsRange);
-    return () => { page.accent = null; };
+    return () => {
+      loadSeq++;
+      page.accent = null;
+    };
   });
 </script>
 

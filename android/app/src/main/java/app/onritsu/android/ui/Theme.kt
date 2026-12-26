@@ -116,9 +116,10 @@ private suspend fun MutableState<Color>.moveTo(target: Color) {
 internal fun PageAccent(coverAccent: Int?, content: @Composable () -> Unit) {
     val usual = colors
     val target = coverAccent?.let { Color(AccentColor.forTheme(it, usual.isDark)) }
-    val accent = remember(usual) { mutableStateOf(usual.accent) }
-    val own = remember(usual) { OnritsuColors(usual.isDark, accent) }
-    LaunchedEffect(usual, target) { if (target == null) accent.value = usual.accent else accent.moveTo(target) }
+    // Starts with its first color, only a change between two covers moves.
+    val accent = remember(usual, target == null) { mutableStateOf(target ?: usual.accent) }
+    val own = remember(accent) { OnritsuColors(usual.isDark, accent) }
+    LaunchedEffect(accent, target) { if (target != null) accent.moveTo(target) }
     CompositionLocalProvider(LocalColors provides if (target == null) usual else own, content = content)
 }
 

@@ -32,6 +32,7 @@ import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.PlaylistSize
 import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.data.db.TrackEntity
+import app.onritsu.android.data.local.CoverEdit
 import app.onritsu.android.data.local.ImportedFiles
 import app.onritsu.android.data.local.LocalLibrary
 import app.onritsu.android.data.local.LocalLoudnessAnalyzer
@@ -908,12 +909,23 @@ class MusicRepository(
 
     // Tags
 
-    /** Edits tags inside an on-device file and updates its row on success. Null clears a field. */
-    suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit): TagWriteResult {
+    /** Edits tags and cover inside an on-device file and updates its row on success. Null clears a field. */
+    suspend fun editLocalTags(track: TrackEntity, edit: LocalTagEdit, cover: CoverEdit = CoverEdit.Keep): TagWriteResult {
         val clean = edit.normalized()
-        val result = tagWriter.write(track, clean)
-        if (result == TagWriteResult.Done) saveLocalTags(track.id, clean)
+        val result = tagWriter.write(track, clean, cover)
+        if (result == TagWriteResult.Done) {
+            saveLocalTags(track.id, clean)
+            if (cover != CoverEdit.Keep) saveLocalCover(track.id, (cover as? CoverEdit.Replace)?.bytes)
+        }
         return result
+    }
+
+    /** The same picture file that the next scan makes from the cover in the song. */
+    private suspend fun saveLocalCover(trackId: String, bytes: ByteArray?) = withContext(Dispatchers.IO) {
+        val old = dao.getTrackById(trackId)?.coverPath
+        val new = bytes?.let { scanner.saveCover(trackId, it) }
+        dao.setLocalCover(trackId, new)
+        if (old != null && old != new) scanner.deleteCover(old)
     }
 
     /** The server gets them too once it turns out to have this song. */

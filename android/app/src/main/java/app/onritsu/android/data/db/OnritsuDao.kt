@@ -105,6 +105,9 @@ interface OnritsuDao {
     @Query("UPDATE tracks SET coverPath = :path WHERE id = :trackId")
     suspend fun setCoverPath(trackId: String, path: String?): Int
 
+    @Query("UPDATE tracks SET coverPath = :path, hasCover = :path IS NOT NULL WHERE id = :trackId")
+    suspend fun setLocalCover(trackId: String, path: String?)
+
     @Query("UPDATE tracks SET playCount = playCount + 1 WHERE id = :trackId")
     suspend fun incrementPlayCount(trackId: String)
 

@@ -60,7 +60,7 @@ object CoreTagBridge {
 
     /**
      * Writes [edit] as the complete new state: fields that are null in it are cleared in the file.
-     * Without a [cover], a JPEG or PNG, the one in the file stays.
+     * [cover] is the path of a JPEG, PNG or WebP. Without it the one in the file stays, an empty path removes it.
      */
     fun writeTags(filePath: String, edit: LocalTagEdit, cover: String? = null) {
         check(isNativeLoaded) { "Tag editing is not available in this build" }

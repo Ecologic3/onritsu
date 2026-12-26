@@ -13,7 +13,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 - Songs, artists, albums and folders, playlists, favorites, smart playlists
 - Even volume (EBU R128), equalizer, playback speed (0.5x to 2x), sleep timer, waveform seek bar
 - Synced and plain lyrics from local `.lrc` and `.txt` files, optional LRCLIB lookup that is off by default. "Scan phone" finds `.lrc` files only, a folder both
-- Tag and cover editing in the files themselves (not WebM). On Android, songs that are only on the phone keep their cover
+- Tag and cover editing in the files themselves (not WebM)
 - Opus transcoding for mobile data, with a size-limited cache
 - Play history and listening stats, optional Discord status
 - The setups for the server [update themselves](docs/SELF_HOSTING.md#updating), and so does the app

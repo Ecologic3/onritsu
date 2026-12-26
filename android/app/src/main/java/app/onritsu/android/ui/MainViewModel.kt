@@ -22,6 +22,7 @@ import app.onritsu.android.data.Notice
 import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
+import app.onritsu.android.data.local.CoverEdit
 import app.onritsu.android.data.local.TagWriteResult
 import app.onritsu.android.data.resultOf
 import app.onritsu.android.data.retryAfterSecs
@@ -58,6 +59,13 @@ data class TagEditorState(
 ) {
     val isUnchanged: Boolean
         get() = form == TagForm.from(track) && cover == null && !clearCover
+
+    val coverEdit: CoverEdit
+        get() = when {
+            cover != null -> CoverEdit.Replace(cover.bytes)
+            clearCover -> CoverEdit.Remove
+            else -> CoverEdit.Keep
+        }
 }
 
 /** The part of the player state that lists follow. */
@@ -567,7 +575,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.editServerTags(track, edit, editor.cover?.base64, editor.cover?.mime, editor.clearCover)
                     .onSuccess { tagsSaved(editor) }
                     .onFailure { tagsFailed(editor, errorText(it)) }
-            TagEditTarget.DEVICE -> when (val result = repository.editLocalTags(track, edit)) {
+            TagEditTarget.DEVICE -> when (val result = repository.editLocalTags(track, edit, editor.coverEdit)) {
                 TagWriteResult.Done -> tagsSaved(editor)
                 is TagWriteResult.Failed -> tagsFailed(editor, result.message)
                 is TagWriteResult.NeedsConsent -> {

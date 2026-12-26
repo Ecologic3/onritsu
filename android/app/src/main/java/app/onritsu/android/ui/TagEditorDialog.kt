@@ -50,24 +50,22 @@ fun TagEditorDialog(model: MainViewModel, editor: TagEditorState) {
             NumberField(form.trackNumber, "Track", editable, Modifier.weight(1f)) { model.updateTagForm(form.copy(trackNumber = it)) }
             NumberField(form.discNumber, "Disc", editable, Modifier.weight(1f), onDone = { model.saveTags() }) { model.updateTagForm(form.copy(discNumber = it)) }
         }
-        if (editor.target == TagEditTarget.SERVER) {
-            Column {
-                SettingRow(
-                    label = "Cover",
-                    value = editor.cover?.name ?: "Choose file",
-                    onClick = { coverPicker.launch("image/*") },
+        Column {
+            SettingRow(
+                label = "Cover",
+                value = editor.cover?.name ?: "Choose file",
+                onClick = { coverPicker.launch("image/*") },
+                enabled = editable,
+                sides = 0.dp,
+            )
+            if (editor.track.hasCover) {
+                SwitchRow(
+                    label = "Remove cover",
+                    checked = editor.clearCover,
                     enabled = editable,
+                    onCheckedChange = { model.setClearCover(it) },
                     sides = 0.dp,
                 )
-                if (editor.track.hasCover) {
-                    SwitchRow(
-                        label = "Remove cover",
-                        checked = editor.clearCover,
-                        enabled = editable,
-                        onCheckedChange = { model.setClearCover(it) },
-                        sides = 0.dp,
-                    )
-                }
             }
         }
     }

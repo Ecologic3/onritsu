@@ -167,11 +167,10 @@ internal fun StatsPage(shell: Shell, entry: NavEntry) {
     var view by remember { mutableStateOf<StatsView?>(null) }
 
     LaunchedEffect(range) {
-        view = StatsView(model.repository.fetchStats(range), range, scope, context)
-    }
-    LaunchedEffect(view) {
-        val shown = view ?: return@LaunchedEffect
-        shell.pageAccent = AccentExtractor.fromCover(context, shown.stats.covers.firstOrNull())
+        val next = StatsView(model.repository.fetchStats(range), range, scope, context)
+        // First the color, so that nothing appears in another one.
+        shell.pageAccent = AccentExtractor.fromCover(context, next.stats.covers.firstOrNull())
+        view = next
     }
     DisposableEffect(shell) { onDispose { shell.pageAccent = null } }
 

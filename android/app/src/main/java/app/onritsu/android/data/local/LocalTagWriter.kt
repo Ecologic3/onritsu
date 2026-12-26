@@ -32,6 +32,15 @@ data class LocalTagEdit(
     val genre: String?,
 )
 
+/** What an edit does with the cover in the file. */
+sealed interface CoverEdit {
+    data object Keep : CoverEdit
+
+    data object Remove : CoverEdit
+
+    class Replace(val bytes: ByteArray) : CoverEdit
+}
+
 sealed interface TagWriteResult {
     data object Done : TagWriteResult
 
@@ -47,13 +56,17 @@ sealed interface TagWriteResult {
  */
 class LocalTagWriter(
     private val context: Context,
-    private val writeTags: (path: String, edit: LocalTagEdit) -> Unit = { path, edit -> CoreTagBridge.writeTags(path, edit) },
+    private val writeTags: (path: String, edit: LocalTagEdit, cover: String?) -> Unit = CoreTagBridge::writeTags,
     private val nativeAvailable: () -> Boolean = { CoreTagBridge.isNativeLoaded },
 ) {
     val isAvailable: Boolean
         get() = nativeAvailable()
 
-    suspend fun write(track: TrackEntity, edit: LocalTagEdit): TagWriteResult = withContext(Dispatchers.IO) {
+    suspend fun write(
+        track: TrackEntity,
+        edit: LocalTagEdit,
+        cover: CoverEdit = CoverEdit.Keep,
+    ): TagWriteResult = withContext(Dispatchers.IO) {
         if (!isAvailable) return@withContext TagWriteResult.Failed("Tag editing is not available in this build")
         // A saved server track is only a copy: the next sync would undo the edit.
         if (track.remoteId != null) return@withContext TagWriteResult.Failed("Needs a connection to the server")
@@ -64,12 +77,17 @@ class LocalTagWriter(
         }
         val dir = File(context.cacheDir, "tags_${UUID.randomUUID()}")
         try {
+            if (uri.scheme != ContentResolver.SCHEME_FILE) consentFor(uri)?.let { return@withContext it }
+            dir.mkdirs()
+            val picture = when (cover) {
+                CoverEdit.Keep -> null
+                CoverEdit.Remove -> ""
+                is CoverEdit.Replace -> File(dir, "cover").apply { writeBytes(cover.bytes) }.path
+            }
             if (uri.scheme == ContentResolver.SCHEME_FILE) {
-                writeImported(File(uri.path!!), edit)
+                writeImported(File(uri.path!!), edit, picture)
             } else {
-                consentFor(uri)?.let { return@withContext it }
-                dir.mkdirs()
-                writeThroughResolver(uri, track.format, dir, edit)
+                writeThroughResolver(uri, track.format, dir, edit, picture)
             }
             TagWriteResult.Done
         } catch (e: SecurityException) {
@@ -82,19 +100,19 @@ class LocalTagWriter(
     }
 
     /** The app's own files are swapped in one step. */
-    private fun writeImported(file: File, edit: LocalTagEdit) {
+    private fun writeImported(file: File, edit: LocalTagEdit, picture: String?) {
         // Hidden, so a scan running meanwhile does not pick it up.
         val copy = File(file.parentFile, ".${UUID.randomUUID()}.${file.extension}")
         try {
             file.copyTo(copy)
-            writeTags(copy.path, edit)
+            writeTags(copy.path, edit, picture)
             if (!copy.renameTo(file)) throw IOException("File could not be replaced")
         } finally {
             copy.delete()
         }
     }
 
-    private suspend fun writeThroughResolver(uri: Uri, format: String, dir: File, edit: LocalTagEdit) {
+    private suspend fun writeThroughResolver(uri: Uri, format: String, dir: File, edit: LocalTagEdit, picture: String?) {
         val original = File(dir, "original.$format")
         val edited = File(dir, "edited.$format")
         val resolver = context.contentResolver
@@ -102,7 +120,7 @@ class LocalTagWriter(
             original.outputStream().use { input.copyTo(it) }
         }
         original.copyTo(edited)
-        writeTags(edited.path, edit)
+        writeTags(edited.path, edit, picture)
         // From here on the user's file is being rewritten, so this must run to the end.
         withContext(NonCancellable) {
             val replaced = resultOf { replaceContent(uri, edited) }
