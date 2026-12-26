@@ -53,7 +53,7 @@ class OnritsuColors(val isDark: Boolean, private val accentState: State<Color>) 
     val muted = if (isDark) Color(0xFF98A2B3) else Color(0xFF475467)
     val idle = if (isDark) Color.White.copy(alpha = 0.20f) else Color(0xFF0F172A).copy(alpha = 0.18f)
     val heart = if (isDark) Color(0xFFFB7185) else Color(0xFFE11D48)
-    val danger = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+    val danger = if (isDark) Color(0xFFFCA5A5) else Color(0xFFC81E1E)
     val onAccent = if (isDark) Color(0xFF091018) else Color.White
 
     val accent: Color get() = accentState.value

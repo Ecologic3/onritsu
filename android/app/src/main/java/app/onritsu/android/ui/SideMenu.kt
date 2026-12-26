@@ -197,6 +197,6 @@ private fun MenuRow(
     ) {
         GlyphIcon(glyph, size = if (wide) 19.dp else 21.dp, tint = if (marked) colors.accent else colors.muted)
         Line(label, Modifier.weight(1f), color = if (marked) colors.accent else colors.text)
-        if (handle != null) handle() else if (count.isNotEmpty()) Line(count, size = 13.sp, color = colors.muted, digits = true)
+        if (handle != null) handle() else if (count.isNotEmpty()) Line(count, size = 13.sp, color = if (marked) colors.accent else colors.muted, digits = true)
     }
 }

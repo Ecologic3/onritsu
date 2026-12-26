@@ -203,8 +203,10 @@
     background: var(--accent);
   }
   .link.open span,
+  .link.open i,
   .link.open > :global(svg),
   .link.playing span,
+  .link.playing i,
   .link.playing > :global(svg) {
     color: var(--accent);
   }
