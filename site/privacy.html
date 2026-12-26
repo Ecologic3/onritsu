@@ -8,7 +8,7 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
     />
     <title>Privacy Policy - Onritsu (音律)</title>
-    <meta name="description" content="What the Onritsu apps, a self-hosted Onritsu server and this website do with your data." />
+    <meta name="description" content="What the Onritsu apps, a self-hosted Onritsu server, and this website do with your data." />
     <meta property="og:site_name" content="Onritsu" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://onritsu.app/privacy" />
@@ -45,62 +45,62 @@
 
         <h2>Data We Collect</h2>
         <p>
-          <strong>None.</strong> Onritsu has no analytics, no telemetry, no crash reporting, no ads and no third-party tracking. The project runs no central server and never receives your personal data, listening history or library.
+          <strong>None.</strong> Onritsu has no analytics, no telemetry, no crash reporting, no ads, and no third-party tracking. The project runs no central server and never receives your personal data, listening history, or library.
         </p>
 
         <h2>Android Without a Server</h2>
         <ul>
-          <li>Audio files, playlists, favorites and listening stats stay on your device. They are not part of Android's cloud backup.</li>
-          <li>The app makes no network requests unless you turn on online lyrics or covers from MusicBrainz. Outside of the Play Store it also looks for updates, see below.</li>
-          <li>A version of the app that finds new songs by itself sends your searches and the songs you pick to the services it searches. Its download page names them. The Play Store version has no such search.</li>
+          <li>Audio files, playlists, favorites, and listening stats stay on your device. They are excluded from Android's cloud backup.</li>
+          <li>The app makes no network requests unless you turn on online lyrics or MusicBrainz covers. Direct builds outside Google Play also check for updates (see below).</li>
+          <li>Builds that include built-in song search send your queries and selected songs to the services they search, which are listed on their download page. The Google Play version has no such search.</li>
         </ul>
 
         <h2>With a Self-Hosted Server (Optional)</h2>
         <ul>
-          <li>Your sign-in, playlists, favorites, play history, the track you are playing and files you upload go to the server address you enter, and nowhere else.</li>
-          <li>The sign-in is stored on Android encrypted with the Android Keystore, and in browsers as a cookie that scripts cannot read.</li>
-          <li>Songs you keep offline are stored on the phone or in the browser, together with the lists they are in. The browser deletes them when you turn that off or sign out.</li>
-          <li>The server is run by you or by the person who invited you. Their rules apply, and an administrator of the server can access the data on it.</li>
-          <li>If the server has an importer, the searches and links you enter there go to the importer and to the services it searches. Its download page names them.</li>
+          <li>Your sign-in, playlists, favorites, play history, current song, and uploaded files go only to the server address you enter.</li>
+          <li>Sign-in credentials are encrypted with the Android Keystore on Android, and stored as an HttpOnly cookie that scripts cannot read in browsers.</li>
+          <li>Songs kept offline are stored on your phone or in your browser along with their playlists. The browser deletes cached songs when you turn offline storage off or sign out.</li>
+          <li>The server is operated by you or whoever invited you. Their rules apply, and a server administrator can access the data stored on it.</li>
+          <li>If the server runs an import service, searches and links entered there go to that importer and the services it queries, as listed on its download page.</li>
         </ul>
 
         <h2>Updates</h2>
         <p>
-          The Android app from GitHub and Onritsu on a PC or server ask <code>github.com</code> for a newer version, the app once a day, the PC or server every few hours. GitHub sees the IP address and nothing about you or your library, <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noreferrer">its privacy statement</a> applies. Turn it off in the app under Settings, Automatic updates. The app from the Play Store does not do this, Google Play updates it.
+          Direct Android builds from GitHub check <code>github.com</code> for updates once a day, and PC or server installs check every few hours. GitHub sees your IP address and nothing about you or your library; <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noreferrer">GitHub's privacy statement</a> applies. You can turn this off in the app under Settings &gt; Automatic updates. The Google Play build skips this check and updates through Google Play instead.
         </p>
 
         <h2>Online Lyrics (Optional)</h2>
         <p>
-          Lookup through <a href="https://lrclib.net" target="_blank" rel="noreferrer">LRCLIB</a> is <strong>off by default</strong>. When it is on and a track has no local <code>.lrc</code> or <code>.txt</code> file, the title, artist, album and duration are sent to <code>lrclib.net</code>. With a server, the request comes from the server. Without one, it comes from your phone.
+          Lookup through <a href="https://lrclib.net" target="_blank" rel="noreferrer">LRCLIB</a> is <strong>off by default</strong>. When enabled and a song has no local <code>.lrc</code> or <code>.txt</code> file, its title, artist, album, and duration are sent to <code>lrclib.net</code>. With a server, the request comes from the server; without one, it comes from your phone.
         </p>
 
         <h2>Discord Status (Optional)</h2>
         <p>
-          <strong>Off by default.</strong> When you turn it on, the title, artist, album and position of the current track are handed to the Discord app on the same device, and Discord shows them on your profile. If an importer on your server added a public link to the cover, Discord gets that link too. Discord's own privacy policy applies to that. The desktop script <code>scripts/onritsu-presence.py</code> does the same with the Discord desktop app.
+          <strong>Off by default.</strong> When enabled, the title, artist, album, and playback position of the current song are passed to the Discord app on the same device to show on your profile. If an importer on your server attached a public cover URL, Discord receives that link too. Discord's privacy policy applies. The desktop script <code>scripts/onritsu-presence.py</code> works the same way with the Discord desktop app.
         </p>
         <p>
-          Covers from <a href="https://musicbrainz.org" target="_blank" rel="noreferrer">MusicBrainz</a> are a separate switch, also <strong>off by default</strong>. When it is on and a track has no cover link from your server, the artist, album and title are sent to <code>musicbrainz.org</code>, and the cover is requested from <code>coverartarchive.org</code> and <code>archive.org</code>. Discord then gets the link to that cover.
+          Covers from <a href="https://musicbrainz.org" target="_blank" rel="noreferrer">MusicBrainz</a> are controlled by a separate switch, also <strong>off by default</strong>. When enabled and a song has no public cover URL from your server, its artist, album, and title are sent to <code>musicbrainz.org</code>, and the artwork is fetched from <code>coverartarchive.org</code> and <code>archive.org</code> before passing the cover link to Discord.
         </p>
 
         <h2>Android Permissions</h2>
         <ul>
           <li><code>READ_MEDIA_AUDIO</code> / <code>READ_EXTERNAL_STORAGE</code>: find and play audio files on your device.</li>
-          <li><code>WRITE_EXTERNAL_STORAGE</code> (Android 9 and older): save the tags you edit into your audio files.</li>
+          <li><code>WRITE_EXTERNAL_STORAGE</code> (Android 9 and older): write tag edits back into your audio files.</li>
           <li><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code> &amp; <code>WAKE_LOCK</code>: background playback and lock-screen controls.</li>
-          <li><code>RUN_USER_INITIATED_JOBS</code>: finish the downloads and uploads you started while you use other apps.</li>
-          <li><code>INTERNET</code> &amp; <code>ACCESS_NETWORK_STATE</code>: your self-hosted server, online lyrics, covers from MusicBrainz and updates.</li>
-          <li><code>RECEIVE_BOOT_COMPLETED</code>: the home screen widget and keeping new songs offline after a restart.</li>
-          <li><code>REQUEST_INSTALL_PACKAGES</code> &amp; <code>UPDATE_PACKAGES_WITHOUT_USER_ACTION</code> (only in the app from GitHub): install its updates.</li>
+          <li><code>RUN_USER_INITIATED_JOBS</code>: finish downloads and uploads you started while using other apps.</li>
+          <li><code>INTERNET</code> &amp; <code>ACCESS_NETWORK_STATE</code>: connect to your self-hosted server, online lyrics, MusicBrainz covers, and updates.</li>
+          <li><code>RECEIVE_BOOT_COMPLETED</code>: keep the home screen widget working and resume offline syncing after a restart.</li>
+          <li><code>REQUEST_INSTALL_PACKAGES</code> &amp; <code>UPDATE_PACKAGES_WITHOUT_USER_ACTION</code> (GitHub builds only): install app updates.</li>
         </ul>
 
         <h2>This Website</h2>
         <p>
-          The site sets no cookies and loads nothing from other domains. The demo player keeps its theme, track, position, speed and equalizer in your browser's local storage. The site is hosted on GitHub Pages, and <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection" target="_blank" rel="noreferrer">GitHub logs visitors' IP addresses</a> for security purposes.
+          This site sets no cookies and loads nothing from third-party domains. The demo player saves its theme, song, playback position, speed, and equalizer in your browser's local storage. The site is hosted on GitHub Pages, and <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection" target="_blank" rel="noreferrer">GitHub logs visitors' IP addresses</a> for security purposes.
         </p>
 
         <h2>Contact</h2>
         <p>
-          Questions or privacy requests: <a href="mailto:privacy@onritsu.app">privacy@onritsu.app</a>. Everything else: <a href="mailto:support@onritsu.app">support@onritsu.app</a>. Your address and message are only used to answer you.
+          Questions or privacy requests: <a href="mailto:privacy@onritsu.app">privacy@onritsu.app</a>. Everything else: <a href="mailto:support@onritsu.app">support@onritsu.app</a>. Your address and message are only used to reply to you.
         </p>
       </article>
     </main>

@@ -1389,7 +1389,8 @@ table.compare {
 
 .sh em {
   font-style: normal;
-  color: #4cc9f0;
+  color: var(--accent);
+  transition: color 400ms ease;
 }
 
 .shot .win + .sh {
