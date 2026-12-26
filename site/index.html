@@ -10,7 +10,7 @@
     <title>Onritsu (音律) - Your music, without the monthly bill.</title>
     <meta
       name="description"
-      content="Free, open-source music player for Android and self-hosted servers. Play your own files offline or stream from home without ads or tracking."
+      content="Free, open-source music player for Android, Windows, Linux and Docker. Play your own files offline or stream from home without ads or tracking."
     />
     <meta property="og:site_name" content="Onritsu" />
     <meta property="og:type" content="website" />
@@ -74,14 +74,14 @@
             <div class="hero-kicker">Free &amp; Open Source · Android &amp; Web<span class="when-soon"> · Coming soon</span></div>
             <h1>Your music, without the monthly bill.</h1>
             <p class="hero-lead">
-              Play your own files offline on Android, or run a server at home and stream your library anywhere. A web app for the desktop, a native app for the phone, no ads and no tracking.
+              Play your own files offline on Android, or run Onritsu on your PC or server and stream your library anywhere. A web app for the desktop, a native app for the phone, no ads and no tracking.
             </p>
             <div class="hero-cta">
               <a class="btn btn-lg btn-astra" href="#quickstart">
                 <canvas class="astra-canvas" aria-hidden="true"></canvas>
                 <span class="astra-label">Get Started</span>
               </a>
-              <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Android App</a>
+              <a class="btn btn-lg when-public" href="https://play.google.com/store/apps/details?id=app.onritsu.android" target="_blank" rel="noreferrer">Get it on Google Play</a>
               <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">GitHub</a>
               <span class="btn btn-lg btn-soon when-soon">Coming soon</span>
             </div>
@@ -220,7 +220,7 @@
             <article class="feature-card reveal">
               <div>
                 <h3>One library, kept offline</h3>
-                <p>With a server at home, the phone and every browser share songs, playlists, favorites and play history. Keep single songs or all of them on the phone, or all of them in the browser. What you play on the way syncs later.</p>
+                <p>With Onritsu on your PC or server, the phone and every browser share songs, playlists, favorites and play history. Keep single songs or all of them on the phone, or all of them in the browser. What you play on the way syncs later.</p>
               </div>
               <div class="feature-meta">Offline on Android &amp; in the browser · Sync</div>
             </article>
@@ -286,9 +286,9 @@
           <div class="plain-wrap reveal">
           <table class="plain">
             <tbody>
-              <tr><th scope="row">Phone</th><td>Android 8.0 or newer. No Google account and no server needed.</td></tr>
+              <tr><th scope="row">Phone</th><td>Android 8.0 or newer. No server and no sign-up needed.</td></tr>
               <tr><th scope="row">Browser</th><td>A current one, on any system. With HTTPS the web app can be installed like an app and keep your songs offline.</td></tr>
-              <tr><th scope="row">Server (optional)</th><td>Linux on x86-64 or ARM64, with Docker or as a single program next to <code>ffmpeg</code>. The database is one SQLite file, there is nothing else to run.</td></tr>
+              <tr><th scope="row">PC or server (optional)</th><td>64-bit Windows 10 or 11, Linux on x86-64 or ARM64, or Docker. Everything needed is included.</td></tr>
               <tr><th scope="row">Memory</th><td>About 90 MB for the server with 20,000 songs in use. <code>ffmpeg</code> needs some more while it measures or converts a song.</td></tr>
               <tr><th scope="row">Music</th><td>FLAC, MP3, Opus, Ogg Vorbis, M4A, AAC, WAV, WebM</td></tr>
               <tr><th scope="row">Listening away from home</th><td>A VPN such as Tailscale or WireGuard, or a reverse proxy with HTTPS.<span class="when-public"> The <a href="https://github.com/Ecologic3/onritsu/blob/main/docs/SELF_HOSTING.md#reverse-proxy-tls" target="_blank" rel="noreferrer">guide</a> has examples for Caddy and nginx.</span></td></tr>
@@ -402,7 +402,7 @@
           <div class="section-head reveal">
             <div class="section-tag">Under the hood</div>
             <h2>One binary, no external database.</h2>
-            <p>For self-hosters and developers: a Rust server with SQLite storage and the web app built in, for x86-64 and ARM64 Linux.</p>
+            <p>For self-hosters and developers: a Rust server with SQLite storage and the web app built in, for Windows and Linux.</p>
           </div>
           <div class="stack-grid">
             <div class="stack-item reveal">
@@ -440,41 +440,37 @@
             <div class="term-head">
               <div class="term-tabs">
                 <button type="button" class="term-tab active" data-tab="android" aria-pressed="true">Android</button>
-                <button type="button" class="term-tab" data-tab="docker" aria-pressed="false">Server with Docker</button>
-                <button type="button" class="term-tab" data-tab="binary" aria-pressed="false">From source</button>
+                <button type="button" class="term-tab" data-tab="windows" aria-pressed="false">Windows</button>
+                <button type="button" class="term-tab" data-tab="linux" aria-pressed="false">Linux</button>
+                <button type="button" class="term-tab" data-tab="docker" aria-pressed="false">Docker</button>
               </div>
               <button type="button" class="copy-btn" id="copy-term">Copy</button>
             </div>
             <div class="term-panel active" data-panel="android">
               <h3 class="term-title">Android</h3>
-              <pre class="term-pre"><code><span class="when-public">1. Install the APK from GitHub Releases</span><span class="when-soon">1. Install the APK (coming soon)</span>
+              <pre class="term-pre"><code>1. Install Onritsu from <a class="when-public" href="https://play.google.com/store/apps/details?id=app.onritsu.android" target="_blank" rel="noreferrer">Google Play</a><span class="when-soon">Google Play (coming soon)</span>
 2. Add music: "Scan phone" or "Add folder"
 3. Tap a song
 
-With a server: Settings, "Sign in", then its address and your account</code></pre>
+With a PC or server: Settings, "Sign in", tap it in the list or type its address</code></pre>
+            </div>
+            <div class="term-panel" data-panel="windows">
+              <h3 class="term-title">Windows</h3>
+              <pre class="term-pre"><code>1. Download <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">onritsu-windows-x86_64.exe</a><span class="when-soon">onritsu-windows-x86_64.exe (coming soon)</span>
+2. Open it: "More info", "Run anyway", then "Yes" for the firewall
+3. Choose a name and a password in the browser</code></pre>
+            </div>
+            <div class="term-panel" data-panel="linux">
+              <h3 class="term-title">Linux</h3>
+              <pre class="term-pre"><code>1. Download <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">onritsu-linux-x86_64.run</a><span class="when-soon">onritsu-linux-x86_64.run (coming soon)</span>, on ARM onritsu-linux-arm64.run
+2. <span data-copy>sh onritsu-linux-x86_64.run</span>
+3. Choose a name and a password: on a PC in the browser, on a server in the terminal</code></pre>
             </div>
             <div class="term-panel" data-panel="docker">
-              <h3 class="term-title">Server with Docker</h3>
-              <pre class="term-pre"><code>mkdir -p data
-
-docker run -d --name onritsu --restart unless-stopped -p 8080:8080 \
-  -v "$PWD/data:/data" -v /srv/media/music:/music \
-  -e ONRITSU_MUSIC_DIR=/music ghcr.io/ecologic3/onritsu:latest
-
-# Open http://localhost:8080</code></pre>
-            </div>
-            <div class="term-panel" data-panel="binary">
-              <h3 class="term-title">From source</h3>
-              <pre class="term-pre"><code># Needs Rust, Node.js 22 and ffmpeg
-<span class="when-public">git clone https://github.com/Ecologic3/onritsu.git</span><span class="when-soon"># Source code: coming soon</span>
-cd onritsu
-
-npm --prefix web ci &amp;&amp; npm --prefix web run build
-cargo build --release --locked -p onritsu-server
-
-ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server
-
-# Open http://127.0.0.1:8080</code></pre>
+              <h3 class="term-title">Docker</h3>
+              <pre class="term-pre"><code>1. Save <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">compose.yaml</a><span class="when-soon">compose.yaml (coming soon)</span> in an empty folder
+2. <span data-copy>docker compose up -d</span>
+3. Open http://ADDRESS:6674 and choose a name and a password</code></pre>
             </div>
           </div>
         </div>
@@ -489,7 +485,7 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server
           <div class="questions reveal">
             <details>
               <summary>Do I need a server?</summary>
-              <p>No. The Android app is a complete player for the files on your phone. You can connect a server later, the music on the phone stays.</p>
+              <p>No. The Android app is a complete player for the files on your phone. You can connect a PC or server later, the music on the phone stays. The PC only has to be on while you stream from it.</p>
             </details>
             <details>
               <summary>Is there an iPhone app?</summary>
@@ -505,19 +501,19 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server
             </details>
             <details>
               <summary>What does it send, and where?</summary>
-              <p>By default nothing except to your own server. The server and the app from GitHub ask GitHub for new versions, which you can turn off. Three things go further, and only after you turn them on: lyrics from LRCLIB, covers from MusicBrainz, and the Discord status. If an admin adds an import service, your searches and links there go to that service. The <a href="/privacy">privacy policy</a> lists what each of them sends.</p>
+              <p>By default nothing except to your own PC or server, which asks GitHub for new versions. Three things go further, and only after you turn them on: lyrics from LRCLIB, covers from MusicBrainz, and the Discord status. If your server has an import service, your searches and links there go to that service and the sites it searches. The <a href="/privacy">privacy policy</a> lists what each of them sends.</p>
             </details>
             <details>
               <summary>What does it not do?</summary>
-              <p>No streaming catalog, no podcasts or radio and no Chromecast. Android Auto is only in the APK, not in the Play Store version, and has not been tried in a car yet.</p>
+              <p>No streaming catalog, no podcasts or radio, no Chromecast, and no Android Auto in the app from Google Play.</p>
             </details>
             <details>
               <summary>How do I back it up?</summary>
-              <p>On the server, back up the music folder and one SQLite file. On a phone without a server, use Export in the settings.</p>
+              <p>On a PC or server, back up the music folder and one SQLite file. On a phone without a server, use Export in the settings.</p>
             </details>
             <details>
               <summary>How do I update it?</summary>
-              <p>The server and the app from GitHub update themselves, Google Play updates the app from the Play Store. A server you built from source stays as it is.</p>
+              <p>It updates itself on Windows, Linux and Docker, Google Play updates the app. A server you built from source stays as it is.</p>
             </details>
             <details>
               <summary>What does it cost?</summary>
@@ -536,10 +532,10 @@ ONRITSU_MUSIC_DIR=~/Music ./target/release/onritsu-server
         <div class="cta-banner reveal">
           <h2>Free, open source, and yours to keep.</h2>
           <p>
-            Download the Android app for local listening, or host the server at home whenever you're ready.
+            Get the Android app for local listening, or run Onritsu on your PC or server whenever you're ready.
           </p>
           <div class="hero-cta">
-            <a class="btn btn-primary btn-lg when-public" href="https://github.com/Ecologic3/onritsu/releases" target="_blank" rel="noreferrer">Download Releases</a>
+            <a class="btn btn-primary btn-lg when-public" href="#quickstart">Get Onritsu</a>
             <a class="btn btn-lg when-public" href="https://github.com/Ecologic3/onritsu" target="_blank" rel="noreferrer">View on GitHub</a>
             <span class="btn btn-lg btn-soon when-soon">Coming soon</span>
             <a class="btn btn-lg" href="/privacy">Privacy Policy</a>

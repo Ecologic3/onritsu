@@ -752,8 +752,9 @@
   });
   document.getElementById('copy-term')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
+    const steps = document.querySelector('.term-panel.active code');
     try {
-      await navigator.clipboard.writeText(document.querySelector('.term-panel.active code').innerText);
+      await navigator.clipboard.writeText((steps.querySelector('[data-copy]') ?? steps).innerText);
       btn.textContent = 'Copied';
       setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
     } catch {
