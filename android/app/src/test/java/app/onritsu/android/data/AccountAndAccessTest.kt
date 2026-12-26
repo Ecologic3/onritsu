@@ -19,7 +19,7 @@ class AccountAndAccessTest : AndroidDataTest() {
     private val db by lazy { inMemoryDatabase() }
     private val repository by lazy { MusicRepository(context, db, server.clientBuilder) }
     private val dao get() = db.dao()
-    private val wanted by lazy { WaitingSongs(context, WaitingSongs.DOWNLOADS) }
+    private val wanted get() = repository.wantedDownloads
 
     @Before
     fun addTracks() {

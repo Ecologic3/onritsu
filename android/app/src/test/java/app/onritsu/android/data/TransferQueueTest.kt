@@ -42,6 +42,36 @@ class TransferQueueTest {
         transfer = transfer,
     )
 
+    @Test
+    fun aFailureThatIsTheSameForAllEndsTheBatch() {
+        val started = CopyOnWriteArrayList<String>()
+        val queue = TransferQueue(
+            scope = scope,
+            parallelism = 1,
+            keyOf = { it: String -> it },
+            onItemFailed = { item, _ -> failures += item },
+            endsBatch = { it is StorageFullException },
+            onBatchDone = {
+                results += it
+                batchDone.complete(Unit)
+            },
+            transfer = {
+                started += it
+                if (it == "b") throw StorageFullException()
+            },
+        )
+        queue.enqueue(listOf("a", "b", "c", "d"))
+        awaitBatch()
+        assertEquals(listOf("a", "b"), started)
+        assertEquals(listOf("b", "c", "d"), failures)
+        assertEquals(listOf(TransferState(total = 4, done = 1, failed = 3)), results)
+        // They can be tried again.
+        batchDone = CompletableDeferred()
+        queue.enqueue(listOf("c", "d"))
+        awaitBatch()
+        assertEquals(TransferState(total = 2, done = 2), results.last())
+    }
+
     private fun awaitBatch() = runBlocking { withTimeout(10_000L) { batchDone.await() } }
 
     @Test

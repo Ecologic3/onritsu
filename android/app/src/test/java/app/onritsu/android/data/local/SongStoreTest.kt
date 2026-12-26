@@ -79,5 +79,24 @@ class SongStoreTest {
         assertEquals("_", SongStore.safeName("..."))
         assertEquals("Mr", SongStore.safeName(" Mr. "))
         assertEquals(100, SongStore.safeName("a".repeat(300)).length)
+        assertEquals("音".repeat(66), SongStore.safeName("音".repeat(90)))
+        assertEquals("🎵".repeat(50), SongStore.safeName("🎵".repeat(90)))
+        assertEquals("a" + "🎵".repeat(49), SongStore.safeName("a" + "🎵".repeat(90)))
+    }
+
+    @Test
+    fun whatAKilledAppLeftBehindIsDeleted() {
+        fun file(dir: File, path: String, isOld: Boolean = true) = File(dir, path).apply {
+            parentFile!!.mkdirs()
+            writeText("x")
+            if (isOld) listOf(this, parentFile!!).forEach { it.setLastModified(1_000L) }
+        }
+        val songs = File(context.filesDir, "songs")
+        val files = ImportedFiles(context, songs)
+        val old = listOf(file(songs, ".a.tmp"), file(songs, "Artist/Album/.b.mp3"), file(context.cacheDir, "fetch_1/c.mp3"), file(context.cacheDir, "tags_1/d.mp3"))
+        val kept = listOf(file(songs, "Artist/Album/b.mp3"), file(context.cacheDir, "image_cache/e"), file(context.cacheDir, "fetch_2/f.mp3", isOld = false))
+        files.deleteLeftovers()
+        assertEquals(emptyList<File>(), old.filter { it.exists() })
+        assertEquals(kept, kept.filter { it.exists() })
     }
 }

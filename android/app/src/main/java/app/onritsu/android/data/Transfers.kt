@@ -36,6 +36,8 @@ class TransferQueue<T : Any>(
     private val retryDelayMs: (attempt: Int) -> Long = { attempt -> 2_000L * attempt },
     private val onBatchStart: () -> Unit = {},
     private val onItemFailed: (T, Throwable) -> Unit = { _, _ -> },
+    /** True for a failure that all the others would run into as well. */
+    private val endsBatch: (Throwable) -> Boolean = { false },
     private val onBatchDone: suspend (TransferState) -> Unit = {},
     private val transfer: suspend (T) -> Unit,
 ) {
@@ -87,19 +89,25 @@ class TransferQueue<T : Any>(
                 waiting.removeFirstOrNull().also { if (it == null) workers-- }
             } ?: return
             val error = runItem(item)
+            var given = emptyList<T>()
             // The batch ends together with its last item, so nothing can join it after that.
             val finished = synchronized(lock) {
                 if (batchJob !== batch) return
                 keys -= keyOf(item)
+                if (error != null && endsBatch(error)) {
+                    given = waiting.toList()
+                    waiting.clear()
+                    keys -= given.mapTo(HashSet(), keyOf)
+                }
                 _state.update {
-                    if (error == null) it.copy(done = it.done + 1) else it.copy(failed = it.failed + 1)
+                    if (error == null) it.copy(done = it.done + 1) else it.copy(failed = it.failed + 1 + given.size)
                 }
                 _state.value.takeIf { !it.isActive }?.also {
                     batchJob = null
                     workers = 0
                 }
             }
-            if (error != null) onItemFailed(item, error)
+            if (error != null) (listOf(item) + given).forEach { onItemFailed(it, error) }
             if (finished != null) {
                 // The batch job is done, so the report must not depend on it.
                 scope.launch { onBatchDone(finished) }
@@ -128,24 +136,31 @@ class TransferQueue<T : Any>(
 /** Ids of songs that are still to be transferred, so the next app start goes on with them. */
 class WaitingSongs(context: Context, private val key: String) {
     private val sp = context.getSharedPreferences("onritsu_downloads", Context.MODE_PRIVATE)
+    private var waiting = sp.getStringSet(key, null)?.toSet().orEmpty()
+    private var unsaved = 0
 
     @Synchronized
-    fun all(): Set<String> = sp.getStringSet(key, null)?.toSet().orEmpty()
+    fun all(): Set<String> = waiting
 
     @Synchronized
-    fun add(ids: Collection<String>) = save(all() + ids)
+    fun add(ids: Collection<String>) = save(waiting + ids)
 
+    /** Every write takes the whole list, so a long one is not written for each song. One too many does no harm. */
     @Synchronized
     fun remove(ids: Collection<String>) {
-        val saved = all()
-        val left = saved - ids.toSet()
-        if (left.size != saved.size) save(left)
+        val left = waiting - ids.toSet()
+        unsaved += waiting.size - left.size
+        if (unsaved > left.size / 20) save(left) else waiting = left
     }
 
     @Synchronized
     fun clear() = save(emptySet())
 
-    private fun save(ids: Set<String>) = sp.edit().putStringSet(key, ids).apply()
+    private fun save(ids: Set<String>) {
+        waiting = ids
+        unsaved = 0
+        sp.edit().putStringSet(key, ids).apply()
+    }
 
     companion object {
         /** To be saved on this phone. */

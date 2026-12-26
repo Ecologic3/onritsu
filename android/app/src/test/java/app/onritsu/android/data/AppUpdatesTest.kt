@@ -38,9 +38,9 @@ class AppUpdatesTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setBody(
                 when (request.path) {
-                    "/latest" -> """{"tag_name":"v$version","draft":false,"assets":[
-                        {"name":"SHA256SUMS","browser_download_url":"${server.url("/sums")}"},
-                        {"name":"onritsu-$version.apk","browser_download_url":"${server.url("/apk")}"}]}"""
+                    "/latest" -> release()
+                    "/newest" -> "[${release()}]"
+                    "/none" -> "[]"
                     "/sums" -> "${"0".repeat(64)}  other.tar.gz\n$sum  onritsu-$version.apk\n"
                     else -> "app".also { downloads++ }
                 },
@@ -49,10 +49,15 @@ class AppUpdatesTest {
         server.start()
     }
 
+    private fun release() = """{"tag_name":"v$version","draft":false,"assets":[
+        {"name":"SHA256SUMS","browser_download_url":"${server.url("/sums")}"},
+        {"name":"onritsu-$version.apk","browser_download_url":"${server.url("/apk")}"}]}"""
+
     @After
     fun stopServer() = server.shutdown()
 
-    private fun updates(running: String = "1.0.0") = AppUpdates(context, OkHttpClient(), prefs, server.url("/latest").toString(), running)
+    private fun updates(running: String = "1.0.0", from: String = "/latest") =
+        AppUpdates(context, OkHttpClient(), prefs, server.url(from).toString(), running)
 
     private fun files() = context.cacheDir.list()!!.filter { it.startsWith("update-") }
 
@@ -74,6 +79,15 @@ class AppUpdatesTest {
         // It is installed by now.
         assertNull(updates("1.2.0").look(download = true))
         assertEquals(emptyList<String>(), files())
+    }
+
+    @Test
+    fun testVersionsLookAtTheNewestOne() = runBlocking {
+        version = "1.1.0-beta.2"
+        assertEquals("1.1.0-beta.2", updates("1.1.0-beta.1", "/newest").look(download = true))
+        assertEquals(listOf("update-1.1.0-beta.2.apk"), files())
+        assertNull(updates("1.1.0-beta.2", "/newest").look(download = true))
+        assertNull(updates("1.1.0-beta.1", "/none").look(download = true))
     }
 
     @Test

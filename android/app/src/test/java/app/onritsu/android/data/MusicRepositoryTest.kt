@@ -24,8 +24,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowNetworkInfo
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.net.ConnectException
 import java.time.Duration
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 
 /** The whole data layer against [FakeServer]. */
 class MusicRepositoryTest : AndroidDataTest() {
@@ -319,6 +321,122 @@ class MusicRepositoryTest : AndroidDataTest() {
         assertFalse(repository.prefs.keepAll)
         assertNull(jobs.getPendingJob(1_800_000_003))
         listening.cancel()
+    }
+
+    private fun fileRequests() = server.requests.count { it.endsWith("/file") }
+
+    private suspend fun keepAllOf(count: Int) {
+        network(isWifi = true)
+        repeat(count) { server.tracks["s$it"] = FakeServer.Track("s$it") }
+        signIn()
+        server.requests.clear()
+    }
+
+    @Test
+    fun aServerThatIsGoneIsNotAskedForEverySong() = runBlocking {
+        keepAllOf(40)
+        server.onRequest = { if (it.endsWith("/file")) throw ConnectException("refused") }
+        repository.setKeepAll(true)
+        withTimeout(20_000L) { while (repository.downloads.value.failed != server.tracks.size) delay(20) }
+        assertTrue("${fileRequests()} requests", fileRequests() <= 9)
+        assertTrue(repository.hasUnfinishedKeeping())
+        assertFalse(repository.hasUnfinishedDownloads())
+
+        server.onRequest = {}
+        repository.syncFromServer().getOrThrow()
+        awaitKept(*server.tracks.keys.toTypedArray())
+        assertFalse(repository.hasUnfinishedKeeping())
+
+        // Nothing is asked for with an expired session either.
+        server.tracks["new"] = FakeServer.Track("new")
+        server.answer = { if (it.startsWith("POST /auth") || it == "GET /health") null else 401 to """{"error":"unauthorized"}""" }
+        assertTrue(repository.syncFromServer().isFailure)
+        server.requests.clear()
+        assertFalse(repository.runTransfers { _, _ -> })
+        assertEquals(0, fileRequests())
+    }
+
+    @Test
+    fun theLoginPageOfAPublicWifiIsNotASong() = runBlocking {
+        keepAllOf(0)
+        server.contentType = "text/html; charset=utf-8"
+        repository.setKeepAll(true)
+        withTimeout(30_000L) { while (repository.downloads.value.failed != 3) delay(20) }
+        assertEquals(emptySet<String>(), kept())
+        server.contentType = "application/json"
+        repository.syncFromServer().getOrThrow()
+        awaitKept("a", "b", "c")
+    }
+
+    @Test
+    fun keepingAllSongsTakesNoMobileDataForChangedOnes() = runBlocking {
+        keepAllOf(0)
+        repository.setKeepAll(true)
+        awaitKept("a", "b", "c")
+        server.tracks.replaceAll { _, track -> track.copy(size = 200L) }
+        network(isWifi = false)
+        server.requests.clear()
+        repository.syncFromServer().getOrThrow()
+        delay(300)
+        assertEquals(0, fileRequests())
+        network(isWifi = true)
+        repository.syncFromServer().getOrThrow()
+        withTimeout(10_000L) { while (fileRequests() != 3 || repository.downloads.value.isActive) delay(20) }
+
+        // The ones that were picked are worth it, also when they were in the queue already.
+        server.tracks["d"] = FakeServer.Track("d")
+        server.tracks["e"] = FakeServer.Track("e")
+        val isWaiting = CountDownLatch(1)
+        server.onRequest = { if (it.endsWith("/file")) isWaiting.await() }
+        server.tracks.putAll(listOf("f", "g", "h").map { it to FakeServer.Track(it) })
+        repository.syncFromServer().getOrThrow()
+        withTimeout(5_000L) { while (repository.downloads.value.total != 5) delay(20) }
+        repository.enqueueDownloads(dao.getTracksBySource("remote").filter { it.remoteId == "h" })
+        network(isWifi = false)
+        isWaiting.countDown()
+        withTimeout(10_000L) { while (repository.downloads.value.isActive) delay(20) }
+        assertTrue("h" in kept())
+        assertFalse("g" in kept())
+        assertTrue(repository.hasUnfinishedKeeping())
+    }
+
+    @Test
+    fun turnedOffAtOnceNothingIsKept() = runBlocking {
+        keepAllOf(500)
+        repository.setKeepAll(true)
+        repository.setKeepAll(false)
+        delay(500)
+        assertEquals(0, repository.downloads.value.total)
+        assertEquals(0, fileRequests())
+    }
+
+    @Test
+    fun aServerThatGoesAwayIsAskedOnceAboutMissingSongs() = runBlocking {
+        keepAllOf(20)
+        repository.enqueueDownloads(repository.allTracks.first())
+        idle(repository.downloads)
+        server.unlisted += server.tracks.keys
+        server.requests.clear()
+        server.onRequest = { if (Regex("GET /tracks/[^/]+").matches(it)) throw ConnectException("refused") }
+        repository.syncFromServer()
+        assertEquals(1, server.requests.count { Regex("GET /tracks/[^/]+").matches(it) })
+        assertEquals(23, repository.allTracks.first().size)
+    }
+
+    @Test
+    fun theListOfWaitingSongsIsWrittenNowAndThen() {
+        val waiting = WaitingSongs(context, "test")
+        waiting.add(List(100) { "$it" })
+        fun saved() = WaitingSongs(context, "test").all().size
+        assertEquals(100, saved())
+        repeat(3) { waiting.remove(listOf("$it")) }
+        assertEquals(97, waiting.all().size)
+        assertEquals(100, saved())
+        repeat(100) { waiting.remove(listOf("$it")) }
+        assertEquals(0, saved())
+        waiting.add(listOf("x", "y"))
+        waiting.remove(listOf("x"))
+        assertEquals(1, saved())
     }
 
     @Test

@@ -56,6 +56,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +71,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,8 +168,13 @@ class MusicRepository(
     /** Keeping all songs was cancelled. It goes on with the next start of the app. */
     @Volatile
     private var isKeepAllPaused = false
+
+    /** Songs to be kept failed for a reason that goes away, such as a lost connection. */
+    @Volatile
+    private var isKeepAllOpen = false
+    private var cancels = 0
     private var isStorageReported = false
-    private val wantedDownloads = WaitingSongs(context, WaitingSongs.DOWNLOADS)
+    internal val wantedDownloads = WaitingSongs(context, WaitingSongs.DOWNLOADS)
 
     @Volatile
     private var downloadError: Throwable? = null
@@ -175,12 +182,17 @@ class MusicRepository(
         scope = appScope,
         parallelism = 3,
         keyOf = { it.track.id },
-        onBatchStart = { downloadError = null },
+        onBatchStart = {
+            downloadError = null
+            isKeepAllOpen = false
+        },
         onItemFailed = { item, error ->
             downloadError = downloadError ?: error
+            if (item.isAutomatic && (error.isTransient() || error is WaitingForWifiException)) isKeepAllOpen = true
             // After a lost connection the next sync tries it again.
             if (!error.isTransient()) wantedDownloads.remove(listOf(item.track.id))
         },
+        endsBatch = { it is StorageFullException || it.isNetworkFailure() || (it as? ApiHttpException)?.statusCode == 401 },
         onBatchDone = { result ->
             // What a sync starts is nobody's request, so it stays quiet. Only a full phone has to be known, once.
             val isStorageNews = downloadError is StorageFullException && !isStorageReported
@@ -190,7 +202,8 @@ class MusicRepository(
             }
         },
         transfer = {
-            if (it.isAutomatic && isNetworkMetered()) throw UserMessageException(WAITING_FOR_WIFI)
+            // It can have been asked for since it was queued.
+            if (it.isAutomatic && isNetworkMetered() && it.track.id !in wantedDownloads.all()) throw WaitingForWifiException()
             offline.download(it.track)
             wantedDownloads.remove(listOf(it.track.id))
         },
@@ -231,7 +244,11 @@ class MusicRepository(
     )
     val uploads: StateFlow<TransferState> = uploadQueue.state
 
-    val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
+    /** Every saved song changes the list. While many are, it is not read again for each of them. */
+    val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks().transform {
+        emit(it)
+        if (downloads.value.isActive) delay(DOWNLOADING_LIST_MS)
+    }
     val offlineTracks: Flow<List<TrackEntity>> = dao.observeOfflineTracks()
     val favoriteTracks: Flow<List<TrackEntity>> = dao.observeFavoriteTracks()
     val mostPlayedTracks: Flow<List<TrackEntity>> = dao.observeMostPlayedTracks()
@@ -438,18 +455,33 @@ class MusicRepository(
         }
         prefs.readOnlyLibraries = outcome.readOnlyLibraries
         pushAll()
-        val outdated = dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) }
-        downloadQueue.enqueue(outdated.map { DownloadItem(it) })
+        if (!prefs.keepAll || !isNetworkMetered()) {
+            enqueueUnlessCancelled {
+                withContext(Dispatchers.IO) { dao.getTracksBySource("remote").filter { OfflineStore.needsRefresh(it) } }
+                    .map { DownloadItem(it, isAutomatic = prefs.keepAll) }
+            }
+        }
         uploadNewSongs(outcome.ownLibraries)
-        if (resumeDownloads()) TransferJobService.schedule(context)
+        if (resumeDownloads() || uploads.value.isActive) TransferJobService.schedule(context)
         outcome.trackCount
     }
 
     /** True when there was something left to do. */
     private suspend fun resumeDownloads(): Boolean {
-        if (!api.isConfigured()) return false
-        val open = unfinishedDownloads().map { DownloadItem(it) } + songsToKeep().map { DownloadItem(it, isAutomatic = true) }
-        downloadQueue.enqueue(open)
+        if (!api.isConfigured() || sessionExpired.value) return false
+        return enqueueUnlessCancelled {
+            unfinishedDownloads().map { DownloadItem(it) } + songsToKeep().map { DownloadItem(it, isAutomatic = true) }
+        }
+    }
+
+    /** Reading a long list takes a moment, and it can be cancelled in between. True when there was something in it. */
+    private suspend fun enqueueUnlessCancelled(items: suspend () -> List<DownloadItem>): Boolean {
+        val before = synchronized(downloadQueue) { cancels }
+        val open = items()
+        synchronized(downloadQueue) {
+            if (cancels != before) return false
+            downloadQueue.enqueue(open)
+        }
         return open.isNotEmpty()
     }
 
@@ -461,6 +493,11 @@ class MusicRepository(
 
     fun hasUnfinishedDownloads(): Boolean =
         api.isConfigured() && !sessionExpired.value && wantedDownloads.all().isNotEmpty()
+
+    /** Keeping all songs was interrupted before it was through. */
+    fun hasUnfinishedKeeping(): Boolean =
+        api.isConfigured() && !sessionExpired.value && prefs.keepAll && !isKeepAllPaused &&
+            (isKeepAllOpen || downloads.value.isActive)
 
     /**
      * Goes on with unfinished downloads and returns once nothing is transferred any more. True when
@@ -655,7 +692,7 @@ class MusicRepository(
     private suspend fun uploadNewSongs(ownLibraries: List<LibraryRecordDto>) {
         val waiting = newSongs.all()
         if (waiting.isEmpty() || isNetworkMetered()) return
-        val songs = if (ownLibraries.isEmpty()) emptyList() else dao.getTracksByIds(waiting.toList())
+        val songs = if (ownLibraries.isEmpty()) emptyList() else waiting.chunked(MAX_SQL_IDS).flatMap { dao.getTracksByIds(it) }
         // The server can have got the song in another way by now.
         val open = songs.filter { it.twinId == null && it.missingSince == null }
         newSongs.remove(waiting - open.mapTo(HashSet()) { it.id })
@@ -725,14 +762,15 @@ class MusicRepository(
         if (!isOn) return cancelDownloads()
         isKeepAllPaused = false
         isStorageReported = false
-        if (isNetworkMetered()) report(WAITING_FOR_WIFI, isError = false)
+        if (isNetworkMetered()) report(WaitingForWifiException().readableMessage(), isError = false)
         appScope.launch {
             if (songsToKeep().isNotEmpty()) downloadsRequested.set(true)
             if (resumeDownloads()) TransferJobService.schedule(context)
         }
     }
 
-    fun cancelDownloads() {
+    fun cancelDownloads() = synchronized(downloadQueue) {
+        cancels++
         isKeepAllPaused = true
         downloadsRequested.set(false)
         wantedDownloads.clear()
@@ -1030,7 +1068,7 @@ class MusicRepository(
         private const val CREATE_TIMEOUT_MS = 5_000L
         private const val REFRESH_MS = 30_000L
         private const val REFRESH_METERED_MS = 15 * 60_000L
-        private const val WAITING_FOR_WIFI = "Waiting for Wi-Fi"
+        private const val DOWNLOADING_LIST_MS = 500L
         private const val MAX_UNMATCHED_LISTED = 200
         private const val MAX_PLAYLIST_BYTES = 1024 * 1024
 

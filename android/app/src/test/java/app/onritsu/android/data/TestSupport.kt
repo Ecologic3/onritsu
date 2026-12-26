@@ -77,6 +77,7 @@ class FakeServer : Interceptor {
     val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
     var token: String? = "token"
     var reachable = true
+    var contentType = "application/json"
     var apiVersion = OnritsuApiClient.API_VERSION
     var minAppApiVersion = OnritsuApiClient.API_VERSION
 
@@ -127,7 +128,7 @@ class FakeServer : Interceptor {
             .protocol(Protocol.HTTP_1_1)
             .code(code)
             .message("")
-            .body(body.toResponseBody("application/json".toMediaType()))
+            .body(body.toResponseBody(contentType.toMediaType()))
             .build()
     }
 

@@ -1,5 +1,6 @@
 package app.onritsu.android.data.api
 
+import app.onritsu.android.data.serverErrorText
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -502,6 +503,8 @@ class OnritsuApiClient(
             httpClient.executeCancellable(Request.Builder().url(url).get().build()) { res ->
                 requireSuccess(res)
                 val body = res.body ?: throw IOException("Empty download body")
+                // The login page of a public Wi-Fi.
+                if (body.contentType()?.type == "text") throw IOException(serverErrorText("bad_response"))
                 checkSize(body.contentLength())
                 tmp.outputStream().use { out -> body.byteStream().copyTo(out) }
             }

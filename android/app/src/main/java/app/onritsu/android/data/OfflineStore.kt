@@ -23,6 +23,8 @@ class OfflineStore(
         val current = track.offlinePath?.let { File(it) }
         if (!hasCurrentAudio(track)) {
             val dest = File(audioDir, "$remoteId.${track.format.ifBlank { "opus" }}")
+            // Known before the server is asked.
+            if (!hasRoomFor(audioDir.usableSpace, track.fileSize)) throw StorageFullException()
             api.downloadFile(api.fileUrl(remoteId), dest) { length ->
                 val needed = if (length > 0L) length else track.fileSize
                 if (!hasRoomFor(audioDir.usableSpace, needed)) throw StorageFullException()

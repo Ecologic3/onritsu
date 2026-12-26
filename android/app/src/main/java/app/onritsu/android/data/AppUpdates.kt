@@ -28,7 +28,8 @@ import java.io.IOException
 
 /**
  * New versions of the app, for builds that no store updates. Those have the address of the latest
- * release in [BuildConfig.UPDATES_FROM], in the form of the GitHub API. Others have none of this.
+ * release in [BuildConfig.UPDATES_FROM], in the form of the GitHub API. Test versions have the one
+ * of a list with the newest first, as the latest release is never a test version. Others have none of this.
  */
 class AppUpdates(
     private val context: Context,
@@ -66,7 +67,9 @@ class AppUpdates(
     /** Returns a newer version, with its file if [download] is set. */
     suspend fun look(download: Boolean): String? = mutex.withLock {
         withContext(Dispatchers.IO) {
-            val release = json.decodeFromString<Release>(get(feed) { it.string() })
+            val answer = get(feed) { it.string() }.trim()
+            val release = json.decodeFromString<List<Release>>(if (answer.startsWith("[")) answer else "[$answer]").firstOrNull()
+                ?: return@withContext null
             val version = release.tag.removePrefix("v").takeIf { isNewer(it, running) }
             _available.value = version
             val old = context.cacheDir.listFiles { file -> file.name.startsWith("update-") && (version == null || file != file(version)) }

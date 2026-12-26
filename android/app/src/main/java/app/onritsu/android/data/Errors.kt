@@ -14,6 +14,8 @@ class UserMessageException(message: String) : Exception(message)
 
 class StorageFullException : IOException("Not enough storage")
 
+class WaitingForWifiException : Exception("Waiting for Wi-Fi")
+
 /** Like [runCatching], but lets coroutine cancellation through. */
 inline fun <T> resultOf(block: () -> T): Result<T> =
     try {
@@ -75,6 +77,7 @@ internal val ERROR_TEXTS = mapOf(
     "unreadable_audio" to "Not readable as audio",
     "unsupported_cover_format" to "Cover image not supported",
     "unsupported_format" to "Unsupported format",
+    "upload_write_failed" to "Not enough storage or no write access",
     "username_taken" to "Username taken",
     "write_failed" to "Could not be saved",
 )

@@ -44,9 +44,11 @@ class ImportedFiles(private val context: Context, private val dir: File) {
         }
     }
 
-    /** Copies that an import or a tag edit left behind when the app was killed. */
+    /** What an import, a tag edit or a fetched song left behind when the app was killed. */
     fun deleteLeftovers() {
-        dir.listFiles()?.forEach { if (it.name.startsWith(".") && it.lastModified() < startedAt) it.delete() }
+        dir.walk().filter { it.isFile && it.name.startsWith(".") && it.lastModified() < startedAt }.toList().forEach { it.delete() }
+        context.cacheDir.listFiles { file -> TEMPORARY.any { file.name.startsWith(it) } && file.lastModified() < startedAt }
+            ?.forEach { it.deleteRecursively() }
     }
 
     private fun sameContent(a: File, b: File): Boolean {
@@ -63,6 +65,8 @@ class ImportedFiles(private val context: Context, private val dir: File) {
     }
 
     companion object {
+        /** Folders of the tag editor and of songs that are being fetched. */
+        private val TEMPORARY = listOf("tags_", "fetch_")
         private val EXTENSION_BY_TYPE = mapOf(
             "audio/mpeg" to "mp3",
             "audio/mp3" to "mp3",

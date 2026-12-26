@@ -104,7 +104,13 @@ class SongStore(
         private const val MAX_COVER = 1000
         private const val MAX_NAME = 100
 
-        internal fun safeName(name: String): String =
-            name.replace(Regex("""[/\\:*?"<>|\p{Cntrl}]"""), "_").take(MAX_NAME).trim('.', ' ').ifEmpty { "_" }
+        /** Of the 255 that fit, the rest is for the extension and a number. */
+        private const val MAX_NAME_BYTES = 200
+
+        internal fun safeName(name: String): String {
+            var short = name.replace(Regex("""[/\\:*?"<>|\p{Cntrl}]"""), "_").take(MAX_NAME)
+            while (short.toByteArray().size > MAX_NAME_BYTES || short.lastOrNull()?.isHighSurrogate() == true) short = short.dropLast(1)
+            return short.trim('.', ' ').ifEmpty { "_" }
+        }
     }
 }

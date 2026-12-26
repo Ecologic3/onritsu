@@ -266,13 +266,16 @@ class ServerSync(
         unavailableLibraries: Set<String>,
     ): List<String> {
         val listed = dtos.mapTo(HashSet()) { it.id }
+        var isReachable = true
         return dao.getTracksBySourceWithMissing("remote").filter { row ->
             val remoteId = row.remoteId
             when {
                 remoteId == null -> true
                 remoteId in listed || row.libraryId in unavailableLibraries -> false
                 row.offlinePath.isNullOrBlank() -> true
-                else -> resultOf { !api.trackExists(remoteId) }.getOrDefault(false)
+                else -> isReachable && resultOf { !api.trackExists(remoteId) }
+                    .onFailure { if (it.isTransient()) isReachable = false }
+                    .getOrDefault(false)
             }
         }.map { it.id }
     }
