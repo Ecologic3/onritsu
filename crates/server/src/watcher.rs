@@ -107,6 +107,8 @@ fn is_relevant_path(kind: EventKind, root: &Path, path: &Path) -> bool {
         EventKind::Create(CreateKind::Folder)
         | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any | RemoveKind::Other)
         | EventKind::Modify(ModifyKind::Name(_)) => true,
+        // Windows also reports the folder around a change. What is in it has an event of its own.
+        EventKind::Modify(_) => AudioFormat::from_path(path).is_some(),
         _ => AudioFormat::from_path(path).is_some() || path.is_dir(),
     }
 }
