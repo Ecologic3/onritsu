@@ -25,7 +25,8 @@ object DiscordPresence {
     private const val CONN = "com.discord.socialsdk.rpc.IDiscordRpcConnection"
     private const val CB = "com.discord.socialsdk.rpc.IDiscordRpcCallback"
     private const val APP_NAME = "Onritsu"
-    private const val FALLBACK_ART = "music"
+    /** Discord on phones shows the pictures of an application only by their address, not by name. */
+    internal const val FALLBACK_ART = "https://cdn.discordapp.com/app-assets/$APP_ID/1585321182960422912.png"
 
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
@@ -238,9 +239,9 @@ object DiscordPresence {
             activity.put("timestamps", JSONObject().put("start", start).put("end", end))
         }
 
-        val assets = JSONObject()
-            .put("large_image", w.coverUrl ?: FALLBACK_ART)
-            .put("large_text", clampDiscordText(w.album?.takeIf { it.isNotBlank() } ?: w.title, APP_NAME))
+        val assets = JSONObject().put("large_image", w.coverUrl ?: FALLBACK_ART)
+        // Shown as a third line below title and artist.
+        w.album?.takeIf { it.isNotBlank() }?.let { assets.put("large_text", clampDiscordText(it, APP_NAME)) }
         activity.put("assets", assets)
         return activity
     }

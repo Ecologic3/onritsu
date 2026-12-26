@@ -65,7 +65,7 @@ class DiscordCoverTest : PlayerHarness() {
         playback.playList(listOf(found))
         waitFor("the asset") { shown.last()?.getString("details") == "Title found" }
         repeat(20) { advance(20) }
-        assertEquals("music", covers().last())
+        assertEquals(DiscordPresence.FALLBACK_ART, covers().last())
 
         app.repository.prefs.discordCovers = true
         playback.onDiscordRpcSettingsChanged()
@@ -73,7 +73,7 @@ class DiscordCoverTest : PlayerHarness() {
 
         app.repository.prefs.discordCovers = false
         playback.onDiscordRpcSettingsChanged()
-        waitFor("the asset again") { covers().last() == "music" }
+        waitFor("the own picture again") { covers().last() == DiscordPresence.FALLBACK_ART }
 
         playback.togglePlayPause()
         waitFor("a cleared status") { shown.last() == null }
