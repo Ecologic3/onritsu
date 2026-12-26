@@ -980,12 +980,16 @@ fn scan_root(
                 continue;
             }
         };
-        let cover_hash = meta.cover.take().and_then(|cover| {
-            persist_cover(cache_dir, &cover).unwrap_or_else(|err| {
+        let cover_hash = match meta.cover.take().map(|cover| persist_cover(cache_dir, &cover)) {
+            None => None,
+            Some(Ok(hash)) => hash,
+            // Stored without its cover, the song would never get it back.
+            Some(Err(err)) if err.kind() == ErrorKind::StorageFull => return Err(err.into()),
+            Some(Err(err)) => {
                 tracing::warn!("Failed caching cover for '{}': {err}", file.rel_path);
                 None
-            })
-        });
+            }
+        };
         if unchanged.is_some() {
             continue;
         }

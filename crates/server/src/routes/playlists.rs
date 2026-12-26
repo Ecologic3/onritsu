@@ -279,7 +279,7 @@ pub async fn get_playlist(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let meta: Option<(String, String, i64, i64, i64)> = c
             .query_row(
                 "SELECT id, name, sort_order, created_at, updated_at
@@ -313,7 +313,7 @@ pub async fn get_playlist(
             updated_at,
         };
         Ok(Some((summary, tracks)))
-    });
+    }).await;
     let res = res.and_then(|found| match found {
         Some((summary, mut tracks)) => {
             add_artists(&state, &user, &mut tracks)?;
@@ -1036,7 +1036,7 @@ pub async fn list_smart_playlists(State(state): State<AppState>, user: AuthUser)
             .into_response();
     }
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         SMART_PLAYLISTS
             .iter()
             .map(|&(kind, name, description)| {
@@ -1053,7 +1053,7 @@ pub async fn list_smart_playlists(State(state): State<AppState>, user: AuthUser)
                 })
             })
             .collect::<rusqlite::Result<Vec<_>>>()
-    });
+    }).await;
 
     match res {
         Ok(smart) => (
@@ -1078,11 +1078,11 @@ pub async fn get_smart_playlist(
             .into_response();
     };
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let mut stmt = c.prepare(&format!("SELECT {TRACK_COLUMNS} {}", smart_playlist_source(kind)))?;
         let rows = stmt.query_map(params![user.id], row_to_track_with_user)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
-    });
+    }).await;
     let res = res.and_then(|mut tracks| add_artists(&state, &user, &mut tracks).map(|()| tracks));
 
     match res {

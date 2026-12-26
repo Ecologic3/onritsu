@@ -475,8 +475,9 @@ impl LibraryWatcher {
                 vec![root.to_path_buf()]
             }
             Err(err) => {
+                // The disk with the database is full, for example.
                 tracing::warn!("Scan of '{}' failed: {err}", root.display());
-                Vec::new()
+                vec![root.to_path_buf()]
             }
         };
         if let Some(lib) = self.libraries.get_mut(id) {
@@ -783,6 +784,23 @@ mod tests {
         assert_eq!(w.scans_while_idle(), 0);
         add(&locked.join("c.wav"));
         w.wait_for_paths(&["A/a.wav", "Locked/b.wav", "Locked/c.wav", "Z/y.wav", "Z/z.wav"]);
+    }
+
+    #[test]
+    fn a_scan_that_failed_is_repeated() {
+        let root = tempdir().unwrap();
+        let w = Running::start(&[root.path()]);
+        w.wait_for("first scan", |w| w.scans() == 1);
+        w.db.with_conn(|c| {
+            c.execute_batch("CREATE TRIGGER full BEFORE INSERT ON tracks BEGIN SELECT RAISE(ABORT, 'disk is full'); END")
+        })
+        .unwrap();
+        add(&root.path().join("a.wav"));
+        w.wait_for("failed scan", |w| w.scans() >= 2);
+        assert!(w.tracks().is_empty());
+        w.db.with_conn(|c| c.execute_batch("DROP TRIGGER full")).unwrap();
+        w.wait_for_paths(&["a.wav"]);
+        assert_eq!(w.scans_while_idle(), 0);
     }
 
     #[test]

@@ -26,8 +26,9 @@ use std::task::{self, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-/// The latest release as the GitHub API describes it. Set by the release workflow: a server someone
-/// built from source is never replaced.
+/// The latest release as the GitHub API describes it, or a list with the newest one first, which
+/// test versions use. Set by the release workflow: a server someone built from source is never
+/// replaced.
 fn feed() -> Option<&'static str> {
     option_env!("ONRITSU_UPDATES_FROM").filter(|url| !url.is_empty())
 }
@@ -157,6 +158,13 @@ impl State {
     }
 }
 
+/// Says nothing about the new version, so it is tried again later.
+fn is_disk_full(err: &anyhow::Error) -> bool {
+    // SQLite, this program and the new one each have their own words for it.
+    let text = format!("{err:#}");
+    ["disk is full", "No space left", "quota exceeded"].iter().any(|t| text.contains(t))
+}
+
 fn update_dir(config: &Config) -> PathBuf {
     config.data_dir.join("update")
 }
@@ -196,10 +204,15 @@ fn was_started_by_another() -> bool {
     std::env::var_os(STARTED_FROM).is_some()
 }
 
+/// Whether this program passes on to downloaded versions.
+fn is_first(config: &Config) -> bool {
+    feed().is_some() && config.auto_update && !was_started_by_another()
+}
+
 /// Continues as the downloaded version if there is a newer one that works. Called before anything
 /// is opened. Returns if this is the version to run.
 pub fn enter(config: &Config) {
-    if feed().is_none() || !config.auto_update || was_started_by_another() {
+    if !is_first(config) {
         return;
     }
     let dir = update_dir(config);
@@ -208,15 +221,35 @@ pub fn enter(config: &Config) {
     }
 }
 
+/// Runs a command in the version that the server runs as. The database may be too new for this one.
+/// Returns if this is the version to run.
+pub fn enter_command(config: &Config, args: &[String]) {
+    let dir = update_dir(config);
+    if is_first(config)
+        && let Some(version) = active(&dir, RUNNING)
+    {
+        let err = start(&dir, &version, args);
+        tracing::error!("Version {version} could not be started: {err}");
+    }
+}
+
 fn start_newest(dir: &Path, db: &Path) -> anyhow::Result<()> {
-    while let Some(version) = choose(dir, db, RUNNING)? {
-        let from = std::env::current_exe().unwrap_or_else(|_| PROGRAM.into());
-        // Only returns if it could not be started.
-        let err = run_in_place(Command::new(program(dir, &version)).env(STARTED_FROM, from));
+    loop {
+        let chosen = choose(dir, db, RUNNING).unwrap_or_else(|err| {
+            tracing::error!("Update was not started: {err:#}");
+            active(dir, RUNNING)
+        });
+        let Some(version) = chosen else { return Ok(()) };
+        let err = start(dir, &version, &[]);
         tracing::error!("Version {version} could not be started: {err}");
         State::read(dir).give_up(dir)?;
     }
-    Ok(())
+}
+
+/// Only returns if it did not work.
+fn start(dir: &Path, version: &str, args: &[String]) -> std::io::Error {
+    let from = std::env::current_exe().unwrap_or_else(|_| PROGRAM.into());
+    run_in_place(Command::new(program(dir, version)).args(args).env(STARTED_FROM, from))
 }
 
 /// Stops this process and starts the program it came from, which finds the new version.
@@ -240,6 +273,13 @@ fn make_executable(file: &std::fs::File) -> std::io::Result<()> {
     #[cfg(unix)]
     file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     file.sync_all()
+}
+
+/// The downloaded version that had the database last, if it is newer than `running`.
+fn active(dir: &Path, running: &str) -> Option<String> {
+    let State { installed, previous, .. } = State::read(dir);
+    let version = installed.filter(|i| i.works || i.starts > 0).map(|i| i.version).or(previous)?;
+    (is_newer(&version, running) && program(dir, &version).is_file()).then_some(version)
 }
 
 /// The downloaded version to run instead of `running`.
@@ -280,7 +320,9 @@ fn copy_database(from: &Path, to: &Path) -> anyhow::Result<()> {
 }
 
 fn restore(backup: &Path, db: &Path) -> anyhow::Result<()> {
-    ensure!(backup.is_file(), "{} is gone", backup.display());
+    if !backup.is_file() {
+        return Ok(()); // It came back already, but the server was stopped before it was noted.
+    }
     for ending in ["-wal", "-shm"] {
         let mut path = db.as_os_str().to_owned();
         path.push(ending);
@@ -313,12 +355,13 @@ pub fn spawn_updater(state: &AppState) {
     }
     let (dir, db_path) = (update_dir(&state.config), state.config.db_path());
     let (db, updates) = (state.db.clone(), state.updates.clone());
+    let first_check = first_check(&dir, RUNNING);
     tokio::spawn(async move {
         tokio::time::sleep(PROVEN_AFTER).await;
         if was_started_by_another() {
             prove(&dir);
         }
-        tokio::time::sleep(FIRST_CHECK - PROVEN_AFTER).await;
+        tokio::time::sleep(first_check - PROVEN_AFTER).await;
         loop {
             match install(feed, &dir, &db_path, RUNNING, &updates).await {
                 Ok(Some(version)) => {
@@ -337,6 +380,15 @@ pub fn spawn_updater(state: &AppState) {
             tokio::time::sleep(CHECK_EVERY + spread).await;
         }
     });
+}
+
+/// A version that is ready but does not run could not be started just now, because the disk is full
+/// for example. Another restart right away would not help.
+fn first_check(dir: &Path, running: &str) -> Duration {
+    match State::read(dir).installed {
+        Some(installed) if is_newer(&installed.version, running) => CHECK_EVERY,
+        _ => FIRST_CHECK,
+    }
 }
 
 fn prove(dir: &Path) {
@@ -362,6 +414,13 @@ struct Release {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Feed {
+    List(Vec<Release>),
+    Latest(Release),
+}
+
+#[derive(Deserialize)]
 struct Asset {
     name: String,
     browser_download_url: String,
@@ -381,7 +440,14 @@ async fn install(feed: &str, dir: &Path, db: &Path, running: &str, updates: &Upd
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
         .build()?;
-    let release: Release = client.get(feed).send().await?.error_for_status()?.json().await?;
+    let newest = match client.get(feed).send().await?.error_for_status()?.json().await? {
+        Feed::List(releases) => releases.into_iter().next(),
+        Feed::Latest(release) => Some(release),
+    };
+    let Some(release) = newest else {
+        updates.set_waiting(None);
+        return Ok(None);
+    };
     let version = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name).to_string();
     if !is_newer(&version, running) {
         updates.set_waiting(None);
@@ -392,10 +458,11 @@ async fn install(feed: &str, dir: &Path, db: &Path, running: &str, updates: &Upd
     if state.refused.as_ref() == Some(&version) {
         return Ok(None);
     }
-    let installed = state.installed.as_ref().map(|i| i.version.clone());
-    if installed.as_ref() == Some(&version) && program(dir, &version).is_file() {
+    if state.installed.as_ref().is_some_and(|i| i.version == version) && program(dir, &version).is_file() {
         return Ok(Some(version));
     }
+    // One that never worked is not what to go back to.
+    let working = state.installed.filter(|i| i.works).map(|i| i.version).or(state.previous);
 
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { std::env::consts::ARCH };
     let name = format!("{PROGRAM}-{version}-linux-{arch}.tar.gz");
@@ -407,19 +474,32 @@ async fn install(feed: &str, dir: &Path, db: &Path, running: &str, updates: &Upd
         .with_context(|| format!("no checksum for {name}"))?;
 
     std::fs::create_dir_all(dir)?;
-    remove_others(dir, installed.as_deref());
+    let before = State {
+        installed: working.clone().map(|version| Installed { version, starts: 0, works: true }),
+        previous: None,
+        refused: state.refused,
+    };
+    before.write(dir)?;
+    remove_others(dir, working.as_deref());
     let archive = dir.join("download.tar.gz");
-    download(&client, release.url(&name)?, &archive, expected).await?;
+    if let Err(err) = download(&client, release.url(&name)?, &archive, expected).await {
+        // A full disk stays full otherwise.
+        let _ = std::fs::remove_file(&archive);
+        return Err(err);
+    }
     let (dir, db, new) = (dir.to_path_buf(), db.to_path_buf(), version.clone());
     tokio::task::spawn_blocking(move || {
         let tried = unpack(&archive, &dir, &new).and_then(|()| try_out(&dir, &db, &new));
         let _ = std::fs::remove_file(&archive);
         if let Err(err) = tried {
-            remove_others(&dir, installed.as_deref());
-            State { refused: Some(new.clone()), ..state }.write(&dir)?;
+            remove_others(&dir, working.as_deref());
+            if is_disk_full(&err) {
+                return Err(err);
+            }
+            State { refused: Some(new.clone()), ..before }.write(&dir)?;
             return Err(err.context(format!("version {new} does not run here")));
         }
-        State { installed: Some(Installed { version: new, starts: 0, works: false }), previous: installed, refused: None }.write(&dir)
+        State { installed: Some(Installed { version: new, starts: 0, works: false }), previous: working, refused: None }.write(&dir)
     })
     .await??;
     Ok(Some(version))
@@ -504,8 +584,11 @@ mod tests {
             { "name": "SHA256SUMS", "browser_download_url": format!("{base}/sums") },
             { "name": name, "browser_download_url": format!("{base}/archive") },
         ]});
+        let list = serde_json::json!([latest, { "tag_name": "v9.9.9", "assets": [] }]);
         let app = Router::new()
             .route("/latest", get(move || async move { axum::Json(latest) }))
+            .route("/list", get(move || async move { axum::Json(list) }))
+            .route("/empty", get(async || axum::Json(serde_json::json!([]))))
             .route("/sums", get(move || async move { sums }))
             .route("/archive", get(move || async move { archive }));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -612,6 +695,7 @@ mod tests {
         assert!(install(&damaged, &dir, &db, "1.0.0", &updates).await.unwrap_err().to_string().contains("damaged"));
         // A broken download is tried again later.
         assert_eq!(State::read(&dir).refused, None);
+        assert!(!dir.join("download.tar.gz").exists());
 
         for (version, script) in [("1.1.1", script("1.0.9")), ("1.1.2", "#!/bin/sh\n[ \"$1\" = version ] && echo 'onritsu-server 1.1.2'\n".into())] {
             let feed = release(version, &script, false).await;
@@ -619,6 +703,75 @@ mod tests {
             assert_eq!(State::read(&dir).refused.as_deref(), Some(version));
             assert_eq!(choose(&dir, &db, "1.0.0").unwrap(), None);
         }
+    }
+
+    #[tokio::test]
+    async fn test_versions_are_found_in_a_list() {
+        let (_data, dir, db) = server();
+        let updates = Updates::default();
+        let feed = release("1.1.0-alpha.2", &script("1.1.0-alpha.2"), false).await;
+        let empty = feed.replace("/latest", "/empty");
+        assert_eq!(install(&empty, &dir, &db, "1.1.0-alpha.1", &updates).await.unwrap(), None);
+        let list = feed.replace("/latest", "/list");
+        assert_eq!(install(&list, &dir, &db, "1.1.0", &updates).await.unwrap(), None);
+        assert_eq!(updates.waiting(), None);
+        let found = install(&list, &dir, &db, "1.1.0-alpha.1", &updates).await.unwrap();
+        assert_eq!(found.as_deref(), Some("1.1.0-alpha.2"));
+    }
+
+    #[tokio::test]
+    async fn a_full_disk_is_no_reason_to_refuse_a_version() {
+        let (_data, dir, db) = server();
+        let updates = Updates::default();
+        let full = "#!/bin/sh\n[ \"$1\" = version ] && echo 'onritsu-server 1.1.0' && exit\necho 'Error: database or disk is full' >&2\nexit 1\n";
+        let feed = release("1.1.0", full, false).await;
+        assert!(install(&feed, &dir, &db, "1.0.0", &updates).await.is_err());
+        assert_eq!(State::read(&dir), State::default());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only state.json is left");
+        let feed = release("1.1.0", &script("1.1.0"), false).await;
+        assert_eq!(install(&feed, &dir, &db, "1.0.0", &updates).await.unwrap().as_deref(), Some("1.1.0"));
+    }
+
+    #[tokio::test]
+    async fn commands_and_failed_updates_use_the_version_that_has_the_database() {
+        let (_data, dir, db) = server();
+        let updates = Updates::default();
+        let get = async |version: &str, running: &str| {
+            let feed = release(version, &script(version), false).await;
+            install(&feed, &dir, &db, running, &updates).await.unwrap().unwrap()
+        };
+        assert_eq!(active(&dir, "1.0.0"), None);
+        get("1.1.0", "1.0.0").await;
+        // It has not touched the database yet.
+        assert_eq!(active(&dir, "1.0.0"), None);
+        choose(&dir, &db, "1.0.0").unwrap();
+        assert_eq!(active(&dir, "1.0.0").as_deref(), Some("1.1.0"));
+        prove(&dir);
+        assert_eq!(active(&dir, "1.0.0").as_deref(), Some("1.1.0"));
+        assert_eq!(active(&dir, "1.1.0"), None);
+        assert_eq!(first_check(&dir, "1.1.0"), FIRST_CHECK);
+
+        // No room for the copy of the database: the version before goes on, and there is no restart
+        // every minute.
+        get("1.2.0", "1.1.0").await;
+        std::fs::create_dir(backup(&dir, "1.2.0")).unwrap();
+        assert!(choose(&dir, &db, "1.0.0").is_err());
+        assert_eq!(active(&dir, "1.0.0").as_deref(), Some("1.1.0"));
+        assert_eq!(first_check(&dir, "1.1.0"), CHECK_EVERY);
+
+        // The next version replaces the one that never ran, not the one that works.
+        std::fs::remove_dir(backup(&dir, "1.2.0")).unwrap();
+        get("1.3.0", "1.1.0").await;
+        assert!(program(&dir, "1.1.0").is_file() && !program(&dir, "1.2.0").exists());
+        for _ in 0..MAX_STARTS {
+            assert_eq!(choose(&dir, &db, "1.0.0").unwrap().as_deref(), Some("1.3.0"));
+            assert_eq!(active(&dir, "1.0.0").as_deref(), Some("1.3.0"));
+        }
+        // The server was killed after the database came back.
+        restore(&backup(&dir, "1.3.0"), &db).unwrap();
+        assert_eq!(choose(&dir, &db, "1.0.0").unwrap().as_deref(), Some("1.1.0"));
+        assert_eq!(active(&dir, "1.0.0").as_deref(), Some("1.1.0"));
+        assert_eq!(State::read(&dir).refused.as_deref(), Some("1.3.0"));
     }
 
     #[tokio::test]

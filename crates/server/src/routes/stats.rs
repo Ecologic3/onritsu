@@ -228,7 +228,7 @@ pub async fn get_stats(
         vec!["?"; allowed_libs.len()].join(", ")
     );
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let mut base_values: Vec<rusqlite::types::Value> =
             vec![user.id.clone().into(), since.into(), (now + DAY_SECS).into()];
         base_values.extend(allowed_libs.iter().cloned().map(Into::into));
@@ -320,7 +320,7 @@ pub async fn get_stats(
             "top_artists": top_artists,
             "daily": daily,
         }))
-    });
+    }).await;
 
     match res {
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),

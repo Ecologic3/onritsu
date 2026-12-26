@@ -321,7 +321,13 @@ async fn stage_field(field: &mut Field<'_>, dest: &StdPath) -> Result<(), (&'sta
             Err(err) => return Err((multipart_error_code(&err), true)),
         }
     }
-    out.sync_all().await.map_err(write_failed)
+    finish_file(out).await.map_err(write_failed)
+}
+
+/// Writes happen in the background, and `sync_all` alone does not tell that the last one failed.
+async fn finish_file(mut file: tokio::fs::File) -> std::io::Result<()> {
+    file.flush().await?;
+    file.sync_all().await
 }
 
 fn same_content(a: &StdPath, b: &StdPath) -> std::io::Result<bool> {
@@ -948,6 +954,15 @@ mod tests {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
         let (status, _) = s.call(&s.token, "PATCH", &patch, Some(json!({ "cover_base64": png, "cover_mime": "image/png" }))).await;
         assert_eq!((status, cover_url().await), (StatusCode::OK, Value::Null));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_disk_that_is_full_at_the_last_byte_is_noticed() {
+        let mut file = tokio::fs::File::create("/dev/full").await.unwrap();
+        file.write_all(b"the end of a song").await.unwrap();
+        let err = finish_file(file).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::StorageFull);
     }
 
     #[tokio::test]

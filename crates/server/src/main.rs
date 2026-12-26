@@ -1,4 +1,5 @@
 use anyhow::Context;
+use axum::serve::ListenerExt;
 use onritsu_server::analysis::{spawn_analysis_worker, stop_ffmpeg};
 use onritsu_server::auth::{LoginGuard, reset_password, spawn_session_cleanup};
 use onritsu_server::config::Config;
@@ -32,6 +33,10 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
+        // `check-database` is how a server tries the very program it calls.
+        if ["reset-password", "migrate-legacy", "version", "--version", "-V"].contains(&args[0].as_str()) {
+            update::enter_command(&config, &args);
+        }
         return run_command(&config, &args.iter().map(String::as_str).collect::<Vec<_>>());
     }
     for dir in [config.data_dir.clone(), config.cache_dir()] {
@@ -65,7 +70,10 @@ async fn main() -> anyhow::Result<()> {
     update::spawn_updater(&state);
 
     let app = build_app(state);
-    let listener = TcpListener::bind(bind_addr).await?;
+    // Otherwise the last part of a short answer waits 40 ms for the client.
+    let listener = TcpListener::bind(bind_addr).await?.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     tracing::info!("onritsu-server listening on http://{bind_addr}");
 
     let (stopping_tx, stopping_rx) = oneshot::channel::<()>();

@@ -190,7 +190,7 @@ pub async fn list_tracks(
     let limit = query.limit.unwrap_or(5000).clamp(1, 10000);
     let offset = query.offset.unwrap_or(0).max(0);
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let mut sql = String::from(TRACK_SELECT_USER);
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<rusqlite::types::Value> =
@@ -268,7 +268,7 @@ pub async fn list_tracks(
         let mut stmt = c.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), row_to_track_with_user)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
-    });
+    }).await;
     let res = res.and_then(|mut tracks| add_artists(&state, &user, &mut tracks).map(|()| tracks));
 
     match res {
@@ -775,7 +775,7 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
             .into_response();
     }
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let artists = Artists::of_libraries(c, &allowed_libs)?;
         let sql = format!(
             "SELECT artist, COALESCE(album, ''), id, cover_hash FROM tracks
@@ -819,7 +819,7 @@ pub async fn list_artists(State(state): State<AppState>, user: AuthUser) -> impl
             .collect();
         list.sort_by_cached_key(|artist| (artist.name.to_ascii_lowercase(), artist.name.clone()));
         Ok(list)
-    });
+    }).await;
 
     match res {
         Ok(artists) => (StatusCode::OK, Json(serde_json::json!({ "artists": artists }))).into_response(),
@@ -840,7 +840,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
             .into_response();
     }
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let sql = format!(
             "SELECT a.album_name, a.display_artist, a.year, a.track_count, a.total_duration_ms,
                     a.cover_track_id, a.is_singles, c.cover_hash
@@ -875,7 +875,7 @@ pub async fn list_albums(State(state): State<AppState>, user: AuthUser) -> impl 
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
-    });
+    }).await;
 
     match res {
         Ok(albums) => (StatusCode::OK, Json(serde_json::json!({ "albums": albums }))).into_response(),
@@ -911,7 +911,7 @@ pub async fn list_folders(
             .into_response();
     }
 
-    let res = state.db.with_conn(|c| {
+    let res = state.db.read(|c| {
         let mut scope = format!(
             "t.missing_since IS NULL AND t.library_id IN ({})",
             in_clause(allowed_libs.len())
@@ -966,7 +966,7 @@ pub async fn list_folders(
             .query_map(params_from_iter(values), row_to_track_with_user)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((folders, tracks))
-    });
+    }).await;
     let res = res.and_then(|(folders, mut tracks)| {
         add_artists(&state, &user, &mut tracks)?;
         Ok((folders, tracks))

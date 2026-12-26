@@ -72,6 +72,18 @@ fn parse_trusted_proxies(raw: &str) -> anyhow::Result<Vec<ProxyNet>> {
         .collect()
 }
 
+fn parse_bind(raw: &str) -> anyhow::Result<SocketAddr> {
+    raw.trim().parse().map_err(|_| anyhow::anyhow!("ONRITSU_BIND: '{raw}' is not an IP address with a port"))
+}
+
+fn parse_cache_mb(raw: &str) -> Option<u64> {
+    let mb = raw.trim().parse::<u64>().ok();
+    if mb.is_none() {
+        tracing::warn!("ONRITSU_TRANSCODE_CACHE_MB '{raw}' ignored: it must be a whole number");
+    }
+    mb.map(|mb| mb.max(64))
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind_addr: SocketAddr,
@@ -86,8 +98,7 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
-        let bind_raw = std::env::var("ONRITSU_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
-        let bind_addr: SocketAddr = bind_raw.parse()?;
+        let bind_addr = parse_bind(&std::env::var("ONRITSU_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()))?;
         let data_dir = PathBuf::from(
             std::env::var("ONRITSU_DATA_DIR").unwrap_or_else(|_| "./data".into()),
         );
@@ -108,8 +119,8 @@ impl Config {
             });
         let transcode_cache_mb = std::env::var("ONRITSU_TRANSCODE_CACHE_MB")
             .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|mb| mb.max(64))
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|s| parse_cache_mb(&s))
             .unwrap_or(DEFAULT_TRANSCODE_CACHE_MB);
         let trusted_proxies = match std::env::var("ONRITSU_TRUSTED_PROXIES") {
             Ok(raw) if !raw.trim().is_empty() => parse_trusted_proxies(&raw)
@@ -188,6 +199,19 @@ mod tests {
     fn invalid_trusted_proxies_are_rejected() {
         for raw in ["proxy.local", "10.0.0.0/33", "::1/129", "10.0.0.0/-1", "10.0.0.0/"] {
             assert!(parse_trusted_proxies(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn wrong_addresses_and_sizes_are_named() {
+        assert_eq!(parse_bind(" 0.0.0.0:8080 ").unwrap().port(), 8080);
+        for raw in ["localhost:8080", "127.0.0.1", "8080", ""] {
+            let err = parse_bind(raw).unwrap_err().to_string();
+            assert!(err.contains("ONRITSU_BIND") && err.contains(&format!("'{raw}'")), "{err}");
+        }
+        assert_eq!((parse_cache_mb("2048"), parse_cache_mb(" 5 ")), (Some(2048), Some(64)));
+        for raw in ["2 GB", "-1", "1.5"] {
+            assert_eq!(parse_cache_mb(raw), None, "{raw}");
         }
     }
 

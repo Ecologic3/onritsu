@@ -1,4 +1,4 @@
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    /// Only reads, see [`Database::read`].
+    reader: Arc<tokio::sync::Mutex<Connection>>,
 }
 
 const SCHEMA_V1: &str = r#"
@@ -224,8 +226,11 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         run_migrations(&mut conn)?;
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        reader.pragma_update(None, "busy_timeout", 5000)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            reader: Arc::new(tokio::sync::Mutex::new(reader)),
         })
     }
 
@@ -243,6 +248,15 @@ impl Database {
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
         let guard = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         f(&guard)
+    }
+
+    /// Runs `f`, which makes a long list, beside everything else: a song starts meanwhile. One list
+    /// at a time, or many of them would keep every thread of the server busy.
+    pub async fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let conn = self.reader.lock().await;
+        // All queries of one list see the same state.
+        let tx = conn.unchecked_transaction()?;
+        f(&tx)
     }
 
     /// Runs `f` inside a transaction: everything commits, or nothing does.
@@ -425,6 +439,26 @@ mod tests {
             .with_conn(|c| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get(0)))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_long_list_holds_up_nothing_else() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("onritsu.db")).unwrap();
+        let count = |c: &Connection| c.query_row("SELECT COUNT(*) FROM libraries", [], |r| r.get::<_, i64>(0));
+        let add = |id: &str| {
+            db.with_conn(|c| c.execute("INSERT INTO libraries VALUES (?1, 'Music', '/music', NULL, 1, 0)", [id])).unwrap()
+        };
+        add("a");
+        let during = db.read(|c| {
+            let before = count(c)?;
+            // On the same connection this would wait forever.
+            add("b");
+            Ok((before, count(c)?))
+        });
+        assert_eq!(during.await.unwrap(), (1, 1));
+        assert_eq!(db.read(count).await.unwrap(), 2);
+        assert!(db.read(|c| c.execute("DELETE FROM libraries", [])).await.is_err());
     }
 
     #[cfg(unix)]
