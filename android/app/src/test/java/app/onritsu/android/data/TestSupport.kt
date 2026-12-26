@@ -19,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.net.ConnectException
 import java.util.Collections
 
 /** Base of tests that need Android's own SQLite, files or content resolver. */
@@ -77,6 +78,10 @@ class FakeServer : Interceptor {
     val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
     var token: String? = "token"
     var reachable = true
+
+    /** Where the server is. Null: everywhere. */
+    var host: String? = null
+    var serverId = "server-1"
     var contentType = "application/json"
     var apiVersion = OnritsuApiClient.API_VERSION
     var minAppApiVersion = OnritsuApiClient.API_VERSION
@@ -122,6 +127,7 @@ class FakeServer : Interceptor {
         requests += key
         onRequest(key)
         if (!reachable) throw IOException("unreachable")
+        if (host != null && request.url.host != host) throw ConnectException("nobody there")
         val (code, body) = answer(key) ?: respond(request, path)
         return Response.Builder()
             .request(request)
@@ -140,7 +146,7 @@ class FakeServer : Interceptor {
         val name = Regex(""""name":"(.*?)"""").find(body)?.groupValues?.get(1).orEmpty()
         return when {
             path == "/health" -> 200 to """{"status":"ok","name":"onritsu","version":"0","api_version":$apiVersion,
-                "min_app_api_version":$minAppApiVersion,"setup_required":false}"""
+                "min_app_api_version":$minAppApiVersion,"server_id":"$serverId","setup_required":false}"""
             path == "/auth/login" -> {
                 val user = Regex(""""username":"(.*?)"""").find(body)!!.groupValues[1]
                 200 to """{"user":{"id":"u","username":"$user","role":"admin"},"token":"ons_$user"}"""

@@ -65,7 +65,7 @@ Changes sent with the session cookie from a page of another origin are 403 `fore
 
 ### System and accounts
 
-- `GET /health`: `status`, `name`, `version`, `api_version`, `min_app_api_version`, `setup_required`. No library data. The Android app compares the two numbers with its own before signing in and before every sync, and says which side is too old. `api_version` goes up when the app needs something new from the server, `min_app_api_version` when older apps stop working.
+- `GET /health`: `status`, `name`, `version`, `api_version`, `min_app_api_version`, `server_id`, `setup_required`. No library data. `server_id` is made up once and stays, so an app recognises the server at another address. The Android app compares the two numbers with its own before signing in and before every sync, and says which side is too old. `api_version` goes up when the app needs something new from the server, `min_app_api_version` when older apps stop working.
 - `GET /status`: version, schema version, track and analysis counts, cache size
 - `GET /setup/status`, `POST /setup`: first owner account and library, only while no user exists
 - `POST /auth/login`: `{username, password, mode: "cookie"|"bearer"}`. Failed attempts lock the pair of username and client address, not the username alone.

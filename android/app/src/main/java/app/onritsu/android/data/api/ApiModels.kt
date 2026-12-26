@@ -10,6 +10,7 @@ data class HealthDto(
     val version: String,
     @SerialName("api_version") val apiVersion: Int = 0,
     @SerialName("min_app_api_version") val minAppApiVersion: Int = 0,
+    @SerialName("server_id") val serverId: String? = null,
     @SerialName("setup_required") val setupRequired: Boolean = false,
 )
 

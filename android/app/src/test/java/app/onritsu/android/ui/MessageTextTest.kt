@@ -116,10 +116,14 @@ class MessageTextTest {
     }
 
     @Test
-    fun warnsAboutPlainHttpExceptOnThisDevice() {
+    fun warnsAboutPlainHttpOutsideTheOwnNetwork() {
         assertTrue(isUnencryptedUrl(" http://nas.local:8080 "))
         assertTrue(isUnencryptedUrl("http://localhost.example.com"))
-        assertFalse(isUnencryptedUrl("http://localhost:8080/"))
+        assertTrue(isUnencryptedUrl("http://172.32.0.1"))
+        assertTrue(isUnencryptedUrl("http://10.example.com"))
+        for (own in listOf("localhost:8080/", "127.0.0.1:8080", "192.168.1.5:6674", "10.0.0.7", "172.16.0.1", "100.64.0.9")) {
+            assertFalse(own, isUnencryptedUrl("http://$own"))
+        }
         assertFalse(isUnencryptedUrl("https://nas.local"))
     }
 

@@ -89,6 +89,7 @@ class MusicRepository(
     val db: OnritsuDatabase = OnritsuDatabase.get(context),
     clientBuilder: OkHttpClient.Builder = OkHttpClient.Builder(),
     songSource: SongSource? = ServiceLoader.load(SongSource::class.java, SongSource::class.java.classLoader).firstOrNull(),
+    private val findServer: suspend (id: String) -> String? = { findServer(context, it) },
 ) {
     val prefs = Prefs(context)
     val dao = db.dao()
@@ -309,8 +310,8 @@ class MusicRepository(
 
     suspend fun loginServer(serverUrl: String, username: String, password: String): Result<String> =
         resultOf {
-            api.requireCompatible(serverUrl)
-            startSession(serverUrl, api.login(serverUrl, username, password))
+            val server = api.requireCompatible(serverUrl)
+            startSession(serverUrl, server.serverId, api.login(serverUrl, username, password))
         }
 
     suspend fun registerServer(
@@ -320,19 +321,21 @@ class MusicRepository(
         password: String,
     ): Result<String> =
         resultOf {
-            api.requireCompatible(serverUrl)
-            startSession(serverUrl, api.register(serverUrl, inviteCode, username, password))
+            val server = api.requireCompatible(serverUrl)
+            startSession(serverUrl, server.serverId, api.register(serverUrl, inviteCode, username, password))
         }
 
     /** Signs in again as the same user on the same server, keeping offline downloads. */
     suspend fun reconnectServer(password: String): Result<String> =
         loginServer(prefs.serverUrl, prefs.username.orEmpty(), password)
 
-    private suspend fun startSession(serverUrl: String, res: LoginResponseDto): String {
+    private suspend fun startSession(serverUrl: String, serverId: String?, res: LoginResponseDto): String {
         val token = res.token ?: throw UserMessageException("Server did not return a token")
-        val account = "${serverUrl.trim().trimEnd('/').lowercase()}|${res.user.username.lowercase()}"
+        val account = accountOf(serverUrl, res.user.username)
         sync.changeSession {
-            if (prefs.lastAccount != null && prefs.lastAccount != account) {
+            val last = prefs.lastAccount
+            val isSameServer = serverId != null && serverId == prefs.serverId
+            if (last != null && last != account && !(isSameServer && last.substringAfterLast('|') == account.substringAfterLast('|'))) {
                 forgetServerPlaylists()
                 // What the other account has not sent yet must not count for this one.
                 dao.forgetPendingFavorites()
@@ -342,6 +345,7 @@ class MusicRepository(
                 prefs.keepAll = false
             }
             prefs.serverUrl = serverUrl
+            prefs.serverId = serverId
             prefs.bearerToken = token
             prefs.username = res.user.username
             prefs.userRole = res.user.role
@@ -350,6 +354,29 @@ class MusicRepository(
         _sessionExpired.value = false
         syncFromServer().onFailure { report("Sync failed: ${it.readableMessage()}") }
         return res.user.username
+    }
+
+    private fun accountOf(serverUrl: String, username: String): String =
+        "${serverUrl.trim().trimEnd('/').lowercase()}|${username.lowercase()}"
+
+    /**
+     * Goes on at the new address of a server in the own network. Only there: the token must not be sent
+     * to a machine that merely claims to be a server on the internet. True when there is one.
+     */
+    private suspend fun followServer(): Boolean {
+        val old = prefs.serverUrl
+        val id = prefs.serverId ?: return false
+        if (!isPrivateAddress(old) || old.startsWith("https://")) return false
+        val new = findServer(id)?.takeIf { it != old && it.startsWith("http://") && isPrivateAddress(it) } ?: return false
+        if (resultOf { api.health(new) }.getOrNull()?.serverId != id) return false
+        return sync.changeSession {
+            val isSame = prefs.serverUrl == old && prefs.serverId == id
+            if (isSame) {
+                prefs.serverUrl = new
+                prefs.lastAccount = accountOf(new, prefs.username.orEmpty())
+            }
+            isSame
+        }
     }
 
     /**
@@ -447,7 +474,12 @@ class MusicRepository(
             }
     }
 
-    suspend fun syncFromServer(): Result<Int> = resultOf {
+    suspend fun syncFromServer(): Result<Int> {
+        val result = syncAtAddress()
+        return if (result.exceptionOrNull()?.isNetworkFailure() == true && followServer()) syncAtAddress() else result
+    }
+
+    private suspend fun syncAtAddress(): Result<Int> = resultOf {
         if (!api.isConfigured()) return@resultOf 0
         val outcome = toTheEnd {
             // Also after a sync that broke off halfway.
@@ -458,6 +490,7 @@ class MusicRepository(
             }
         }
         prefs.readOnlyLibraries = outcome.readOnlyLibraries
+        if (prefs.serverId == null) prefs.serverId = resultOf { api.health(prefs.serverUrl) }.getOrNull()?.serverId
         pushAll()
         if (!prefs.keepAll || !waitsForWifi()) {
             enqueueUnlessCancelled {

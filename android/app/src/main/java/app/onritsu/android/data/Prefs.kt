@@ -86,6 +86,11 @@ class Prefs(context: Context) {
         get() = sp.getString("user_role", null)
         set(value) = sp.edit().putString("user_role", value).apply()
 
+    /** Tells the server from others when its address changes. */
+    var serverId: String?
+        get() = sp.getString("server_id", null)
+        set(value) = sp.edit().putString("server_id", value).apply()
+
     /** Server and user of the last sign-in. Stays after a disconnect to recognise the same account. */
     var lastAccount: String?
         get() = sp.getString("last_account", null)
@@ -99,16 +104,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_EVEN_VOLUME, true)
         set(value) = sp.edit().putBoolean(KEY_EVEN_VOLUME, value).apply()
 
-    var playbackSpeed: Float
-        get() = sp.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
-        set(value) = sp.edit().putFloat("playback_speed", value.coerceIn(0.5f, 2.0f)).apply()
-
-    var eqEnabled: Boolean
     /** 0 is off. */
     var crossfadeSecs: Int
         get() = sp.getInt("crossfade_secs", 0).coerceIn(0, 12)
         set(value) = sp.edit().putInt("crossfade_secs", value.coerceIn(0, 12)).apply()
 
+    var playbackSpeed: Float
+        get() = sp.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
+        set(value) = sp.edit().putFloat("playback_speed", value.coerceIn(0.5f, 2.0f)).apply()
+
+    var eqEnabled: Boolean
         get() = sp.getBoolean("eq_enabled", false)
         set(value) = sp.edit().putBoolean("eq_enabled", value).apply()
 

@@ -8,6 +8,7 @@ import app.onritsu.android.data.api.ImportM3u8ResponseDto
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.ScanReportDto
 import app.onritsu.android.data.isNetworkFailure
+import app.onritsu.android.data.isPrivateAddress
 import app.onritsu.android.data.readableMessage
 import app.onritsu.android.data.serverErrorText
 import java.net.URLDecoder
@@ -100,7 +101,7 @@ fun isUnencryptedUrl(serverUrl: String): Boolean {
     val url = serverUrl.trim().lowercase()
     if (!url.startsWith("http://")) return false
     val host = url.removePrefix("http://").substringBefore('/').substringBefore(':')
-    return host != "127.0.0.1" && host != "localhost"
+    return host != "localhost" && !isPrivateAddress(url)
 }
 
 fun newPasswordError(password: String, repeated: String): String? = when {

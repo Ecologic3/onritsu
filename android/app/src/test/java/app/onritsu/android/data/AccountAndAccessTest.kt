@@ -17,7 +17,8 @@ import org.junit.Test
 class AccountAndAccessTest : AndroidDataTest() {
     private val server = FakeServer()
     private val db by lazy { inMemoryDatabase() }
-    private val repository by lazy { MusicRepository(context, db, server.clientBuilder) }
+    private var announced: String? = null
+    private val repository by lazy { MusicRepository(context, db, server.clientBuilder, findServer = { announced }) }
     private val dao get() = db.dao()
     private val wanted get() = repository.wantedDownloads
 
@@ -46,6 +47,48 @@ class AccountAndAccessTest : AndroidDataTest() {
         signIn(user)
         repository.enqueueDownloads(listOf(dao.getTrackById("remote_a")!!))
         withTimeout(20_000L) { repository.offlineTracks.first { it.isNotEmpty() } }
+    }
+
+    @Test
+    fun aServerInTheOwnNetworkIsFollowedToItsNewAddress() = runBlocking {
+        server.host = "192.168.1.5"
+        repository.loginServer("http://192.168.1.5:6674", "me", "pw").getOrThrow()
+        repository.enqueueDownloads(listOf(dao.getTrackById("remote_a")!!))
+        withTimeout(20_000L) { repository.offlineTracks.first { it.isNotEmpty() } }
+        repository.setKeepAll(true)
+
+        server.host = "192.168.1.8"
+        assertTrue(repository.syncFromServer().isFailure)
+        for (wrong in listOf("https://192.168.1.8", "http://music.example.com", "http://192.168.1.9:6674")) {
+            announced = wrong
+            assertTrue(wrong, repository.syncFromServer().isFailure)
+            assertEquals("http://192.168.1.5:6674", repository.prefs.serverUrl)
+        }
+        announced = "http://192.168.1.8:6674"
+        server.serverId = "server-2"
+        assertTrue("another server", repository.syncFromServer().isFailure)
+
+        server.serverId = "server-1"
+        assertEquals(3, repository.syncFromServer().getOrThrow())
+        assertEquals(announced, repository.prefs.serverUrl)
+
+        // Signing in at yet another address of it is the same account.
+        repository.disconnectServer(keepDownloads = true)
+        server.host = "music.example.com"
+        repository.loginServer("https://music.example.com", "me", "pw").getOrThrow()
+        assertTrue(dao.getTrackById("remote_a")!!.isKeptFromServer)
+    }
+
+    @Test
+    fun aServerOnTheInternetIsNeverFollowed() = runBlocking {
+        for (address in listOf("https://192.168.1.5", "http://music.example.com")) {
+            server.host = null
+            repository.loginServer(address, "me", "pw").getOrThrow()
+            server.host = "192.168.1.8"
+            announced = "http://192.168.1.8:6674"
+            assertTrue(repository.syncFromServer().isFailure)
+            assertEquals(address, repository.prefs.serverUrl)
+        }
     }
 
     @Test

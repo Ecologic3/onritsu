@@ -150,10 +150,11 @@ class OnritsuApiClient(
     }
 
     /** Throws an [IncompatibleServerException] when either side has to be updated first. */
-    suspend fun requireCompatible(serverUrl: String = baseUrl()) {
+    suspend fun requireCompatible(serverUrl: String = baseUrl()): HealthDto {
         val server = health(serverUrl)
         if (server.apiVersion < MIN_SERVER_API_VERSION) throw IncompatibleServerException("The server is too old for this app")
         if (server.minAppApiVersion > API_VERSION) throw IncompatibleServerException("This app is too old for the server")
+        return server
     }
 
     suspend fun login(serverUrl: String, username: String, password: String): LoginResponseDto {

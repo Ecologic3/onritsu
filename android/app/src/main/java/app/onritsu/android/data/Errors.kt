@@ -73,6 +73,7 @@ internal val ERROR_TEXTS = mapOf(
     "no_valid_audio" to "No readable audio files",
     "not_found" to "Not found",
     "payload_too_large" to "Too large",
+    "setup_only_on_server" to "Create the first account on the server",
     "tag_write_failed" to "Could not be saved",
     "tags_not_supported_for_format" to "Tags of this file cannot be edited",
     "tags_not_writable" to "Tags of this file cannot be edited",

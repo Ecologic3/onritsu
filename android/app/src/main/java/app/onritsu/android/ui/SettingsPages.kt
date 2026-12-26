@@ -37,19 +37,22 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.onritsu.android.BuildConfig
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import app.onritsu.android.data.AppUpdates
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.ServerStatusDto
+import app.onritsu.android.data.nearbyServers
 import app.onritsu.android.data.resultOf
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 
 private val THEMES = listOf("system" to "System", "dark" to "Dark", "light" to "Light")
 private val QUALITIES = listOf("original" to "Original", "high" to "192k Opus", "medium" to "128k Opus", "low" to "64k Opus")
+private val CROSSFADES = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12).map { it to if (it == 0) "Off" else "$it s" }
 
 @Composable
 private fun SettingsFrame(shell: Shell, entry: NavEntry, content: @Composable ColumnScope.() -> Unit) {
-private val CROSSFADES = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12).map { it to if (it == 0) "Off" else "$it s" }
     Column(Modifier.fillMaxSize()) {
         PageHeader(shell, entry, (entry.page as Page.Fixed).label)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
@@ -99,10 +102,10 @@ private fun PlaybackSettings(model: MainViewModel) {
         prefs.streamQuality = it
         model.playback.onStreamQualityChanged()
     })
+    ChoiceRow("Crossfade", CROSSFADES, state.crossfadeSecs, onChoose = model.playback::setCrossfade)
     SwitchRow("Even volume", checked = state.evenVolume, onCheckedChange = model.playback::setEvenVolume)
     SwitchRow("Online lyrics (LRCLIB)", checked = onlineLyrics, onCheckedChange = {
         onlineLyrics = it
-    ChoiceRow("Crossfade", CROSSFADES, state.crossfadeSecs, onChoose = model.playback::setCrossfade)
         prefs.allowLrclib = it
         model.playback.reloadLyrics()
     })
@@ -306,6 +309,9 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
         if (model.serverConnected) shell.navigate(shell.nav.close(entry.page))
     }
 
+    val context = LocalContext.current
+    val nearby by remember { nearbyServers(context) }.collectAsStateWithLifecycle(emptyList())
+
     fun submit() {
         if (model.authBusy) return
         marksEmpty = address.isBlank() || username.isBlank() || password.isEmpty() || (isRegistering && inviteCode.isBlank())
@@ -320,6 +326,21 @@ internal fun SignInPage(shell: Shell, entry: NavEntry) {
         ) {
             model.signInError?.let { error ->
                 if (error.lockedUntil == null) ErrorText(error.text) else if (lockedSecs > 0) ErrorText("${error.text}. Try again in ${formatMs(lockedSecs * 1_000L)}")
+            }
+            if (nearby.isNotEmpty()) {
+                Column {
+                    nearby.forEach { server ->
+                        val isChosen = address.trim().trimEnd('/').equals(server.url, ignoreCase = true)
+                        SettingRow(
+                            server.name,
+                            detail = server.url,
+                            color = if (isChosen) colors.accent else Color.Unspecified,
+                            weight = FontWeight.Medium,
+                            sides = 0.dp,
+                            onClick = { address = server.url },
+                        )
+                    }
+                }
             }
             LineField(address, { address = it }, "Address", isError = marksEmpty && address.isBlank(), keyboardType = KeyboardType.Uri)
             if (isUnencryptedUrl(address)) ErrorText("Plain HTTP connection")
