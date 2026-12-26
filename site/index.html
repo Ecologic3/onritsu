@@ -404,26 +404,35 @@
             <h2>One binary, no external database.</h2>
             <p>For self-hosters and developers: a Rust server with SQLite storage and the web app built in, for Windows and Linux.</p>
           </div>
-          <div class="stack-grid">
-            <div class="stack-item reveal">
-              <div class="mono">crates/core</div>
-              <h4>Rust Audio Core</h4>
-              <p>Tag and cover read/write via <code>lofty</code>, shared with Android through JNI, plus folder scanning and EBU R128 gain math.</p>
+          <div class="hood reveal">
+            <div class="hood-box">
+              <div class="hood-head mono"><span>onritsu-server</span><span>+ onritsu.db</span></div>
+              <div class="hood-parts">
+                <div>
+                  <h4>Svelte 5 PWA</h4>
+                  <div class="mono">web/</div>
+                  <p>Installable web client that also plays offline, with crossfade, a 10-band equalizer, canvas waveforms, and keyboard shortcuts.</p>
+                </div>
+                <div>
+                  <h4>Axum + SQLite WAL</h4>
+                  <div class="mono">crates/server</div>
+                  <p>Embeds the web app in the binary, streams the original or Opus from a cache, watches folders live, and speaks the Subsonic API for other music apps.</p>
+                </div>
+              </div>
             </div>
-            <div class="stack-item reveal">
-              <div class="mono">crates/server</div>
-              <h4>Axum + SQLite WAL</h4>
-              <p>Embeds the web app in the binary, streams the original or Opus from a cache, watches folders live, and speaks the Subsonic API for other music apps.</p>
-            </div>
-            <div class="stack-item reveal">
-              <div class="mono">web/</div>
-              <h4>Svelte 5 PWA</h4>
-              <p>Installable web client that also plays offline, with crossfade, a 10-band equalizer, canvas waveforms, and keyboard shortcuts.</p>
-            </div>
-            <div class="stack-item reveal">
-              <div class="mono">android/</div>
+            <div class="hood-link" aria-hidden="true"><span class="mono">HTTP</span></div>
+            <div class="hood-box hood-phone">
+              <div class="hood-head mono"><span>app.onritsu.android</span></div>
               <h4>Kotlin + Media3</h4>
+              <div class="mono">android/</div>
               <p>Jetpack Compose UI, Media3 playback service, Room offline sync, Keystore-encrypted sign-in, Glance widgets, and an equalizer with the bands your phone offers.</p>
+            </div>
+            <div class="hood-core">
+              <div>
+                <h4>Rust Audio Core</h4>
+                <div class="mono">crates/core</div>
+              </div>
+              <p>Inside both. Tag and cover read/write via <code>lofty</code>, folder scanning and EBU R128 gain math, on Android through JNI.</p>
             </div>
           </div>
         </div>
@@ -444,33 +453,137 @@
                 <button type="button" class="term-tab" data-tab="linux" aria-pressed="false">Linux</button>
                 <button type="button" class="term-tab" data-tab="docker" aria-pressed="false">Docker</button>
               </div>
-              <button type="button" class="copy-btn" id="copy-term">Copy</button>
+              <button type="button" class="copy-btn" id="copy-term" hidden>Copy command</button>
             </div>
             <div class="term-panel active" data-panel="android">
               <h3 class="term-title">Android</h3>
-              <pre class="term-pre"><code>1. Install Onritsu from <a class="when-public" href="https://play.google.com/store/apps/details?id=app.onritsu.android" target="_blank" rel="noreferrer">Google Play</a><span class="when-soon">Google Play (coming soon)</span>
-2. Add music: "Scan phone" or "Add folder"
-3. Tap a song
-
-With a PC or server: Settings, "Sign in", tap it in the list or type its address</code></pre>
+              <ol class="steps">
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="hand">
+                      <div class="store"><img src="icon.svg" alt="" width="44" height="44" /><span><b>Onritsu</b><br />Free</span></div>
+                      <span class="press">Install</span>
+                      <span class="line"></span><span class="line short"></span>
+                    </div>
+                  </div>
+                  <p>Install Onritsu from <a class="when-public" href="https://play.google.com/store/apps/details?id=app.onritsu.android" target="_blank" rel="noreferrer">Google Play</a><span class="when-soon">Google Play (coming soon)</span>.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="hand">
+                      <b>Add music</b>
+                      <span class="press">Scan phone</span>
+                      <span class="field">Add folder</span>
+                    </div>
+                  </div>
+                  <p>Scan the phone, or pick a folder with music.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="hand">
+                      <b>Settings</b>
+                      <span class="field">Sign in</span>
+                      <span class="press">My PC<small>192.168.1.20:6674</small></span>
+                    </div>
+                  </div>
+                  <p>With a PC or server: Settings, Sign in. Tap it in the list, or type its address.</p>
+                </li>
+              </ol>
             </div>
             <div class="term-panel" data-panel="windows">
               <h3 class="term-title">Windows</h3>
-              <pre class="term-pre"><code>1. Download <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">onritsu-windows-x86_64.exe</a><span class="when-soon">onritsu-windows-x86_64.exe (coming soon)</span>
-2. Open it: "More info", "Run anyway", then "Yes" for the firewall
-3. Choose a name and a password in the browser</code></pre>
+              <ol class="steps">
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="file"><b>EXE</b><span>onritsu-windows-x86_64.exe</span></div>
+                  </div>
+                  <p>Download <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">onritsu-windows-x86_64.exe</a><span class="when-soon">onritsu-windows-x86_64.exe (coming soon)</span> and open it.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="smart">
+                      <b>Windows protected your PC</b>
+                      <span class="more">More info</span>
+                      <span class="press">Run anyway</span>
+                    </div>
+                  </div>
+                  <p>Windows does not know it yet: More info, Run anyway. Then Yes, to let your phone connect.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="win">
+                      <div class="win-bar"><i></i><i></i><i></i><span>localhost:6674</span></div>
+                      <div class="win-form">
+                        <span class="field">Username</span>
+                        <span class="field">Password</span>
+                        <span class="press">Create account</span>
+                      </div>
+                    </div>
+                  </div>
+                  <p>Choose a name and a password in the browser.</p>
+                </li>
+              </ol>
             </div>
             <div class="term-panel" data-panel="linux">
               <h3 class="term-title">Linux</h3>
-              <pre class="term-pre"><code>1. Download <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">onritsu-linux-x86_64.run</a><span class="when-soon">onritsu-linux-x86_64.run (coming soon)</span>, on ARM onritsu-linux-arm64.run
-2. <span data-copy>sh onritsu-linux-x86_64.run</span>
-3. Choose a name and a password: on a PC in the browser, on a server in the terminal</code></pre>
+              <ol class="steps">
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="file"><b>RUN</b><span>onritsu-linux-x86_64.run</span></div>
+                  </div>
+                  <p>Download <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">onritsu-linux-x86_64.run</a><span class="when-soon">onritsu-linux-x86_64.run (coming soon)</span>, on ARM onritsu-linux-arm64.run.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="sh"><span><em>$</em> sh onritsu-linux-x86_64.run</span><span>Starting</span></div>
+                  </div>
+                  <p>Run <code data-copy>sh onritsu-linux-x86_64.run</code>. The same on a PC and on a server.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="win">
+                      <div class="win-bar"><i></i><i></i><i></i><span>localhost:6674</span></div>
+                      <div class="win-form">
+                        <span class="field">Username</span>
+                        <span class="field">Password</span>
+                        <span class="press">Create account</span>
+                      </div>
+                    </div>
+                    <div class="sh"><span>Name: alex</span><span>Password:</span><span>Ready: http://192.168.1.20:6674</span></div>
+                  </div>
+                  <p>Choose a name and a password: on a PC in the browser, on a server in the terminal.</p>
+                </li>
+              </ol>
             </div>
             <div class="term-panel" data-panel="docker">
               <h3 class="term-title">Docker</h3>
-              <pre class="term-pre"><code>1. Save <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">compose.yaml</a><span class="when-soon">compose.yaml (coming soon)</span> in an empty folder
-2. <span data-copy>docker compose up -d</span>
-3. Open http://ADDRESS:6674 and choose a name and a password</code></pre>
+              <ol class="steps">
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="file"><b>YAML</b><span>compose.yaml</span></div>
+                  </div>
+                  <p>Save <a class="when-public" href="https://github.com/Ecologic3/onritsu#install" target="_blank" rel="noreferrer">compose.yaml</a><span class="when-soon">compose.yaml (coming soon)</span> in an empty folder, with the path of your music.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="sh"><span><em>$</em> docker compose up -d</span><span><em>✔</em> Container onritsu  Started</span></div>
+                  </div>
+                  <p>Run <code data-copy>docker compose up -d</code>.</p>
+                </li>
+                <li>
+                  <div class="shot" aria-hidden="true">
+                    <div class="win">
+                      <div class="win-bar"><i></i><i></i><i></i><span>ADDRESS:6674</span></div>
+                      <div class="win-form">
+                        <span class="field">Username</span>
+                        <span class="field">Password</span>
+                        <span class="press">Create account</span>
+                      </div>
+                    </div>
+                  </div>
+                  <p>Open port 6674 of the machine and choose a name and a password.</p>
+                </li>
+              </ol>
             </div>
           </div>
         </div>

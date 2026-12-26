@@ -748,15 +748,16 @@
         t.setAttribute('aria-pressed', String(t === tab));
       });
       document.querySelectorAll('.term-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab.dataset.tab));
+      document.getElementById('copy-term').hidden = !document.querySelector('.term-panel.active [data-copy]');
     });
   });
   document.getElementById('copy-term')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const steps = document.querySelector('.term-panel.active code');
+    const command = document.querySelector('.term-panel.active [data-copy]');
     try {
-      await navigator.clipboard.writeText((steps.querySelector('[data-copy]') ?? steps).innerText);
+      await navigator.clipboard.writeText(command.textContent);
       btn.textContent = 'Copied';
-      setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+      setTimeout(() => { btn.textContent = 'Copy command'; }, 1800);
     } catch {
       btn.textContent = 'Select & Copy';
     }
