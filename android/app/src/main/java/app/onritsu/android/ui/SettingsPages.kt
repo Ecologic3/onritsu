@@ -280,7 +280,6 @@ internal fun StatusPage(shell: Shell, entry: NavEntry) {
             LoadError(failure, onRetry = { loads++ })
         } else if (shown != null) {
             SettingRow("Version", value = "v${shown.version}")
-            shown.update?.let { SettingRow("New version", value = "v$it") }
             SettingRow("Database version", value = "${shown.schemaVersion}")
             SettingRow("Songs", value = "${shown.totalTracks}")
             SettingRow("Loudness", value = "${shown.analyzedLoudness} / ${shown.totalTracks}")

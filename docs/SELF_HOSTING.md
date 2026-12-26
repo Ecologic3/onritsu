@@ -16,7 +16,7 @@ The server is one Rust binary with the web app inside and an SQLite database. Th
 
 ## Setups
 
-After the installation Onritsu opens in the browser. Create the owner account there, on the machine itself: other devices cannot do it. On a machine without a screen, `onritsu setup` asks for the music folder and the account in the terminal.
+After the installation Onritsu opens in the browser. Create the owner account there, on the machine itself: other devices cannot do it. On a machine without a screen, the setup asks for the music folder and the account in the terminal.
 
 In Docker, open `http://<your-server>:6674` instead. Do this before the port can be reached from the internet: until the owner exists, whoever opens the page first can become the owner.
 
@@ -29,7 +29,7 @@ If port 6674 is taken, the setups for Windows and Linux use the next free one.
 | `onritsu` | Starts it and opens the browser |
 | `onritsu quit` | Stops it |
 | `onritsu update` | Changes to the newest version now |
-| `onritsu setup` | Asks for the music folder and the first account in the terminal |
+| `onritsu setup` | Asks for the music folder and the first account in the terminal, if nobody answered during the installation. Not on Windows |
 | `onritsu reset-password NAME` | Gives an account a [new password](#forgotten-password) |
 | `onritsu remove` | Uninstalls it. The music stays |
 
@@ -115,7 +115,7 @@ WantedBy=multi-user.target
 
 ## Updating
 
-**Setups** update themselves. A new version is first tried on a copy of the database when nobody listens, and the old one comes back if it does not work. `onritsu update` does it at once.
+**Setups** update themselves. They look for a new version every few hours and change to it when nobody listens. If it does not work, the old one comes back, with a copy of the database from before. `onritsu update` does it at once.
 
 **Your own build** stays as it is. Make a [backup](#backups) first: the database is upgraded on the first start, and an older server refuses to open it afterwards. Then run `git pull` and build again, with Docker:
 
