@@ -92,7 +92,7 @@ jobs:
           load: true
           tags: onritsu:${{ matrix.arch }}
           build-args: |
-            ONRITSU_UPDATES_FROM=${{ github.api_url }}/repos/${{ github.repository }}/releases/latest
+            ONRITSU_UPDATES_FROM=${{ github.api_url }}/repos/${{ github.repository }}/releases${{ needs.preflight.outputs.stable == 'true' && '/latest' || '?per_page=1' }}
           labels: |
             org.opencontainers.image.version=${{ needs.preflight.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -103,6 +103,7 @@ jobs:
           docker save "onritsu:$ARCH" | gzip > "image/onritsu-$ARCH.tar.gz"
           container="$(docker create "onritsu:$ARCH")"
           docker cp "$container:/usr/local/bin/onritsu-server" "onritsu-server-$VERSION/"
+          docker cp "$container:/usr/local/share/doc/onritsu/THIRD_PARTY_LICENSES" "onritsu-server-$VERSION/"
           docker rm "$container"
           cp LICENSE README.md docs/SELF_HOSTING.md "onritsu-server-$VERSION/"
           tar -czf "assets/onritsu-server-$VERSION-linux-$BINARY.tar.gz" "onritsu-server-$VERSION"
@@ -147,6 +148,10 @@ jobs:
           cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
       - name: Build the JNI library
         run: ./scripts/build-android-ffi.sh
+      - name: Collect the licenses of the libraries
+        run: |
+          mkdir -p android/app/src/main/assets
+          python3 scripts/licenses.py android > android/app/src/main/assets/THIRD_PARTY_LICENSES
       - name: Build the Play Store bundle
         working-directory: android
         env:
@@ -170,6 +175,7 @@ jobs:
             if grep -qaF "$unwanted" manifest.pb; then echo "::error::Play Store bundle with $unwanted"; exit 1; fi
           done
           unzip -l "$aab" > aab.txt
+          grep -q THIRD_PARTY_LICENSES aab.txt || { echo "::error::Bundle without the licenses"; exit 1; }
           for abi in arm64-v8a armeabi-v7a x86_64; do
             grep -q "lib/$abi/libonritsu_core_ffi.so" aab.txt || { echo "::error::no JNI library for $abi"; exit 1; }
           done
@@ -189,7 +195,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ONRITSU_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ONRITSU_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          UPDATES_FROM: ${{ github.api_url }}/repos/${{ github.repository }}/releases/latest
+          UPDATES_FROM: ${{ github.api_url }}/repos/${{ github.repository }}/releases${{ needs.preflight.outputs.stable == 'true' && '/latest' || '?per_page=1' }}
         run: |
           export ONRITSU_KEYSTORE_PATH="$RUNNER_TEMP/apk.keystore"
           trap 'rm -f "$ONRITSU_KEYSTORE_PATH"' EXIT

@@ -23,10 +23,14 @@ RUN mkdir -p crates/core/src crates/core-ffi/src crates/server/src \
     && rm -rf crates
 COPY crates/ ./crates/
 COPY --from=web-builder /src/web/dist ./web/dist
+COPY --from=web-builder /src/web/node_modules/svelte ./web/node_modules/svelte
+COPY --from=web-builder /src/web/node_modules/esm-env ./web/node_modules/esm-env
+COPY scripts/licenses.py scripts/apache-2.0.txt ./scripts/
 # Set for releases, which update themselves. See crates/server/src/update.rs.
 ARG ONRITSU_UPDATES_FROM
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release --locked -p onritsu-server
+    && cargo build --release --locked -p onritsu-server \
+    && python3 scripts/licenses.py server > THIRD_PARTY_LICENSES
 
 # Stage 3: Runtime image
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
@@ -39,6 +43,7 @@ RUN apt-get update \
     && chown 1000:1000 /data /music
 COPY docker/entrypoint.sh docker/healthcheck.sh /usr/local/lib/onritsu/
 COPY --from=rust-builder /src/target/release/onritsu-server /usr/local/bin/onritsu-server
+COPY --from=rust-builder /src/THIRD_PARTY_LICENSES /usr/local/share/doc/onritsu/
 ENV ONRITSU_BIND=0.0.0.0:8080 \
     ONRITSU_DATA_DIR=/data
 VOLUME ["/data", "/music"]
