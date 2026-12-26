@@ -111,7 +111,7 @@ fn text_var(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn switch_var(name: &str, default: bool) -> bool {
+pub fn switch_var(name: &str, default: bool) -> bool {
     text_var(name).map_or(default, |s| {
         let off = ["false", "0", "no", "off"].contains(&s.to_lowercase().as_str());
         !off

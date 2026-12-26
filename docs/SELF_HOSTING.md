@@ -115,7 +115,7 @@ WantedBy=multi-user.target
 
 ## Updating
 
-**Setups** update themselves. They look for a new version every few hours and change to it when nobody listens. If it does not work, the old one comes back, with a copy of the database from before. `onritsu update` does it at once.
+**Setups** update themselves. They look for a new version every few hours and change to it when nobody listens. If it does not work, the old one comes back, with a copy of the database from before. `onritsu update` does it at once. `ONRITSU_AUTO_UPDATE=false` in [`onritsu.env`](#environment-variables), in Docker under `environment:`, turns it off.
 
 **Your own build** stays as it is. Make a [backup](#backups) first: the database is upgraded on the first start, and an older server refuses to open it afterwards. Then run `git pull` and build again, with Docker:
 
@@ -132,7 +132,7 @@ The app lists the servers it finds in the local network when you sign in. For th
 
 A server that only listens on loopback does not announce itself, nor does one in a container, which does not know the address of its host.
 
-A firewall on the machine has to let the port in. The setups for Windows and Linux ask for that during the installation. For your own build: `sudo ufw allow 8080/tcp`, or `sudo firewall-cmd --permanent --add-port=8080/tcp && sudo firewall-cmd --reload`.
+A firewall on the machine has to let the port in. The setups for Windows and Linux ask for that during the installation. For your own build: `sudo ufw allow 8080/tcp`, or `sudo firewall-cmd --permanent --add-port=8080/tcp --add-service=mdns && sudo firewall-cmd --reload`. The second part lets the app find the server.
 
 ## Reverse proxy (TLS)
 

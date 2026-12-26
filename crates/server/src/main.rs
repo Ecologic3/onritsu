@@ -2,7 +2,7 @@ use anyhow::Context;
 use axum::serve::ListenerExt;
 use onritsu_server::analysis::{spawn_analysis_worker, stop_ffmpeg};
 use onritsu_server::auth::{LoginGuard, reset_password, spawn_session_cleanup};
-use onritsu_server::config::Config;
+use onritsu_server::config::{Config, switch_var};
 use onritsu_server::db::Database;
 use onritsu_server::lan;
 use onritsu_server::library::ensure_default_library;
@@ -132,7 +132,7 @@ fn run_command(config: &Config, args: &[&str]) -> anyhow::Result<()> {
 /// A program that starts the server can hold its input open, and the server stops when it is closed.
 /// Works on every system, also when the program crashes.
 async fn starter_gone() {
-    if std::env::var_os("ONRITSU_STOP_WITH_STDIN").is_none() {
+    if !switch_var("ONRITSU_STOP_WITH_STDIN", false) {
         return std::future::pending().await;
     }
     // Not on a thread of the runtime, which would wait for it.

@@ -20,6 +20,10 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
       .match(new URL(import.meta.url).pathname)
       .then((own) => {
         outdated = !own;
+        if (!outdated) return;
+        reload();
+        // Nothing tells when an upload in the background is done.
+        window.setInterval(reload, 60_000);
       })
       .catch(() => {});
   });
@@ -34,9 +38,13 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
     );
   }
 
+  function reload() {
+    if (outdated && document.hidden && !busy()) window.location.reload();
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      if (outdated && !busy()) window.location.reload();
+      reload();
     } else if (Date.now() - checkedAt > UPDATE_CHECK_MS) {
       checkedAt = Date.now();
       void navigator.serviceWorker
