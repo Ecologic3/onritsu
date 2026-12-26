@@ -137,6 +137,8 @@ dependencies {
 
     // Glance Home Screen Widget
     implementation("androidx.glance:glance-appwidget:1.2.0")
+    // Glance asks for an old one that crashes at the start when the storage is full.
+    implementation("androidx.work:work-runtime:2.11.2")
 
     // Networking, Serialization, Coroutines & Image Loading
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

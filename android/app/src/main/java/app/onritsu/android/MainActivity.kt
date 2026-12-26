@@ -15,10 +15,13 @@ import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
 import app.onritsu.android.ui.AppContent
 import app.onritsu.android.ui.MainViewModel
+import app.onritsu.android.ui.StorageFull
 import app.onritsu.android.ui.shouldHandleLaunchIntent
 
 class MainActivity : ComponentActivity() {
     private val model: MainViewModel by viewModels()
+    private var isStorageFull = false
+    private var hasNewIntent = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,31 +31,42 @@ class MainActivity : ComponentActivity() {
         @Suppress("DEPRECATION")
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
-        model.repository.startupRefresh()
-
         val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        if (shouldHandleLaunchIntent(restored = savedInstanceState != null, launchedFromHistory = fromHistory)) {
-            handleIntent(intent)
-        }
+        hasNewIntent = shouldHandleLaunchIntent(restored = savedInstanceState != null, launchedFromHistory = fromHistory)
+        open()
+    }
 
+    private fun open() {
+        val app = application as OnritsuApp
+        isStorageFull = !app.hasRoomToStart()
+        if (isStorageFull) return setContent { StorageFull(app.repository.prefs.themeMode, onRetry = ::goOn) }
+
+        model.repository.startupRefresh()
+        if (hasNewIntent) handleIntent(intent)
         setContent { AppContent(model) }
     }
 
-    override fun onStart() {
-        super.onStart()
+    private fun goOn() {
+        if (isStorageFull) open()
+        if (isStorageFull) return
         model.repository.refreshOnReturn()
         model.finder.resume()
     }
 
+    override fun onStart() {
+        super.onStart()
+        goOn()
+    }
+
     override fun onStop() {
-        model.finder.pause()
+        if (!isStorageFull) model.finder.pause()
         super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIntent(intent)
+        if (isStorageFull) hasNewIntent = true else handleIntent(intent)
     }
 
     private fun handleIntent(intent: Intent) {

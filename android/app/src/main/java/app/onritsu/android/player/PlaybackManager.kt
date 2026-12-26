@@ -2,6 +2,8 @@ package app.onritsu.android.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
@@ -170,6 +172,10 @@ class PlaybackManager(
 
     private var loadJob: Job? = null
     private var retryJob: Job? = null
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val retryLock = context.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "onritsu:retry")
+        .apply { setReferenceCounted(false) }
     private var seekJob: Job? = null
     private var releaseJob: Job? = null
     private var rowJob: Job? = null
@@ -340,7 +346,7 @@ class PlaybackManager(
                     Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
                 )
             ) {
-                setPlaying(!Util.shouldShowPlayButton(player))
+                setPlaying(!showsPlay(player))
             }
         }
     }
@@ -565,7 +571,7 @@ class PlaybackManager(
         // Android 15 gives audio focus only to the top app or a running foreground service.
         if (visibleActivities == 0) host.service.enterForeground()
         Util.handlePlayButtonAction(host.player)
-        setPlaying(!Util.shouldShowPlayButton(host.player))
+        setPlaying(!showsPlay(host.player))
     }
 
     /** Builds the items off the main thread and drops tracks that have no source right now. */
@@ -717,9 +723,15 @@ class PlaybackManager(
         )
     }
 
+    /** Waiting for a lost server counts as playing: the music comes back by itself, and Pause has to end that. */
+    private fun showsPlay(player: Player): Boolean {
+        val isWaiting = retryJob?.isActive == true && player.playWhenReady && player.playbackState == Player.STATE_IDLE
+        return !isWaiting && Util.shouldShowPlayButton(player)
+    }
+
     private fun setPlaying(playing: Boolean) {
         val playbackState = player?.playbackState
-        val buffering = playing && (playbackState == null || playbackState == Player.STATE_BUFFERING)
+        val buffering = playing && playbackState != Player.STATE_READY
         val old = _state.value
         if (old.isPlaying == playing && old.isBuffering == buffering) return
         _state.update { it.copy(isPlaying = playing, isBuffering = buffering) }
@@ -815,8 +827,12 @@ class PlaybackManager(
             if (recovery.isFirstFailure) _errors.tryEmit(messageFor(failure))
             when (step) {
                 is RecoveryStep.Retry -> {
+                    // With the screen off the phone would fall asleep and forget the time. Lets go by itself.
+                    retryLock.acquire(step.delayMs + 1_000L)
                     delay(step.delayMs)
                     awaitSeekable(player.currentMediaItem)
+                    // The player gave up the audio meanwhile, and another app may use it by now.
+                    if (audioManager.isMusicActive) player.pause()
                     if (player.playWhenReady && player.playbackState == Player.STATE_IDLE) player.prepare()
                 }
                 RecoveryStep.Skip -> {
@@ -1095,7 +1111,7 @@ class PlaybackManager(
             }
             return
         }
-        if (Util.shouldShowPlayButton(host.player)) {
+        if (showsPlay(host.player)) {
             forgetFailures()
             play(host)
         } else {

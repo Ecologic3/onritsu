@@ -69,6 +69,18 @@
             </intent-filter>
         </service>
 
+        <!-- WorkManager gets its settings from OnritsuApp. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
         <!-- The covers for a car, which gets a grant for them. -->
         <provider
             android:name=".player.CoverProvider"

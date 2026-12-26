@@ -1,5 +1,7 @@
 package app.onritsu.android.player
 
+import android.media.AudioManager
+import androidx.media3.common.Player
 import app.onritsu.android.data.db.PlayEventEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -7,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.robolectric.Shadows.shadowOf
 
 /** What is recorded as a play, and where the player goes. */
 class ListenTest : PlayerHarness() {
@@ -140,6 +143,37 @@ class ListenTest : PlayerHarness() {
         assertEquals("a", current())
         assertFalse(playback.state.value.isPlaying)
         assertFalse(playback.state.value.isBuffering)
+    }
+
+    private fun playWithoutAServer() {
+        val songs = songs("a", "b").map { it.copy(localUri = "http://127.0.0.1:1/${it.id}.wav") }
+        runBlocking { app.repository.dao.insertTracks(songs) }
+        playback.playList(songs)
+        waitFor("the error") { errors.isNotEmpty() && player?.playbackState == Player.STATE_IDLE }
+        advance(20)
+    }
+
+    @Test
+    fun waitingForTheServerCanBeStopped() {
+        playWithoutAServer()
+        assertTrue(playback.state.value.isPlaying)
+        assertTrue(playback.state.value.isBuffering)
+        playback.togglePlayPause()
+        assertFalse(playback.state.value.isPlaying)
+        advance(60_000)
+        assertFalse(player!!.playWhenReady)
+        assertEquals(Player.STATE_IDLE, player!!.playbackState)
+        playback.togglePlayPause()
+        assertTrue(playback.state.value.isPlaying)
+    }
+
+    @Test
+    fun whileAnotherAppPlaysTheServerIsNotWaitedFor() {
+        playWithoutAServer()
+        shadowOf(app.getSystemService(AudioManager::class.java)).setIsMusicActive(true)
+        waitFor("the pause", clockLead = 10L) { !player!!.playWhenReady }
+        assertFalse(playback.state.value.isPlaying)
+        assertEquals(listOf("Server unreachable"), errors)
     }
 
     @Test

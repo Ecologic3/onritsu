@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.onritsu.android.data.StorageFullException
 import app.onritsu.android.data.TransferState
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -556,6 +561,14 @@ internal fun LoadError(text: String, onRetry: () -> Unit) {
     Column(Modifier.padding(horizontal = inset, vertical = 40.dp)) {
         ErrorText(text)
         TextAction("Retry", onRetry, Modifier.offset(x = -TEXT_ACTION_SIDES))
+    }
+}
+
+/** All there is to see when nothing can be saved at all. */
+@Composable
+internal fun StorageFull(themeMode: String, onRetry: () -> Unit) = OnritsuTheme(coverAccent = null, themeMode) {
+    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        LoadError(StorageFullException().message!!, onRetry)
     }
 }
 

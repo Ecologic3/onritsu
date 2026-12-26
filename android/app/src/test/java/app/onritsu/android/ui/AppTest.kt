@@ -81,6 +81,23 @@ class AppTest : UiHarness() {
     }
 
     @Test
+    fun withAFullStorageTheAppWaitsForRoom() {
+        serverSongs("one")
+        app.hasRoomToStart = { false }
+        launch()
+        await("Not enough storage")
+        assertFalse(has("All songs"))
+        tap("Retry")
+        await("Not enough storage")
+        activity.pause().stop()
+        app.hasRoomToStart = { true }
+        activity.start().resume()
+        settle()
+        await("All songs")
+        assertFalse(has("Not enough storage"))
+    }
+
+    @Test
     fun theThemeFollowsTheSystemUntilOneIsChosen() {
         fun isLight() = activity.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
         fun system(night: Boolean) {

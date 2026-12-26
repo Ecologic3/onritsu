@@ -22,6 +22,8 @@ enum class PlaybackFailure {
         fun of(errorCode: Int, httpStatus: Int?, certificateRejected: Boolean): PlaybackFailure = when {
             certificateRejected -> CERTIFICATE
             httpStatus == 401 -> SIGNED_OUT
+            // A proxy in front of the server that gets no answer from it. 520 to 530 are Cloudflare's.
+            httpStatus == 502 || httpStatus == 504 || httpStatus in 520..530 -> NETWORK
             httpStatus == 408 || httpStatus == 429 || (httpStatus != null && httpStatus >= 500) -> SERVER
             httpStatus != null -> TRACK
             else -> when (errorCode) {
@@ -97,7 +99,8 @@ class PlaybackRecovery {
     companion object {
         const val MAX_SKIPS_IN_A_ROW = 5
         const val HEALTHY_PLAYBACK_MS = 10_000L
-        val NETWORK_RETRY_DELAYS_MS = listOf(3_000L, 10_000L, 30_000L)
+        /** About five minutes: a tunnel, or a server that restarts for an update. */
+        val NETWORK_RETRY_DELAYS_MS = listOf(3_000L, 10_000L) + List(9) { 30_000L }
         val SHORT_RETRY_DELAYS_MS = listOf(1_000L)
     }
 }

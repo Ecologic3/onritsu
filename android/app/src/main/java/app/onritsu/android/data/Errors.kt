@@ -1,5 +1,6 @@
 package app.onritsu.android.data
 
+import android.database.sqlite.SQLiteFullException
 import app.onritsu.android.data.api.ApiHttpException
 import kotlinx.coroutines.CancellationException
 import java.io.FileNotFoundException
@@ -25,6 +26,10 @@ inline fun <T> resultOf(block: () -> T): Result<T> =
     } catch (e: Throwable) {
         Result.failure(e)
     }
+
+/** Android and the tag library say it in their own words. */
+private fun Throwable.isStorageFull() = generateSequence(this) { it.cause }.take(8)
+    .any { "No space left on device" in it.message.orEmpty() || it is SQLiteFullException }
 
 /** True when trying the same request again later can succeed. */
 fun Throwable.isTransient(): Boolean = when (this) {
@@ -113,6 +118,7 @@ fun Throwable.readableMessage(): String = when {
         serverErrorText(code ?: text.ifBlank { "HTTP $statusCode" })
     }
     isNetworkFailure() -> serverErrorText("network_error")
+    isStorageFull() -> StorageFullException().message!!
     this is SSLException -> "Secure connection failed"
     this is FileNotFoundException -> "File not found"
     this is SecurityException -> "No access to this file"

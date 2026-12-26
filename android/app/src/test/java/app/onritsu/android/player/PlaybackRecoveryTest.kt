@@ -34,6 +34,7 @@ class PlaybackRecoveryTest {
             assertEquals(RecoveryStep.Retry(it), fail(PlaybackFailure.NETWORK))
         }
         assertEquals(RecoveryStep.Stop, fail(PlaybackFailure.NETWORK))
+        assertEquals(283, PlaybackRecovery.NETWORK_RETRY_DELAYS_MS.sum() / 1_000)
     }
 
     @Test
@@ -74,6 +75,7 @@ class PlaybackRecoveryTest {
         assertEquals(PlaybackFailure.SIGNED_OUT, of(badStatus, 401))
         assertEquals(PlaybackFailure.TRACK, of(badStatus, 404))
         assertEquals(PlaybackFailure.SERVER, of(badStatus, 503))
+        for (proxy in listOf(502, 504, 523, 530)) assertEquals(PlaybackFailure.NETWORK, of(badStatus, proxy))
         assertEquals(PlaybackFailure.TRACK, of(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND))
         assertEquals(PlaybackFailure.TRACK, of(PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED))
         assertEquals(PlaybackFailure.DEVICE, of(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED))
