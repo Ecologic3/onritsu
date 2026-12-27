@@ -156,13 +156,29 @@ private fun SpotifyFiles(shell: Shell) {
     SectionHeading("Spotify")
     ActionRow(
         "Import data",
-        enabled = !model.importing,
-        value = if (model.importing) "Importing" else null,
+        enabled = model.importing == null,
+        value = if (model.importing == SPOTIFY) "Importing" else null,
         // Some file managers do not know the type of a zip file.
         onClick = { picker.launch(arrayOf("*/*")) },
     )
+    model.finder.readers.forEach { (id, name) -> key(id) { ExportFile(model, id, name) } }
     val count = missing.orEmpty().size
     if (count > 0) SettingRow(Page.Fixed.MISSING.label, value = countOf(count, "song"), onClick = { shell.open(Page.Fixed.MISSING) })
+}
+
+/** What another service gives its users, for an importer that can read it. */
+@Composable
+private fun ExportFile(model: MainViewModel, importerId: String, name: String) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.importExport(importerId, uri)
+    }
+    SectionHeading(name)
+    ActionRow(
+        "Import data",
+        enabled = model.importing == null,
+        value = if (model.importing == importerId) "Importing" else null,
+        onClick = { picker.launch(arrayOf("*/*")) },
+    )
 }
 
 @Composable

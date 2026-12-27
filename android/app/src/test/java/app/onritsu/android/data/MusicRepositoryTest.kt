@@ -530,7 +530,7 @@ class MusicRepositoryTest : AndroidDataTest() {
         server.answer = { if (it.endsWith("/upload")) 503 to "{}" else null }
         val song = File(context.filesDir, "imported_audio/Copper.mp3").apply { parentFile!!.mkdirs() }.apply { writeText("copper") }
         val id = repository.addStored(Uri.fromFile(song))!!
-        withTimeout(5_000L) { while (server.requests.none { it.endsWith("/upload") }) delay(20) }
+        withTimeout(5_000L) { while (server.requests.toList().none { it.endsWith("/upload") }) delay(20) }
         server.answer = { null }
 
         // The next attempt is due after two seconds.

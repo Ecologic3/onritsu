@@ -10,6 +10,7 @@ let importers: Array<{ id: string; name: string; enabled: boolean }>;
 let items: unknown[];
 let jobs: unknown[];
 let status: Record<string, number>;
+let readsLibrary: string[];
 let imports: Array<Record<string, unknown>>;
 let said: string[];
 let taken: Array<[string, unknown]>;
@@ -20,6 +21,7 @@ beforeEach(async () => {
   items = [{ id: 'a&1', title: 'Glass', artist: 'Vela', has_cover: true }, { id: 'b', title: 'Copper' }, { id: 'b', title: 'Copper' }];
   jobs = [];
   status = {};
+  readsLibrary = [];
   imports = [];
   said = [];
   taken = [];
@@ -37,6 +39,11 @@ beforeEach(async () => {
     if (what === 'import') {
       imports.push(JSON.parse(init!.body as string) as Record<string, unknown>);
       return new Response(JSON.stringify({ job_id: `j${imports.length}` }));
+    }
+    if (what === 'capabilities') {
+      const id = url.split('/').at(-2)!;
+      if (id === 'dead') return new Response('{"error":"importer_unreachable"}', { status: 502 });
+      return new Response(JSON.stringify({ supports_library: readsLibrary.includes(id) }));
     }
     const libraries = [
       { id: 'gone', can_write: true, available: false, track_count: 0 },
@@ -263,4 +270,16 @@ it('says when an added song is still missing', async () => {
   status.track = 500;
   await wait();
   expect(said.at(-1)).toMatch(/^Copper still missing: /);
+});
+
+it('knows which importers read the export of their service', async () => {
+  await wait(0);
+  expect(finder.readers).toEqual([]);
+  importers = ['off', 'side', 'dead', 'reader'].map((id) => ({ id, name: id, enabled: id !== 'off' }));
+  readsLibrary = ['off', 'reader'];
+  await finder.load();
+  await wait(0);
+  expect(finder.readers.map((imp) => imp.id)).toEqual(['reader']);
+  finder.reset();
+  expect(finder.readers).toEqual([]);
 });

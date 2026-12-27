@@ -1,6 +1,7 @@
 package app.onritsu.android.ui
 
 import android.content.Context
+import android.net.Uri
 import app.onritsu.android.data.FakeMediaStore
 import app.onritsu.android.data.MusicRepository
 import app.onritsu.android.data.PhoneSource
@@ -33,6 +34,13 @@ class PhoneSourceTest : UiHarness() {
     @Volatile private var asked: Pair<SourceSong?, String?>? = null
 
     private val source = object : SongSource {
+        override val libraryName = "Tapes"
+
+        override fun readLibrary(context: Context, export: File): String {
+            problem?.let { throw SourceException(it) }
+            return """{"songs":[["${export.readText()}","Vela",null]],"playlists":[{"name":"Metal","songs":[0]}],"favorites":[],"plays":[[0,1700000000,60000,0]]}"""
+        }
+
         override fun search(context: Context, query: String): List<SourceSong> {
             problem?.let { throw SourceException(it) }
             return listOf(found, SourceSong("2", "Copper"))
@@ -105,6 +113,26 @@ class PhoneSourceTest : UiHarness() {
         tap("Retry https://example.org/a")
         await("Linked added")
         assertEquals(null to "https://example.org/a", asked)
+    }
+
+    @Test
+    fun theExportOfItsServiceIsReadOnThePhone() {
+        val export = File(app.cacheDir, "tapes.zip").apply { writeText("Iron") }
+        launch()
+        tap("Add music")
+        await("Tapes")
+        assertEquals(2, all("Import data").size)
+        problem = "No Tapes data"
+        model.importExport(PHONE, Uri.fromFile(export))
+        await("Import failed: No Tapes data")
+        problem = null
+        model.importExport(PHONE, Uri.fromFile(export))
+        await("Imported 1 playlist, 1 play, 1 song missing")
+        await("Missing 1 song")
+        assertEquals(emptyList<String>(), app.cacheDir.list()!!.filter { it.startsWith("export_") })
+        tap("Menu")
+        tap("Metal")
+        await("Iron")
     }
 
     @Test

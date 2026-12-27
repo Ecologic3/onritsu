@@ -848,6 +848,15 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
+  importerCapabilities: (id: string) =>
+    apiJson<{ supports_library?: boolean }>(`/api/v1/importers/${encodeURIComponent(id)}/capabilities`),
+  /** Lets the importer read what its service gives its users, like `importLibrary`. */
+  importExport: (id: string, file: File) =>
+    apiJson<ImportReport>(`/api/v1/importers/${encodeURIComponent(id)}/library`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    }),
   importerJobs: (id: string) =>
     apiJson<{ jobs?: ImporterJob[] }>(
       `/api/v1/importers/${encodeURIComponent(id)}/jobs`,

@@ -109,6 +109,7 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `PUT/POST/DELETE /playlists/{id}/tracks`: PUT and POST skip unknown or inaccessible tracks and list them in `skipped`
 - `POST /playlists/import-m3u8`: `matched`, `unmatched` and up to 200 `unmatched_entries`. `name` has 1 to 120 characters.
 - `POST /import`: playlists, favorites and plays from another service. The apps read them from the data that Spotify gives its users and send nothing else from it. `songs` is a list of `[title, artist, album]`, everything else names a song by its place in it: `playlists` with `name` and `songs`, `favorites` with the newest first, `plays` as `[song, ended_at, listened_ms, how_it_ended]`. Body limit 64 MiB. The same data again only adds what is new. Returns `playlists` and, for `songs` and `plays`, how many are `matched` of the `total`.
+- `POST /importers/{id}/library`: the same with a file as the body, which an importer with `supports_library` reads. Needs `Content-Length`, at most 2 GiB. The server only passes the file on.
 - A song that is in no library waits as a wanted song. It takes its places in playlists, its favorite and its plays when a scan, an edited tag or a newly shared library brings it. Case, accents, featured artists and additions such as "Remastered 2011" do not matter, "Live" and "Remix" do (`wanted.rs`, on Android `SongMatcher.kt`).
 - `GET /wanted-songs?playlist=<id>`: those of one playlist in its order, or without `playlist` all that are favorites or in a playlist, the most played first. `POST /wanted-songs/{id}/track` with `track_id` puts any song in its place, 404 if it is no longer wanted. `DELETE /wanted-songs/{id}` takes it out of the favorites and every playlist, `DELETE /playlists/{id}/tracks` accepts its id too.
 - `GET /smart-playlists`, `GET /smart-playlists/{kind}`: `most-played`, `recently-added`, `never-played`, `favorites`
@@ -143,7 +144,7 @@ The importer sends finished files back to the upload endpoint with a callback to
 
 Onritsu itself finds no new songs on a phone. A build can bring a Gradle module that does, with `-PONRITSU_SONG_SOURCE=<folder>`. The module implements `SongSource` from `android/source/` and names its class in `META-INF/services/app.onritsu.source.SongSource`. Then Add music has the search without a server too, as "This phone" next to the importers of the server.
 
-The module returns search results and puts finished files into a folder. The app writes the tags and the cover (`SongStore`) and saves them to `Music/Onritsu/<artist>/<album>/`, up to Android 9 to its own folder. `ONRITSU_APPLICATION_ID` gives such a build a name of its own, `ONRITSU_ABIS` limits it to some processors.
+The module returns search results and puts finished files into a folder. With a `libraryName` it also reads the data that this service gives its users. The app writes the tags and the cover (`SongStore`) and saves them to `Music/Onritsu/<artist>/<album>/`, up to Android 9 to its own folder. `ONRITSU_APPLICATION_ID` gives such a build a name of its own, `ONRITSU_ABIS` limits it to some processors.
 
 ## 4. Audio Pipeline
 

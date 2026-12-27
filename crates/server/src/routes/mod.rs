@@ -309,6 +309,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/importers/{id}/cover", get(importers::proxy_cover))
         .route("/importers/{id}/import", post(importers::proxy_trigger_import))
         .route("/importers/{id}/jobs", get(importers::proxy_jobs))
+        .route("/importers/{id}/library", post(importers::proxy_library).layer(DefaultBodyLimit::disable()))
         .route("/artists", get(tracks::list_artists))
         .route("/albums", get(tracks::list_albums))
         .route("/folders", get(tracks::list_folders))

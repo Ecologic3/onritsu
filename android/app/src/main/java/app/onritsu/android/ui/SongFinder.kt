@@ -51,6 +51,7 @@ data class SongImport(
 
 /** Stands among the importers for the phone itself. */
 internal const val PHONE = "phone"
+internal const val SPOTIFY = "spotify"
 private const val POLL_MS = 2_500L
 private const val POLL_MAX_MS = 30_000L
 private val LINK = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
@@ -77,6 +78,10 @@ class SongFinder(
     /** Where uploads go in the library, empty for its top. */
     var subfolder by mutableStateOf("")
     var importers by mutableStateOf<List<ImporterSummaryDto>>(emptyList())
+        private set
+
+    /** Ids and names of those that can read the export of their service. */
+    var readers by mutableStateOf(readersOnPhone())
         private set
     private val onlyChoice = if (repository.phoneSource != null) PHONE else ""
 
@@ -139,6 +144,7 @@ class SongFinder(
         targetId = ""
         subfolder = ""
         importers = emptyList()
+        readers = readersOnPhone()
         isChosen = false
         use(onlyChoice)
     }
@@ -160,10 +166,15 @@ class SongFinder(
                     val first = choices.firstOrNull()?.first.orEmpty()
                     val isUnused = !isChosen && query.isEmpty() && !isAsked && imports.isEmpty()
                     if (!isReady || (isUnused && importerId != first)) use(first) else poll()
+                    val able = repository.fetchReaders(loaded.filter { it.enabled }).map { it.id to it.name }
+                    readers = able + readersOnPhone().filter { (_, name) -> able.none { it.second == name } }
                 }
                 .onFailure { if (!quiet) fail("Importers not loaded: ${errorText(it)}") }
         }
     }
+
+    private fun readersOnPhone(): List<Pair<String, String>> =
+        listOfNotNull(repository.phoneSource?.libraryName?.let { PHONE to it })
 
     fun choose(id: String) {
         isChosen = true

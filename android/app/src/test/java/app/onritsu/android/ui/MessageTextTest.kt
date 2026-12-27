@@ -138,7 +138,8 @@ class MessageTextTest {
 
     @Test
     fun anImportSaysHowMuchOfItIsInTheLibrary() {
-        assertEquals("Imported 310 of 500 songs, 1 of 1 play", libraryImportMessage(ImportReportDto(2, MatchedDto(310, 500), MatchedDto(1, 1))))
-        assertEquals("Imported 0 of 1 song", libraryImportMessage(ImportReportDto(0, MatchedDto(0, 1))))
+        assertEquals("Imported 2 playlists, 1 play, 190 songs missing", libraryImportMessage(ImportReportDto(2, MatchedDto(310, 500), MatchedDto(1, 1))))
+        assertEquals("Imported 1 song", libraryImportMessage(ImportReportDto(0, MatchedDto(1, 1))))
+        assertEquals("Imported 3 songs, 1 song missing", libraryImportMessage(ImportReportDto(0, MatchedDto(2, 3))))
     }
 }

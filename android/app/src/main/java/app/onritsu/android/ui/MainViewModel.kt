@@ -20,6 +20,7 @@ import app.onritsu.android.data.AppUpdates
 import app.onritsu.android.data.Artists
 import app.onritsu.android.data.Notice
 import app.onritsu.android.data.WantedSong
+import app.onritsu.android.data.api.ImportReportDto
 import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
@@ -158,7 +159,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var scanning by mutableStateOf(false)
         private set
 
-    var importing by mutableStateOf(false)
+    /** The service whose data is read right now: [SPOTIFY], [PHONE] or the id of an importer. */
+    var importing by mutableStateOf<String?>(null)
         private set
 
     /** Chosen orders by [Page.key]. */
@@ -352,14 +354,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { fail("Import failed: ${errorText(it)}") }
     }
 
-    fun importSpotify(files: List<Uri>) {
-        if (importing) return
-        importing = true
+    fun importSpotify(files: List<Uri>) = importData(SPOTIFY) { repository.importSpotify(files) }
+
+    /** [importerId] is one of the server, or [PHONE]. */
+    fun importExport(importerId: String, file: Uri) =
+        importData(importerId) { repository.importExport(importerId.takeIf { it != PHONE }, file) }
+
+    private fun importData(service: String, action: suspend () -> Result<ImportReportDto>) {
+        if (importing != null) return
+        importing = service
         launch {
-            repository.importSpotify(files)
+            action()
                 .onSuccess { show(libraryImportMessage(it)) }
                 .onFailure { fail("Import failed: ${errorText(it)}") }
-            importing = false
+            importing = null
         }
     }
 

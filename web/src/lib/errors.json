@@ -14,6 +14,7 @@
   "fragmented_mp4": "Tags of this file cannot be edited",
   "import_stopped": "Importer stopped",
   "importer_jobs_failed": "Importer unreachable",
+  "importer_library_failed": "Importer unreachable",
   "importer_search_failed": "Importer unreachable",
   "importer_trigger_failed": "Importer unreachable",
   "insufficient_scope": "Not allowed for this API key",

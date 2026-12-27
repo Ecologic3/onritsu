@@ -302,11 +302,12 @@ docker exec onritsu onritsu-server migrate-legacy /data/music.db <username>
 
 The server contains no media downloaders. Admins can register an external HTTP service in **Add music** that implements these endpoints. If a shared secret is set, Onritsu sends it as `Authorization: Bearer <shared_secret>`.
 
-- `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true}` (optional, the apps do not use it yet)
+- `GET /capabilities` -> `{"name": "My Importer", "supports_search": true, "supports_url": true, "supports_library": true}` (optional). The apps only look at `supports_library`: with it they offer to import the data that the service gives its users.
 - `GET /search?q=<query>` -> `{"items": [{"id": "...", "title": "...", "artist": "...", "album": "...", "duration_ms": 180000, "has_cover": true}]}`. Only `id` and `title` are required.
 - `GET /cover?id=<id>` -> the cover of a result as JPEG, PNG or WebP, at most 2 MiB (optional, asked only for results with `has_cover`)
 - `POST /import` receives `{"id": "...", "url": "...", "library_id": "...", "callback_upload_url": "...", "callback_token": "..."}` and returns `{"job_id": "..."}`
 - `GET /jobs` -> `{"jobs": [{"id": "...", "status": "queued|running|done|error", "title": "...", "error": "..."}]}`. The apps show `error` as it is. Keep finished jobs for a few minutes: one that is missing here counts as failed.
+- `POST /library` receives a file with such data, as the user picked it, and returns what is in it like the body of [`POST /import`](ARCHITECTURE.md#playlists-stats-and-presence), within 5 minutes. For other files it answers with an error status and `{"error": "..."}`, which the apps show as it is. Only needed with `supports_library`.
 
 Set a job to `done` only after its upload was answered, so that the song is in the library when the apps ask for it.
 

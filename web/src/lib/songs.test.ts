@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Track } from './api';
-import { filterSongs, formatSize, sortSongs, summary, type SongRow, type SortKey } from './songs';
+import { filterSongs, formatSize, importMessage, sortSongs, summary, type SongRow, type SortKey } from './songs';
 
 const row = (id: string, fields: Partial<Track> = {}): SongRow => ({
   key: id,
@@ -42,5 +42,13 @@ describe('song lists', () => {
       '1 / 2:40:00 / 272 MB',
     );
     expect(formatSize(1_240_000_000)).toBe('1.2 GB');
+  });
+
+  it('says what an import brought and what is missing', () => {
+    const told = (playlists: number, songs: [number, number], plays: number) =>
+      importMessage({ playlists, songs: { matched: songs[0], total: songs[1] }, plays: { matched: 0, total: plays } });
+    expect(told(2, [310, 500], 1)).toBe('Imported 2 playlists, 1 play, 190 songs missing');
+    expect(told(0, [1, 1], 0)).toBe('Imported 1 song');
+    expect(told(0, [2, 3], 0)).toBe('Imported 3 songs, 1 song missing');
   });
 });

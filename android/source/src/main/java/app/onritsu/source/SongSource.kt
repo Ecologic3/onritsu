@@ -12,6 +12,12 @@ interface SongSource {
 
     /** Puts a song into [folder], which is empty: one that was found, or the one behind [link]. */
     fun fetch(context: Context, song: SourceSong?, link: String?, folder: File): SourceFile
+
+    /** The service whose export [readLibrary] can read, or null. */
+    val libraryName: String? get() = null
+
+    /** Reads what the service gives its users, and returns it as JSON like the body of the server's `POST /import`. */
+    fun readLibrary(context: Context, export: File): String = throw SourceException("Unsupported format")
 }
 
 data class SourceSong(

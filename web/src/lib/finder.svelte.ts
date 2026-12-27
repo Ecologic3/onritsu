@@ -48,6 +48,8 @@ export function isLink(text: string): boolean {
 /** Finds new songs with an importer. Lives on while other pages are open. */
 class Finder {
   importers = $state.raw<ImporterSummary[]>([]);
+  /** Those that can read the export of their service. */
+  readers = $state.raw<ImporterSummary[]>([]);
   importerId = $state('');
   libraryId = $state('');
   query = $state('');
@@ -79,6 +81,7 @@ class Finder {
   /** Forgets everything of the last user. */
   reset() {
     this.importers = [];
+    this.readers = [];
     this.libraryId = '';
     this.choose('');
   }
@@ -96,6 +99,17 @@ class Finder {
     }
     if (!this.importer) this.choose(this.choices[0]?.id ?? '');
     else void this.poll();
+    void this.findReaders();
+  }
+
+  private async findReaders() {
+    const { choices } = this;
+    const { user } = library;
+    const able = await Promise.all(
+      // One that does not answer reads nothing.
+      choices.map((imp) => api.importerCapabilities(imp.id).then((can) => can?.supports_library === true, () => false)),
+    );
+    if (user === library.user) this.readers = choices.filter((_, i) => able[i]);
   }
 
   choose(importerId: string) {

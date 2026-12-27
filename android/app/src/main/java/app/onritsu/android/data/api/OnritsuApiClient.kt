@@ -432,6 +432,13 @@ class OnritsuApiClient(
         return executeJson(req)
     }
 
+    suspend fun importerCapabilities(id: String): ImporterCapabilitiesDto =
+        executeJson(Request.Builder().url("${baseUrl()}/api/v1/importers/$id/capabilities").get().build())
+
+    /** Lets the importer read what its service gives its users, like [importLibrary]. */
+    suspend fun importExport(importerId: String, export: RequestBody): ImportReportDto =
+        executeJson(Request.Builder().url("${baseUrl()}/api/v1/importers/$importerId/library").post(export).build(), uploadClient)
+
     suspend fun createImporter(name: String, importerBaseUrl: String, sharedSecret: String?): ImporterSummaryDto {
         val payload = buildJsonObject {
             put("name", name.trim())

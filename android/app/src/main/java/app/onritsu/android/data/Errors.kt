@@ -56,6 +56,7 @@ internal val ERROR_TEXTS = mapOf(
     "fragmented_mp4" to "Tags of this file cannot be edited",
     "import_stopped" to "Importer stopped",
     "importer_jobs_failed" to "Importer unreachable",
+    "importer_library_failed" to "Importer unreachable",
     "importer_search_failed" to "Importer unreachable",
     "importer_trigger_failed" to "Importer unreachable",
     "insufficient_scope" to "Not allowed for this API key",

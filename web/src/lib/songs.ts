@@ -1,4 +1,4 @@
-import type { Track } from './api';
+import type { ImportReport, Track } from './api';
 import { formatDurationMs } from './format';
 
 export type SortKey = 'title' | 'artist' | 'album' | 'length' | 'added';
@@ -88,4 +88,13 @@ export function countOf(count: number, noun: string): string {
 /** "Artist - Album" */
 export function artistAlbum(track: Track): string {
   return track.album ? `${track.artist} - ${track.album}` : track.artist;
+}
+
+/** For example "Imported 2 playlists, 5000 plays, 190 songs missing". */
+export function importMessage({ playlists, songs, plays }: ImportReport): string {
+  const missing = songs.total - songs.matched;
+  const parts = [playlists > 0 && countOf(playlists, 'playlist'), plays.total > 0 && countOf(plays.total, 'play')].filter(Boolean);
+  if (parts.length === 0) parts.push(countOf(songs.total, 'song'));
+  if (missing > 0) parts.push(`${countOf(missing, 'song')} missing`);
+  return `Imported ${parts.join(', ')}`;
 }

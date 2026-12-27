@@ -51,6 +51,7 @@ import app.onritsu.source.SourceSong
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.ServiceLoader
@@ -62,6 +63,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -661,6 +664,13 @@ class MusicRepository(
         api.importers().importers
     }
 
+    /** Those of [importers] that can read the export of their service. One that does not answer reads nothing. */
+    suspend fun fetchReaders(importers: List<ImporterSummaryDto>): List<ImporterSummaryDto> = coroutineScope {
+        importers.map { async { resultOf { api.importerCapabilities(it.id).supportsLibrary }.getOrDefault(false) } }
+            .awaitAll()
+            .let { able -> importers.filterIndexed { i, _ -> able[i] } }
+    }
+
     suspend fun createImporter(name: String, baseUrl: String, sharedSecret: String?): Result<ImporterSummaryDto> =
         resultOf { api.createImporter(name, baseUrl, sharedSecret) }
 
@@ -922,18 +932,25 @@ class MusicRepository(
     /** Takes playlists, liked songs and plays from the data that Spotify gives its users. */
     suspend fun importSpotify(files: List<Uri>): Result<ImportReportDto> = resultOf {
         toTheEnd {
-            val data = withContext(Dispatchers.IO) {
-                SpotifyData.read(
-                    files.map { uri ->
-                        SpotifyData.Source(context.nameOf(uri)) {
-                            context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
-                        }
-                    },
-                )
-            }
-            if (api.isConfigured()) api.importLibrary(data).also { syncFromServer() } else wanted.import(data)
+            takeIn(withContext(Dispatchers.IO) { SpotifyData.read(files.map { SpotifyData.Source(context.nameOf(it)) { open(it) } }) })
         }
     }
+
+    /** The same from the export of a service that an importer of the server can read, or without one this phone. */
+    suspend fun importExport(importerId: String?, file: Uri): Result<ImportReportDto> = resultOf {
+        toTheEnd {
+            if (importerId == null) {
+                takeIn(checkNotNull(phoneSource).readLibrary { open(file) })
+            } else {
+                api.importExport(importerId, UriRequestBody(context.contentResolver, file)).also { syncFromServer() }
+            }
+        }
+    }
+
+    private fun open(file: Uri): InputStream = context.contentResolver.openInputStream(file) ?: throw FileNotFoundException()
+
+    private suspend fun takeIn(data: LibraryImport): ImportReportDto =
+        if (api.isConfigured()) api.importLibrary(data).also { syncFromServer() } else wanted.import(data)
 
     /** Those of one playlist, or all of them. Without a connection only those that this phone knows. */
     fun observeWantedSongs(playlist: PlaylistEntity? = null): Flow<List<WantedSong>> {

@@ -1,11 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, type ImporterSummary } from '../lib/api';
+  import { api, type ImportReport, type ImporterSummary } from '../lib/api';
   import { finder } from '../lib/finder.svelte';
   import { library } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
   import { page } from '../lib/page.svelte';
-  import { countOf } from '../lib/songs';
+  import { countOf, importMessage } from '../lib/songs';
   import { readSpotify } from '../lib/spotify';
   import { decodeText } from '../lib/text';
   import { ui } from '../lib/ui.svelte';
@@ -17,8 +17,12 @@
   let fileInput: HTMLInputElement | null = $state(null);
   let playlistInput: HTMLInputElement | null = $state(null);
   let spotifyInput: HTMLInputElement | null = $state(null);
+  let exportInput: HTMLInputElement | null = $state(null);
+  /** What the chosen export is for. */
+  let reader: ImporterSummary | null = null;
   let unmatched = $state.raw<string[]>([]);
-  let importing = $state(false);
+  /** The service whose data is read right now. */
+  let importing = $state<string | null>(null);
 
   // Admin add importer form
   let newImpName = $state('');
@@ -69,22 +73,17 @@
     }
   }
 
-  async function handleSpotify(files: File[]) {
-    if (files.length === 0 || importing) return;
-    importing = true;
+  async function importData(service: string, read: () => Promise<ImportReport>) {
+    if (importing !== null) return;
+    importing = service;
     try {
-      const { songs, plays } = await api.importLibrary(await readSpotify(files));
-      const done = [
-        songs.total > 0 && `${songs.matched} of ${countOf(songs.total, 'song')}`,
-        plays.total > 0 && `${plays.matched} of ${countOf(plays.total, 'play')}`,
-      ].filter(Boolean);
-      ui.say(`Imported ${done.join(', ')}`);
+      ui.say(importMessage(await read()));
       library.refresh();
       page.refresh(0);
     } catch (err) {
       ui.fail(err, 'Import failed');
     } finally {
-      importing = false;
+      importing = null;
     }
   }
 
@@ -177,9 +176,9 @@
   {/if}
 
   <h2 class="heading">Spotify</h2>
-  <button class="entry" disabled={importing} onclick={() => spotifyInput?.click()}>
+  <button class="entry" disabled={importing !== null} onclick={() => spotifyInput?.click()}>
     <span class="action grow">Import data</span>
-    {#if importing}<span class="value" role="status">Importing</span>{/if}
+    {#if importing === ''}<span class="value" role="status">Importing</span>{/if}
   </button>
   <input
     bind:this={spotifyInput}
@@ -187,7 +186,28 @@
     type="file"
     multiple
     accept=".zip,.json,application/zip,application/json"
-    onchange={(e) => void handleSpotify(takeFiles(e.currentTarget))}
+    onchange={(e) => {
+      const files = takeFiles(e.currentTarget);
+      if (files.length > 0) void importData('', async () => api.importLibrary(await readSpotify(files)));
+    }}
+  />
+  {#each finder.readers as imp (imp.id)}
+    <h2 class="heading">{imp.name}</h2>
+    <button class="entry" disabled={importing !== null} onclick={() => { reader = imp; exportInput?.click(); }}>
+      <span class="action grow">Import data</span>
+      {#if importing === imp.id}<span class="value" role="status">Importing</span>{/if}
+    </button>
+  {/each}
+  <input
+    bind:this={exportInput}
+    hidden
+    type="file"
+    accept=".zip,application/zip"
+    onchange={(e) => {
+      const [file] = takeFiles(e.currentTarget);
+      const id = reader?.id;
+      if (file && id) void importData(id, () => api.importExport(id, file));
+    }}
   />
   {#if page.missing.length > 0}
     <button class="entry" onclick={() => nav.go({ tab: 'add', missing: true })}>

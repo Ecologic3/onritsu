@@ -10,7 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 
 /** New songs that the phone fetches itself, in builds that bring a [SongSource]. Works like an importer of the server. */
@@ -37,6 +39,19 @@ class PhoneSource(
     @Volatile
     var jobs: List<ImporterJobDto> = emptyList()
         private set
+
+    /** The service whose export it can read. */
+    val libraryName: String? get() = source.libraryName
+
+    suspend fun readLibrary(open: () -> InputStream): LibraryImport = withContext(Dispatchers.IO) {
+        val file = File(context.cacheDir, "export_${UUID.randomUUID()}")
+        try {
+            open().use { input -> file.outputStream().use { input.copyTo(it) } }
+            Json.decodeFromString<LibraryImport>(source.readLibrary(context, file))
+        } finally {
+            file.delete()
+        }
+    }
 
     suspend fun search(query: String): List<SourceSong> = withContext(Dispatchers.IO) { source.search(context, query) }
 

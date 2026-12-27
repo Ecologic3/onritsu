@@ -53,11 +53,16 @@ fun deviceScanMessage(songs: Int, permissionGranted: Boolean): String {
 fun m3u8ImportMessage(result: ImportM3u8ResponseDto): String =
     "Imported ${result.matched} of ${countOf(result.matched + result.unmatched, "song")}"
 
-/** For example "Imported 310 of 500 songs, 1234 of 5000 plays". */
-fun libraryImportMessage(result: ImportReportDto): String = "Imported " + listOfNotNull(
-    result.songs.takeIf { it.total > 0 }?.let { "${it.matched} of ${countOf(it.total, "song")}" },
-    result.plays.takeIf { it.total > 0 }?.let { "${it.matched} of ${countOf(it.total, "play")}" },
-).joinToString()
+/** For example "Imported 2 playlists, 5000 plays, 190 songs missing". */
+fun libraryImportMessage(result: ImportReportDto): String {
+    val missing = result.songs.total - result.songs.matched
+    val imported = listOfNotNull(
+        result.playlists.takeIf { it > 0 }?.let { countOf(it, "playlist") },
+        result.plays.total.takeIf { it > 0 }?.let { countOf(it, "play") },
+    ).ifEmpty { listOf(countOf(result.songs.total, "song")) }
+    val open = if (missing > 0) listOf("${countOf(missing, "song")} missing") else emptyList()
+    return "Imported ${(imported + open).joinToString()}"
+}
 
 fun passwordChangedText(deletedApiKeys: Int): String =
     if (deletedApiKeys > 0) "Password changed, ${countOf(deletedApiKeys, "API key")} deleted" else "Password changed"

@@ -1,5 +1,6 @@
 package app.onritsu.android.ui
 
+import android.net.Uri
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -15,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.robolectric.annotation.Config
+import java.io.File
 import java.util.Collections
 
 @Config(sdk = [34], qualifiers = "w390dp-h760dp-xhdpi")
@@ -27,6 +29,7 @@ class SongFinderTest : UiHarness() {
     @Volatile private var songs = listOf("Harbor")
     @Volatile private var refused = emptySet<String>()
     @Volatile private var canWrite = true
+    @Volatile private var readsLibrary = false
     @Volatile private var wanted = emptyList<String>()
 
     @Before
@@ -57,6 +60,11 @@ class SongFinderTest : UiHarness() {
                     "/importers/side/import" -> {
                         asked += request.body.readUtf8()
                         """{"job_id":"j${asked.count { it.startsWith("{") }}"}"""
+                    }
+                    "/importers/side/capabilities" -> """{"supports_library":$readsLibrary}"""
+                    "/importers/side/library" -> {
+                        asked += "${request.getHeader("Content-Length")} ${request.body.readUtf8()}"
+                        """{"playlists":1,"songs":{"matched":1,"total":2},"plays":{"matched":0,"total":0}}"""
                     }
                     "/importers/side/jobs" -> """{"jobs":$jobs}"""
                     else -> return MockResponse().setResponseCode(404).setBody("""{"error":"not_found"}""")
@@ -265,5 +273,25 @@ class SongFinderTest : UiHarness() {
         assertFalse(has("Iron"))
         back()
         await("Import data")
+    }
+
+    @Test
+    fun anImporterReadsTheExportOfItsService() {
+        launch()
+        openAddMusic()
+        await("Spotify")
+        settle()
+        assertEquals(1, all("Import data").size)
+
+        readsLibrary = true
+        model.finder.load()
+        waitFor("the reader") { settle(100); model.finder.readers.isNotEmpty() }
+        scrollToTheEnd()
+        assertEquals(2, all("Import data").size)
+        val file = File(app.cacheDir, "export.zip").apply { writeText("zip") }
+        model.importExport("side", Uri.fromFile(file))
+        await("Imported 1 playlist, 1 song missing")
+        assertEquals("3 zip", asked.last())
+        assertNull(model.importing)
     }
 }

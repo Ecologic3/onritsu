@@ -7,10 +7,12 @@ use crate::config::PresetImporter;
 use crate::db::Database;
 use crate::library::now_unix;
 use crate::routes::{internal_error, remote_body, remote_json};
+use crate::wanted::{self, Imported};
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use reqwest::redirect::Policy;
 use rusqlite::{OptionalExtension, params};
@@ -61,6 +63,15 @@ pub struct TriggerImportRequest {
 
 /// Largest cover of a search result.
 const MAX_ITEM_COVER_BYTES: usize = 2 * 1024 * 1024;
+
+/// Largest export of another service. Some hold videos too, which the importer skips.
+const MAX_EXPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Longest answer about an export: a few hundred thousand plays.
+const MAX_LIBRARY_BYTES: usize = 64 * 1024 * 1024;
+
+/// An importer may have to look up the names of thousands of songs.
+const LIBRARY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The songs that came out of the imports since the server started. An importer knows its job but
 /// not the song, so the upload with the token of the job connects the two.
@@ -511,6 +522,63 @@ pub async fn proxy_jobs(
     }
 }
 
+/// Hands the export of another service to the importer that can read it, and takes in what is in it.
+pub async fn proxy_library(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let refuse = |status: StatusCode, error: &str| (status, Json(serde_json::json!({ "error": error }))).into_response();
+    let size = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let Some(size) = size else { return StatusCode::LENGTH_REQUIRED.into_response() };
+    if size > MAX_EXPORT_BYTES {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large");
+    }
+    let imp = match load_importer(&state, &id) {
+        Ok(Some(i)) if i.enabled => i,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(err) => return internal_error("load_importer", err),
+    };
+
+    let client = match sidecar_client() {
+        Ok(c) => c,
+        Err(err) => return internal_error("sidecar_client", err),
+    };
+    let mut req = client
+        .post(format!("{}/library", imp.base_url))
+        .timeout(LIBRARY_TIMEOUT)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, size)
+        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+    if let Some(secret) = imp.shared_secret {
+        req = req.bearer_auth(secret);
+    }
+
+    let answer = match req.send().await {
+        Ok(res) if res.status().is_success() => remote_body(res, MAX_LIBRARY_BYTES).await.ok(),
+        // Only the importer knows what is wrong with the file.
+        Ok(res) => {
+            let answer = remote_json::<serde_json::Value>(res).await.unwrap_or_default();
+            let error = answer["error"].as_str().filter(|text| (1..=200).contains(&text.len()));
+            return refuse(StatusCode::BAD_GATEWAY, error.unwrap_or("importer_library_failed"));
+        }
+        Err(_) => return refuse(StatusCode::BAD_GATEWAY, "importer_library_failed"),
+    };
+    let db = state.db.clone();
+    let import = move || {
+        let data = answer.and_then(|answer| serde_json::from_slice::<Imported>(&answer).ok())?;
+        Some(wanted::import(&db, &user.id, &data))
+    };
+    match tokio::task::spawn_blocking(import).await {
+        Ok(Some(Ok(report))) => (StatusCode::OK, Json(report)).into_response(),
+        Ok(None) => refuse(StatusCode::BAD_GATEWAY, "bad_response"),
+        Ok(Some(Err(err))) => internal_error("proxy_library", err),
+        Err(err) => internal_error("proxy_library", err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::tests::{json_body, register_member, send, setup_owner_bearer, test_state};
@@ -774,6 +842,66 @@ mod tests {
             add_importer(&state, &serve(Router::new().route("/jobs", get(move || async { Json(sent) }))).await);
             let res = send(&app, "GET", "/api/v1/importers/side/jobs", Some(&owner), None, None).await;
             assert_eq!((res.status(), json_body(res).await), (StatusCode::OK, answer));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_importer_reads_the_export_of_its_service() {
+        let sidecar = Router::new().route(
+            "/library",
+            post(|headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
+                match &body[..] {
+                    b"zip" => (
+                        StatusCode::OK,
+                        Json(json!({ "songs": [["Glass", "Vela", null], ["Iron", "Vela", "Ore"]],
+                            "playlists": [{ "name": "Metal", "songs": [1, 0] }], "favorites": [], "plays": [] })),
+                    ),
+                    b"odd" => (StatusCode::OK, Json(json!({ "songs": "none" }))),
+                    b"other" => (StatusCode::BAD_GATEWAY, Json(json!({ "error": "No Side data" }))),
+                    _ => (StatusCode::NOT_FOUND, Json(json!("x"))),
+                }
+            }),
+        );
+        let (_dir, state) = test_state();
+        let app = build_app(state.clone());
+        let owner = setup_owner_bearer(&app, "adam", "supersecret123").await;
+        let (member, _) = register_member(&app, &owner, "alice").await;
+        add_importer(&state, &serve(sidecar).await);
+        let import = async |id: &str, token: &str, content: &'static str, size: Option<&str>| {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/importers/{id}/library"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"));
+            if let Some(size) = size {
+                req = req.header(header::CONTENT_LENGTH, size);
+            }
+            let res = app.clone().oneshot(req.body(Body::from(content)).unwrap()).await.unwrap();
+            (res.status(), json_body(res).await)
+        };
+
+        let (status, report) = import("side", &member, "zip", Some("3")).await;
+        assert_eq!((status, &report["songs"], &report["playlists"]), (StatusCode::OK, &json!({ "matched": 0, "total": 2 }), &json!(1)));
+        let wanted = json_body(send(&app, "GET", "/api/v1/wanted-songs", Some(&member), None, None).await).await;
+        assert_eq!(wanted["songs"].as_array().unwrap().len(), 2);
+        let wanted = json_body(send(&app, "GET", "/api/v1/wanted-songs", Some(&owner), None, None).await).await;
+        assert_eq!(wanted["songs"], json!([]));
+
+        for (content, error) in [("other", "No Side data"), ("odd", "bad_response"), ("old", "importer_library_failed")] {
+            let size = content.len().to_string();
+            assert_eq!(import("side", &owner, content, Some(&size)).await, (StatusCode::BAD_GATEWAY, json!({ "error": error })));
+        }
+        let too_large = (super::MAX_EXPORT_BYTES + 1).to_string();
+        assert_eq!(import("side", &owner, "zip", Some(&too_large)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+        for (id, size, status) in [("side", None, StatusCode::LENGTH_REQUIRED), ("none", Some("3"), StatusCode::NOT_FOUND)] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/importers/{id}/library"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"));
+            if let Some(size) = size {
+                req = req.header(header::CONTENT_LENGTH, size);
+            }
+            assert_eq!(app.clone().oneshot(req.body(Body::from("zip")).unwrap()).await.unwrap().status(), status);
         }
     }
 

@@ -284,6 +284,12 @@ data class ImportersResponseDto(
 )
 
 @Serializable
+data class ImporterCapabilitiesDto(
+    /** It can read the export of its service. */
+    @SerialName("supports_library") val supportsLibrary: Boolean = false,
+)
+
+@Serializable
 data class CreateImporterResponseDto(
     val importer: ImporterSummaryDto,
 )
