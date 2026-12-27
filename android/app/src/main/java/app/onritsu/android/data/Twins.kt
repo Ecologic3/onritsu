@@ -60,14 +60,14 @@ class Twins(
         replaced
     }
 
-    /** Favorite, plays and playlist entries of the phone's song become those of the server's. */
-    private suspend fun handOver(song: TrackEntity, target: TrackEntity) {
+    /** Favorite, plays and playlist entries of [song], which is only on this phone, become those of [target]. */
+    internal suspend fun handOver(song: TrackEntity, target: TrackEntity) {
         // Only what was made here. After an earlier pairing it is a copy of the server's.
         if (song.isFavorite && !(dao.getTrackById(target.id)?.isFavorite ?: false)) {
-            dao.setFavorite(target.id, true, song.favoritedAt, pendingSync = true)
+            dao.setFavorite(target.id, true, song.favoritedAt, pendingSync = target.remoteId != null)
         }
         val plays = dao.countOwnPlays(song.id)
-        dao.sendOwnPlays(song.id, target.id, target.remoteId!!)
+        target.remoteId?.let { dao.sendOwnPlays(song.id, target.id, it) }
         dao.movePlays(song.id, target.id)
         if (plays > 0) dao.addPlays(target.id, plays)
         playlistEdits.replaceTrack(song.id, target.id)

@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.onritsu.android.data.WantedSong
 import app.onritsu.android.data.db.TrackEntity
 
 private val COVER_SIZE = 42.dp
@@ -89,6 +90,21 @@ internal fun FoundSongRow(
         onClick = onClick,
         leading = { Cover(cover, Modifier.size(COVER_SIZE)) },
         trailing = trailing,
+    )
+}
+
+/** A song of an import that is not in the library yet. */
+@Composable
+internal fun MissingSongRow(song: WantedSong, anchor: MenuAnchor, onClick: () -> Unit, onMenu: () -> Unit) {
+    ListRow(
+        title = song.title,
+        detail = if (song.album.isNullOrBlank()) song.artist else "${song.artist} - ${song.album}",
+        value = if (song.plays > 0) countOf(song.plays, "play") else "",
+        onClick = onClick,
+        onLongClick = onMenu,
+        leading = { Cover(null, Modifier.size(COVER_SIZE)) },
+        marks = { if (song.isFavorite) GlyphIcon(Glyph.FAVORITE, size = 13.dp, tint = colors.heart, label = "Favorite") },
+        trailing = { IconAction(Glyph.MORE, "More", onClick = onMenu, modifier = Modifier.menuAnchor(anchor)) },
     )
 }
 

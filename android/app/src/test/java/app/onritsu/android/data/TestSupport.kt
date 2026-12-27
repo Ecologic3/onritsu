@@ -89,6 +89,12 @@ class FakeServer : Interceptor {
     /** The bodies of `POST /plays`. */
     val plays: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
+    /** The bodies of `POST /import`. */
+    val imports: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+    /** Ids of songs that an import left open. */
+    val wanted: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
     /** The bodies of `PATCH /tracks/x`. */
     val patches: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
@@ -181,6 +187,12 @@ class FakeServer : Interceptor {
             parts[0] == "tracks" && parts[2] == "file" ->
                 tracks[parts[1]]?.let { 200 to "x".repeat(it.size.toInt()) } ?: NOT_FOUND
             parts[0] == "tracks" && parts[2] == "cover" -> 200 to "cover-${tracks[parts[1]]?.coverHash}"
+            path == "/import" -> {
+                imports += body
+                200 to """{"playlists":1,"songs":{"matched":1,"total":3},"plays":{"matched":0,"total":0}}"""
+            }
+            path == "/wanted-songs" -> 200 to """{"songs":[${wanted.joinToString(",") { """{"id":"$it","title":"$it","artist":"Artist"}""" }}]}"""
+            parts[0] == "wanted-songs" -> if (wanted.remove(parts[1])) 200 to "{}" else NOT_FOUND
             path == "/plays" -> {
                 plays += body
                 200 to "{}"

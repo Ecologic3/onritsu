@@ -5,6 +5,7 @@ import app.onritsu.android.data.UploadRow
 import app.onritsu.android.data.UploadState
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
+import app.onritsu.android.data.api.ImportReportDto
 import app.onritsu.android.data.api.LibraryRecordDto
 import app.onritsu.android.data.api.ScanReportDto
 import app.onritsu.android.data.isNetworkFailure
@@ -51,6 +52,12 @@ fun deviceScanMessage(songs: Int, permissionGranted: Boolean): String {
 
 fun m3u8ImportMessage(result: ImportM3u8ResponseDto): String =
     "Imported ${result.matched} of ${countOf(result.matched + result.unmatched, "song")}"
+
+/** For example "Imported 310 of 500 songs, 1234 of 5000 plays". */
+fun libraryImportMessage(result: ImportReportDto): String = "Imported " + listOfNotNull(
+    result.songs.takeIf { it.total > 0 }?.let { "${it.matched} of ${countOf(it.total, "song")}" },
+    result.plays.takeIf { it.total > 0 }?.let { "${it.matched} of ${countOf(it.total, "play")}" },
+).joinToString()
 
 fun passwordChangedText(deletedApiKeys: Int): String =
     if (deletedApiKeys > 0) "Password changed, ${countOf(deletedApiKeys, "API key")} deleted" else "Password changed"

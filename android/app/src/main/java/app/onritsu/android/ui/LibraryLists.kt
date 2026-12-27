@@ -4,6 +4,7 @@ import android.icu.text.Collator
 import android.icu.text.RuleBasedCollator
 import app.onritsu.android.data.AlbumGroup
 import app.onritsu.android.data.Artists
+import app.onritsu.android.data.WantedSong
 import app.onritsu.android.data.api.SyncedLineDto
 import app.onritsu.android.data.db.TrackEntity
 import java.text.Normalizer
@@ -117,6 +118,9 @@ fun filterArtists(groups: List<ArtistGroup>, filter: String): List<ArtistGroup> 
 
 fun filterAlbums(groups: List<AlbumGroup>, filter: String): List<AlbumGroup> =
     textMatcher(filter)?.let { matches -> groups.filter { matches("${it.key.name}\n${it.key.artist}") } } ?: groups
+
+fun filterMissing(songs: List<WantedSong>, filter: String): List<WantedSong> =
+    textMatcher(filter)?.let { matches -> songs.filter { matches("${it.title}\n${it.artist}\n${it.album.orEmpty()}") } } ?: songs
 
 fun filterFolders(folders: List<FolderEntry>, filter: String): List<FolderEntry> =
     textMatcher(filter)?.let { matches -> folders.filter { matches(it.name) } } ?: folders

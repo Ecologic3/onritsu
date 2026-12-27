@@ -27,6 +27,7 @@ class SongFinderTest : UiHarness() {
     @Volatile private var songs = listOf("Harbor")
     @Volatile private var refused = emptySet<String>()
     @Volatile private var canWrite = true
+    @Volatile private var wanted = emptyList<String>()
 
     @Before
     fun startServer() {
@@ -40,7 +41,14 @@ class SongFinderTest : UiHarness() {
                     "/auth/me" -> """{"user":{"id":"u","username":"user","role":"admin"}}"""
                     "/libraries" -> """{"libraries":[{"id":"lib","name":"Music","root_path":"/m","available":true,"can_write":$canWrite,"track_count":1}]}"""
                     "/tracks" -> """{"tracks":[${songs.joinToString { """{"id":"${it.lowercase()}","library_id":"lib","rel_path":"$it.wav","format":"wav","duration_ms":3000,"title":"$it","artist":"Vela"}""" }}]}"""
-                    "/playlists" -> """{"playlists":[]}"""
+                    "/playlists" -> """{"playlists":[{"id":"mix","name":"Metal","track_count":0}]}"""
+                    "/playlists/mix" -> """{"playlist":{"id":"mix","name":"Metal","track_count":0},"tracks":[]}"""
+                    "/wanted-songs" -> """{"songs":[${wanted.joinToString { """{"id":"$it","title":"$it","artist":"Vela","album":"Old","plays":3}""" }}]}"""
+                    "/wanted-songs/Iron/track" -> {
+                        asked += request.body.readUtf8()
+                        wanted = emptyList()
+                        "{}"
+                    }
                     "/importers" -> """{"importers":$importers}"""
                     "/importers/side/search" -> {
                         asked += path
@@ -217,5 +225,45 @@ class SongFinderTest : UiHarness() {
         assertNull(model.finder.songs)
         assertFalse(has("Song or link"))
         assertTrue(has("Scan phone"))
+    }
+
+    @Test
+    fun aMissingSongOfAPlaylistIsSearchedWithATap() {
+        wanted = listOf("Iron")
+        launch()
+        tap("Menu")
+        tap("Metal")
+        await("Missing")
+        await("Iron")
+        assertTrue(texts().toString(), has("Iron Vela - Old 3 plays"))
+        assertFalse(has("No songs"))
+        waitFor("the importer") { settle(100); model.finder.isReady }
+        tap("Iron")
+        await("Missing song Vela - Iron")
+        await("Add Copper")
+        assertEquals("/importers/side/search?q=Vela+Iron", asked.single())
+
+        jobs = """[{"id":"j1","status":"done","track_id":"copper"}]"""
+        tap("Copper")
+        await("Copper added")
+        assertEquals("""{"track_id":"copper"}""", asked.last())
+        assertFalse(has("Missing song"))
+        assertFalse(has("Copper still missing"))
+    }
+
+    @Test
+    fun allMissingSongsAreOnTheirOwnPage() {
+        wanted = listOf("Iron", "Zinc")
+        launch()
+        openAddMusic()
+        await("Missing 2 songs")
+        tap("Missing")
+        await("Iron")
+        tap("Filter")
+        type("Filter", "zinc")
+        await("1 song")
+        assertFalse(has("Iron"))
+        back()
+        await("Import data")
     }
 }

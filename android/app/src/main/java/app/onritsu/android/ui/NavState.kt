@@ -33,6 +33,7 @@ sealed interface Page {
         ARTISTS("Artists", Glyph.ARTIST),
         ALBUMS("Albums", Glyph.ALBUM),
         FOLDERS("Folders", Glyph.FOLDER),
+        MISSING("Missing", Glyph.ADD, ADD),
         SETTINGS("Settings", Glyph.GEAR),
         LIBRARIES("Libraries", Glyph.GEAR, SETTINGS),
         STATUS("Server status", Glyph.GEAR, SETTINGS),

@@ -32,6 +32,7 @@ internal fun PageContent(shell: Shell, entry: NavEntry, themeMode: String, onThe
         Page.Fixed.ALBUMS -> AlbumsPage(shell, entry)
         Page.Fixed.FOLDERS -> FoldersPage(shell, entry)
         Page.Fixed.ADD -> AddMusicPage(shell, entry)
+        Page.Fixed.MISSING -> MissingPage(shell, entry)
         Page.Fixed.STATS -> StatsPage(shell, entry)
         Page.Fixed.SETTINGS -> SettingsPage(shell, entry, themeMode, onThemeChange)
         Page.Fixed.LIBRARIES -> LibrariesPage(shell, entry)
@@ -85,7 +86,9 @@ private fun PlaylistPage(shell: Shell, entry: NavEntry, page: Page.Playlist) {
     }
     val tracks by remember(page.id) { shell.model.repository.observePlaylistTracks(page.id) }
         .collectAsStateWithLifecycle(initialValue = null)
-    if (playlist != null) SongsPage(shell, entry, playlist.name, tracks, playlist)
+    val missing by remember(page.id, playlist?.remoteId) { shell.model.repository.observeWantedSongs(playlist) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    if (playlist != null) SongsPage(shell, entry, playlist.name, tracks, playlist, missing = missing)
 }
 
 @Composable

@@ -33,18 +33,19 @@ class Collector {
   }
 
   private entry(item: Json): number | null {
-    const track = isObject(item.track) ? item.track : item;
-    const local = isObject(item.localTrack) ? text(item.localTrack.uri) : '';
+    const { track, localTrack } = item;
+    const local = isObject(localTrack) ? text(localTrack.uri) : '';
     if (local.startsWith(LOCAL)) {
       const [artist, album, title] = local.slice(LOCAL.length).split(':').map(decode);
       return this.song(title ?? '', artist, album ?? '', local);
     }
+    if (!isObject(track)) return null;
     return this.song(text(track.trackName), text(track.artistName), text(track.albumName), text(track.trackUri));
   }
 
   addPlaylists(playlists: Json[]) {
     for (const playlist of playlists) {
-      const songs = objects(playlist.items ?? playlist.tracks).map((item) => this.entry(item)).filter((at) => at !== null);
+      const songs = objects(playlist.items).map((item) => this.entry(item)).filter((at) => at !== null);
       const name = text(playlist.name);
       if (name && songs.length > 0) this.data.playlists.push({ name, songs });
     }
@@ -79,12 +80,12 @@ class Collector {
 
 function endOf({ reason_end, skipped }: Json): 0 | 1 | 2 {
   if (reason_end === 'trackdone') return 1;
-  return skipped === true || reason_end === 'fwdbtn' || reason_end === 'backbtn' ? 2 : 0;
+  return String(skipped) === 'true' || reason_end === 'fwdbtn' || reason_end === 'backbtn' ? 2 : 0;
 }
 
 function parse(json: string): unknown {
   try {
-    return JSON.parse(json.replace(/^\uFEFF/, ''));
+    return JSON.parse(json);
   } catch {
     throw new ApiError(0, 'unsupported_format');
   }

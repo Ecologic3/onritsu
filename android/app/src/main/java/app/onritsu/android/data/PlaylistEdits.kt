@@ -61,10 +61,10 @@ class PlaylistEdits(
 ) {
     private val dao = db.dao()
 
-    suspend fun create(name: String): PlaylistEntity = db.withTransaction {
+    suspend fun create(name: String, id: String = "local_pl_${UUID.randomUUID()}"): PlaylistEntity = db.withTransaction {
         val onServer = hasServer()
         val playlist = PlaylistEntity(
-            id = "local_pl_${UUID.randomUUID()}",
+            id = id,
             source = if (onServer) "remote" else "local",
             name = requirePlaylistName(name),
             sortOrder = (dao.getPlaylists().maxOfOrNull { it.sortOrder } ?: -1) + 1,

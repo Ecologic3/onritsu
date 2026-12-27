@@ -565,4 +565,40 @@ class MusicRepositoryTest : AndroidDataTest() {
         assertTrue(dao.getTrackById("remote_b")!!.isKeptFromServer)
         assertFalse(restarted.hasUnfinishedDownloads())
     }
+
+    private fun spotifyFile(): Uri =
+        picked("YourLibrary.json", """{"tracks":[{"artist":"Artist","track":"a"},{"artist":"Artist","track":"iron"}]}""")
+
+    @Test
+    fun theServerTakesInWhatAnotherServiceKnew() = runBlocking {
+        signIn()
+        server.wanted += listOf("iron", "zinc")
+        assertEquals(1, repository.importSpotify(listOf(spotifyFile())).getOrThrow().songs.matched)
+        assertEquals("""{"songs":[["a","Artist",null],["iron","Artist",null]],"playlists":[],"favorites":[0,1],"plays":[]}""", server.imports.single())
+        assertEquals(emptyList<Any>(), dao.getWantedTracks())
+        val songs = repository.observeWantedSongs().first { it.isNotEmpty() }
+        assertEquals(listOf("iron" to true, "zinc" to true), songs.map { it.id to it.isOnServer })
+
+        repository.takeForWanted(songs[0], "a").getOrThrow()
+        // The server has found it itself by now.
+        repository.takeForWanted(songs[0], "a").getOrThrow()
+        repository.removeWanted(songs[1], null).getOrThrow()
+        assertEquals(emptyList<String>(), server.wanted.toList())
+
+        server.answer = { if (it == "POST /import") 404 to "" else null }
+        val error = repository.importSpotify(listOf(spotifyFile())).exceptionOrNull()
+        assertEquals("The server is too old for this app", error?.message)
+    }
+
+    @Test
+    fun withoutAServerThePhoneTakesItInAndAServerFillsItLater() = runBlocking {
+        assertEquals(0 to 2, repository.importSpotify(listOf(spotifyFile())).getOrThrow().songs.let { it.matched to it.total })
+        assertEquals(listOf("a", "iron"), repository.observeWantedSongs().first().map { it.title })
+        // They are in no list and in no Stats.
+        assertEquals(emptyList<Any>(), repository.favoriteTracks.first())
+        signIn()
+        assertEquals(listOf("a"), repository.favoriteTracks.first().map { it.id.removePrefix(REMOTE_ID_PREFIX) })
+        assertEquals(listOf("iron"), dao.getWantedTracks().map { it.title })
+        withTimeout(20_000L) { while ("a" !in server.favorites) delay(20) }
+    }
 }

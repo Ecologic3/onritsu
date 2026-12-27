@@ -19,6 +19,7 @@ import app.onritsu.android.OnritsuApp
 import app.onritsu.android.data.AppUpdates
 import app.onritsu.android.data.Artists
 import app.onritsu.android.data.Notice
+import app.onritsu.android.data.WantedSong
 import app.onritsu.android.data.api.ImporterSummaryDto
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
@@ -119,6 +120,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val artists: StateFlow<Artists> = repository.artists.stateIn(viewModelScope, SharingStarted.Eagerly, Artists.NONE)
     val playlistSizes = repository.playlistSizes.map { sizes -> sizes.associate { it.playlistId to it.songs } }.held()
 
+    /** Songs of an import that are not in the library yet, the most played first. */
+    val missing = repository.observeWantedSongs().map { songs -> songs.sortedByDescending { it.plays } }.held()
+
     /** The queue holds copies of its songs, so the loaded one is followed in the library. */
     @OptIn(ExperimentalCoroutinesApi::class)
     val currentTrack: StateFlow<TrackEntity?> = playback.state
@@ -152,6 +156,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var localFolders by mutableStateOf(repository.prefs.localFolderUris.sorted())
         private set
     var scanning by mutableStateOf(false)
+        private set
+
+    var importing by mutableStateOf(false)
         private set
 
     /** Chosen orders by [Page.key]. */
@@ -343,6 +350,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (it.unmatched == 0) onComplete(it.playlistId)
             }
             .onFailure { fail("Import failed: ${errorText(it)}") }
+    }
+
+    fun importSpotify(files: List<Uri>) {
+        if (importing) return
+        importing = true
+        launch {
+            repository.importSpotify(files)
+                .onSuccess { show(libraryImportMessage(it)) }
+                .onFailure { fail("Import failed: ${errorText(it)}") }
+            importing = false
+        }
+    }
+
+    fun removeMissing(song: WantedSong, playlist: PlaylistEntity?) = launch {
+        repository.removeWanted(song, playlist).onFailure { fail("\"${song.title}\" not removed: ${errorText(it)}") }
     }
 
     fun addImporter(name: String, url: String, secret: String?) = fromDialog("Importer not added") {

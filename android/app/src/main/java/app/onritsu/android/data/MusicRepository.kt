@@ -12,6 +12,7 @@ import app.onritsu.android.KeepJobService
 import app.onritsu.android.TransferJobService
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImportM3u8ResponseDto
+import app.onritsu.android.data.api.ImportReportDto
 import app.onritsu.android.data.api.ImporterJobDto
 import app.onritsu.android.data.api.ImporterSearchItemDto
 import app.onritsu.android.data.api.ImporterSummaryDto
@@ -32,6 +33,7 @@ import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.PlaylistSize
 import app.onritsu.android.data.db.TagUpdate
 import app.onritsu.android.data.db.TrackEntity
+import app.onritsu.android.data.db.WANTED_ID_PREFIX
 import app.onritsu.android.data.local.CoverEdit
 import app.onritsu.android.data.local.ImportedFiles
 import app.onritsu.android.data.local.LocalLibrary
@@ -43,6 +45,7 @@ import app.onritsu.android.data.local.LocalWaveforms
 import app.onritsu.android.data.local.LoudnessBackfill
 import app.onritsu.android.data.local.SongStore
 import app.onritsu.android.data.local.TagWriteResult
+import app.onritsu.android.data.local.nameOf
 import app.onritsu.source.SongSource
 import app.onritsu.source.SourceSong
 import java.io.File
@@ -73,6 +76,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
@@ -121,6 +125,7 @@ class MusicRepository(
     private val playlistEdits = PlaylistEdits(db) { api.isConfigured() }
     private val sync = ServerSync(db, api, offline, playlistEdits, ::report)
     private val twins = Twins(db, playlistEdits)
+    private val wanted = WantedSongs(db, playlistEdits, twins)
     private val backup = LibraryBackup(db, prefs, playlistEdits)
     private val lyrics = LyricsSource(context, dao, api, prefs)
     private val covers = CoverSearch(api.httpClient, dao)
@@ -278,6 +283,9 @@ class MusicRepository(
     /** The addresses in [Prefs.localFolderUris] that Android no longer lets the app read. Follows every scan. */
     val foldersWithoutAccess: StateFlow<Set<String>> = _foldersWithoutAccess.asStateFlow()
 
+    /** Counts them, because the wanted songs of the server are asked for anew after each. */
+    private val libraryChanges = MutableStateFlow(0)
+
     private val startupDone = AtomicBoolean(false)
     private var lastRefresh = 0L
 
@@ -404,6 +412,8 @@ class MusicRepository(
     /** Runs after everything that changes which songs are on the phone or on the server. */
     private suspend fun linkTwins() {
         val replaced = twins.link()
+        wanted.fill()
+        libraryChanges.update { it + 1 }
         if (replaced.isNotEmpty()) _replacedTracks.tryEmit(replaced)
     }
 
@@ -907,6 +917,57 @@ class MusicRepository(
         )
     }
 
+    // Songs of an import that are not in the library yet
+
+    /** Takes playlists, liked songs and plays from the data that Spotify gives its users. */
+    suspend fun importSpotify(files: List<Uri>): Result<ImportReportDto> = resultOf {
+        toTheEnd {
+            val data = withContext(Dispatchers.IO) {
+                SpotifyData.read(
+                    files.map { uri ->
+                        SpotifyData.Source(context.nameOf(uri)) {
+                            context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
+                        }
+                    },
+                )
+            }
+            if (api.isConfigured()) api.importLibrary(data).also { syncFromServer() } else wanted.import(data)
+        }
+    }
+
+    /** Those of one playlist, or all of them. Without a connection only those that this phone knows. */
+    fun observeWantedSongs(playlist: PlaylistEntity? = null): Flow<List<WantedSong>> {
+        val onServer = libraryChanges.map {
+            val isThere = api.isConfigured() && (playlist == null || playlist.remoteId != null)
+            if (isThere) resultOf { api.wantedSongs(playlist?.remoteId) }.getOrDefault(emptyList()) else emptyList()
+        }.onStart { emit(emptyList()) }
+        return combine(dao.observeWantedSongs(playlist?.id), onServer) { here, there ->
+            here + there.map { WantedSong(it.id, it.title, it.artist, it.album, it.isFavorite, it.plays, isOnServer = true) }
+        }
+    }
+
+    /** Takes a song of the server, or one of this phone, for a missing one, whatever its name is. */
+    suspend fun takeForWanted(song: WantedSong, trackId: String): Result<Unit> = resultOf {
+        if (!song.isOnServer) return@resultOf wanted.take(song.id, trackId)
+        try {
+            api.takeForWanted(song.id, trackId)
+        } catch (e: ApiHttpException) {
+            // The server found it itself.
+            if (e.statusCode != 404) throw e
+        }
+    }
+
+    /** Takes a missing song out of one playlist, or out of everything. */
+    suspend fun removeWanted(song: WantedSong, playlist: PlaylistEntity?): Result<Unit> = resultOf {
+        val playlistOnServer = playlist?.remoteId
+        when {
+            !song.isOnServer -> wanted.remove(song.id, playlist?.id)
+            playlistOnServer != null -> api.removePlaylistTracks(playlistOnServer, listOf(song.id))
+            else -> api.removeWanted(song.id)
+        }
+        if (song.isOnServer) libraryChanges.update { it + 1 }
+    }
+
     // Tags
 
     /** Edits tags and cover inside an on-device file and updates its row on success. Null clears a field. */
@@ -915,6 +976,7 @@ class MusicRepository(
         val result = tagWriter.write(track, clean, cover)
         if (result == TagWriteResult.Done) {
             saveLocalTags(track.id, clean)
+            wanted.fill()
             if (cover != CoverEdit.Keep) saveLocalCover(track.id, (cover as? CoverEdit.Replace)?.bytes)
         }
         return result
@@ -967,6 +1029,7 @@ class MusicRepository(
             ),
         )
         sync.applyEditedTrack(updated)
+        wanted.fill()
         val row = dao.getTrackById(track.id) ?: throw UserMessageException("Song is no longer on the server")
         if (OfflineStore.needsRefresh(row)) downloadQueue.enqueue(listOf(DownloadItem(row)))
         row
@@ -1020,7 +1083,7 @@ class MusicRepository(
 
     suspend fun fetchStats(range: String): Stats = withContext(Dispatchers.IO) {
         val since = StatsLayout.firstDay(range, LocalDate.now())?.atStartOfDay(ZoneId.systemDefault())?.toEpochSecond() ?: 0L
-        val events = dao.getPlaysSince(since)
+        val events = dao.getPlaysSince(since).filter { !it.trackId.startsWith(WANTED_ID_PREFIX) }
         val tracks = rowsOf(events.map { it.trackId })
         val artists = artists.first()
         val server = if (api.isConfigured()) {

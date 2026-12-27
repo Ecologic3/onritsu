@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.onritsu.android.data.MusicRepository
+import app.onritsu.android.data.REMOTE_ID_PREFIX
+import app.onritsu.android.data.WantedSong
 import app.onritsu.android.data.api.ApiHttpException
 import app.onritsu.android.data.api.ImporterJobDto
 import app.onritsu.android.data.api.ImporterSearchItemDto
@@ -41,6 +43,8 @@ data class SongImport(
     /** The song on the server, or on the phone if it was fetched there, once it is added. */
     val trackId: String? = null,
     val error: String? = null,
+    /** The missing song it was added for. */
+    val wanted: WantedSong? = null,
 ) {
     enum class State { ADDING, ADDED, FAILED }
 }
@@ -80,6 +84,10 @@ class SongFinder(
     var importerId by mutableStateOf(onlyChoice)
         private set
     var query by mutableStateOf("")
+
+    /** The missing song that the next added one is for. */
+    var wanted by mutableStateOf<WantedSong?>(null)
+        private set
     var isSearching by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -174,6 +182,14 @@ class SongFinder(
     fun clear() {
         display(null)
         query = ""
+        wanted = null
+    }
+
+    fun searchFor(song: WantedSong) {
+        clear()
+        wanted = song
+        query = "${song.artist} ${song.title}"
+        search()
     }
 
     private fun display(found: List<FoundSong>?) {
@@ -241,7 +257,9 @@ class SongFinder(
     fun add(song: FoundSong) {
         val id = importerId
         if (id.isEmpty() || !canAdd || imports[song.key]?.state == SongImport.State.ADDING) return
-        imports += song.key to SongImport(SongImport.State.ADDING, song.title)
+        val missing = wanted ?: imports[song.key]?.wanted
+        wanted = null
+        imports += song.key to SongImport(SongImport.State.ADDING, song.title, wanted = missing)
         scope.launch {
             val link = song.key.takeIf { song.isLink }
             val started = if (id == PHONE) {
@@ -253,11 +271,11 @@ class SongFinder(
             val jobId = started.getOrNull()
             if (jobId != null) {
                 ownJobs += jobId
-                imports += song.key to SongImport(SongImport.State.ADDING, song.title, jobId)
+                imports += song.key to SongImport(SongImport.State.ADDING, song.title, jobId, wanted = missing)
                 poll(POLL_MS)
             } else {
                 val reason = started.exceptionOrNull()?.let { errorText(it) } ?: serverErrorText("bad_response")
-                imports += song.key to SongImport(SongImport.State.FAILED, song.title, error = reason)
+                imports += song.key to SongImport(SongImport.State.FAILED, song.title, error = reason, wanted = missing)
             }
         }
     }
@@ -322,11 +340,11 @@ class SongFinder(
             if (job != null && job.isPending()) continue
             val title = job?.title?.takeIf { it.isNotBlank() && isLink(import.title) } ?: import.title
             if (job?.status == "done") {
-                done[key] = SongImport(SongImport.State.ADDED, title, trackId = job.trackId)
+                done[key] = SongImport(SongImport.State.ADDED, title, trackId = job.trackId, wanted = import.wanted)
                 imports += key to import.copy(title = title, jobId = null)
             } else {
                 val reason = serverErrorText(job?.error?.takeIf { it.isNotBlank() } ?: "import_stopped")
-                imports += key to SongImport(SongImport.State.FAILED, title, error = reason)
+                imports += key to SongImport(SongImport.State.FAILED, title, error = reason, wanted = import.wanted)
                 if (!isOpen) fail("$title not added: $reason")
             }
         }
@@ -335,11 +353,21 @@ class SongFinder(
         if (done.isEmpty() && !othersDone) return
         val id = importerId
         scope.launch {
+            val (ofServer, ofPhone) = done.values.filter { it.wanted != null }.partition { it.wanted!!.isOnServer }
+            // A song that this phone fetched is not on the server yet, where its name has to do.
+            if (id != PHONE) ofServer.forEach { takeForWanted(it, it.trackId) }
             // Only then the songs are in the lists of the phone.
             if (id != PHONE) repository.syncFromServer()
+            ofPhone.forEach { import -> takeForWanted(import, import.trackId?.let { if (id == PHONE) it else "$REMOTE_ID_PREFIX$it" }) }
             if (done.isEmpty() || id != importerId) return@launch
             imports += done
             show("${done.values.singleOrNull()?.title ?: countOf(done.size, "song")} added")
         }
+    }
+
+    /** Puts an added song in the place of a missing one, also when their names differ. */
+    private suspend fun takeForWanted(import: SongImport, trackId: String?) {
+        if (trackId == null) return
+        repository.takeForWanted(import.wanted!!, trackId).onFailure { fail("${import.title} still missing: ${errorText(it)}") }
     }
 }

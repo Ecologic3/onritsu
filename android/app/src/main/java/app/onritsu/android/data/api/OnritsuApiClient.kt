@@ -1,5 +1,6 @@
 package app.onritsu.android.data.api
 
+import app.onritsu.android.data.LibraryImport
 import app.onritsu.android.data.serverErrorText
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -152,7 +153,7 @@ class OnritsuApiClient(
     /** Throws an [IncompatibleServerException] when either side has to be updated first. */
     suspend fun requireCompatible(serverUrl: String = baseUrl()): HealthDto {
         val server = health(serverUrl)
-        if (server.apiVersion < MIN_SERVER_API_VERSION) throw IncompatibleServerException("The server is too old for this app")
+        if (server.apiVersion < MIN_SERVER_API_VERSION) throw serverTooOld()
         if (server.minAppApiVersion > API_VERSION) throw IncompatibleServerException("This app is too old for the server")
         return server
     }
@@ -374,6 +375,41 @@ class OnritsuApiClient(
         executeUnit(req)
     }
 
+    suspend fun importLibrary(data: LibraryImport): ImportReportDto {
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/import")
+            .post(json.encodeToString(data).toRequestBody(jsonMedia))
+            .build()
+        return try {
+            executeJson(req, uploadClient)
+        } catch (e: ApiHttpException) {
+            throw if (e.statusCode == 404) serverTooOld() else e
+        }
+    }
+
+    /** Those of one playlist, or all of them. */
+    suspend fun wantedSongs(playlistId: String?): List<WantedSongDto> {
+        val query = playlistId?.let { "?playlist=$it" }.orEmpty()
+        val req = Request.Builder().url("${baseUrl()}/api/v1/wanted-songs$query").get().build()
+        return executeJson<WantedSongsResponseDto>(req).songs
+    }
+
+    suspend fun takeForWanted(wantedId: String, trackId: String) {
+        val payload = buildJsonObject { put("track_id", trackId) }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/v1/wanted-songs/$wantedId/track")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        executeUnit(req)
+    }
+
+    suspend fun removeWanted(wantedId: String) {
+        val req = Request.Builder().url("${baseUrl()}/api/v1/wanted-songs/$wantedId").delete().build()
+        executeUnit(req)
+    }
+
+    private fun serverTooOld() = IncompatibleServerException("The server is too old for this app")
+
     suspend fun postNowPlaying(body: NowPlayingBodyDto) {
         val payload = json.encodeToString(body)
         val req = Request.Builder()
@@ -505,7 +541,7 @@ class OnritsuApiClient(
         const val PARTIAL_SUFFIX = ".tmp"
 
         /** What this app was made for. Goes up together with API_VERSION of the server. */
-        const val API_VERSION = 1
+        const val API_VERSION = 2
 
         /** The oldest server this app still works with. */
         const val MIN_SERVER_API_VERSION = 1

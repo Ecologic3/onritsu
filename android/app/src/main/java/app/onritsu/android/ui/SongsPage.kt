@@ -38,11 +38,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.onritsu.android.data.WantedSong
 import app.onritsu.android.data.db.PlaylistEntity
 import app.onritsu.android.data.db.TrackEntity
 import app.onritsu.android.player.PlaySource
 
-/** A list of songs. [tracks] is null until it was read. [folders] are listed in front of the songs. */
+/** A list of songs. [tracks] is null until it was read. [folders] are listed in front of the songs, [missing] ones behind them. */
 @Composable
 internal fun SongsPage(
     shell: Shell,
@@ -51,6 +52,7 @@ internal fun SongsPage(
     tracks: List<TrackEntity>?,
     playlist: PlaylistEntity? = null,
     folders: List<FolderEntry> = emptyList(),
+    missing: List<WantedSong> = emptyList(),
 ) {
     val model = shell.model
     val page = entry.page
@@ -59,6 +61,7 @@ internal fun SongsPage(
     val sort = model.sortOrder(page)
     val shown = if (tracks == null) null else rememberComputed(tracks, entry.filter, sort) { shownSongs(tracks, entry.filter, sort) }
     val shownFolders = remember(folders, entry.filter) { filterFolders(folders, entry.filter) }
+    val shownMissing = remember(missing, entry.filter) { filterMissing(missing, entry.filter) }
     val selection = model.selection
     val chosen = remember(shown, selection) {
         shown?.items.orEmpty().filter { selection != null && it.key in selection }.map { it.track }
@@ -120,7 +123,8 @@ internal fun SongsPage(
         if (isReordering) ReorderStrip(onDone = { model.reordering = false })
 
         if (shown == null) return@Column
-        if (shown.items.isEmpty() && shownFolders.isEmpty()) {
+        if (shownMissing.isNotEmpty()) LoadFinder(shell)
+        if (shown.items.isEmpty() && shownFolders.isEmpty() && shownMissing.isEmpty()) {
             EmptyText(if (entry.filter.isBlank()) "No songs" else "No matches")
             if (page == Page.Fixed.ALL) AddMusic(shell, entry.filter)
             return@Column
@@ -213,6 +217,10 @@ internal fun SongsPage(
                 }
                 itemsIndexed(rows, key = { _, item -> item.key }, contentType = { _, _ -> "song" }) { position, item ->
                     Song(item, position, Modifier.movable(reorder, position))
+                }
+                if (shownMissing.isNotEmpty() && !isReordering) {
+                    item(key = "missing", contentType = "heading") { SectionHeading(Page.Fixed.MISSING.label) }
+                    missingSongs(shell, shownMissing, playlist)
                 }
             }
         }

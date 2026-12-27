@@ -56,7 +56,7 @@ internal fun AddMusicPage(shell: Shell, entry: NavEntry) {
             if (finder.isReady) FindSongs(model)
             if (finder.isReady && finder.isAsked) return@Column
             ThisPhone(model)
-            if (model.serverConnected) ServerImports(model) else PlaylistFile(model)
+            if (model.serverConnected) ServerImports(shell) else FileImports(shell)
         }
     }
 }
@@ -145,12 +145,39 @@ private fun PlaylistFile(model: MainViewModel) {
     }
 }
 
+/** The data that Spotify gives its users. */
 @Composable
-private fun ServerImports(model: MainViewModel) {
+private fun SpotifyFiles(shell: Shell) {
+    val model = shell.model
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) model.importSpotify(uris)
+    }
+    val missing by model.missing.collectAsStateWithLifecycle()
+    SectionHeading("Spotify")
+    ActionRow(
+        "Import data",
+        enabled = !model.importing,
+        value = if (model.importing) "Importing" else null,
+        // Some file managers do not know the type of a zip file.
+        onClick = { picker.launch(arrayOf("*/*")) },
+    )
+    val count = missing.orEmpty().size
+    if (count > 0) SettingRow(Page.Fixed.MISSING.label, value = countOf(count, "song"), onClick = { shell.open(Page.Fixed.MISSING) })
+}
+
+@Composable
+private fun FileImports(shell: Shell) {
+    PlaylistFile(shell.model)
+    SpotifyFiles(shell)
+}
+
+@Composable
+private fun ServerImports(shell: Shell) {
+    val model = shell.model
     val finder = model.finder
     finder.librariesError?.let { LoadError(it, onRetry = { finder.load() }) }
     if (finder.libraries.orEmpty().any { it.canWrite }) Upload(model)
-    PlaylistFile(model)
+    FileImports(shell)
     if (finder.libraries != null) Importers(model)
 }
 
@@ -191,6 +218,7 @@ private fun FindSongs(model: MainViewModel) {
         )
         TextAction(if (isLink(finder.query)) "Add" else "Search", ::search, enabled = canSearch)
     }
+    finder.wanted?.let { SettingRow("Missing song", value = "${it.artist} - ${it.title}") }
     if (finder.choices.size > 1) {
         ChoiceRow("Importer", finder.choices, finder.importerId, onChoose = finder::choose)
     }

@@ -343,3 +343,28 @@ data class UploadResponseDto(
     val failed: List<String> = emptyList(),
     @SerialName("failed_details") val failedDetails: List<UploadFailureDto> = emptyList(),
 )
+
+/** How many of the imported ones are of songs in the library. */
+@Serializable
+data class MatchedDto(val matched: Int = 0, val total: Int = 0)
+
+@Serializable
+data class ImportReportDto(
+    val playlists: Int = 0,
+    /** Those in playlists and favorites. */
+    val songs: MatchedDto = MatchedDto(),
+    val plays: MatchedDto = MatchedDto(),
+)
+
+@Serializable
+data class WantedSongDto(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
+    val plays: Int = 0,
+)
+
+@Serializable
+data class WantedSongsResponseDto(val songs: List<WantedSongDto> = emptyList())

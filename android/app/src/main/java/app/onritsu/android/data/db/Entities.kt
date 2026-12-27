@@ -74,7 +74,13 @@ data class TrackEntity(
     /** A song of the server that was saved on this phone by the app. */
     val isKeptFromServer: Boolean
         get() = remoteId != null && !offlinePath.isNullOrBlank()
+
+    val isWanted: Boolean
+        get() = id.startsWith(WANTED_ID_PREFIX)
 }
+
+/** Begins the id of a song that is only here by its name, see [app.onritsu.android.data.WantedSongs]. */
+const val WANTED_ID_PREFIX = "local_want_"
 
 @Entity(tableName = "playlists")
 data class PlaylistEntity(

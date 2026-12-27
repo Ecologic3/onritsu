@@ -4,7 +4,9 @@ import app.onritsu.android.data.SharedImport
 import app.onritsu.android.data.UploadRow
 import app.onritsu.android.data.UploadState
 import app.onritsu.android.data.api.ApiHttpException
+import app.onritsu.android.data.api.ImportReportDto
 import app.onritsu.android.data.api.LibraryRecordDto
+import app.onritsu.android.data.api.MatchedDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -132,5 +134,11 @@ class MessageTextTest {
         assertEquals("New password must be at least 8 characters", newPasswordError("1234567", "1234567"))
         assertEquals("New passwords do not match", newPasswordError("12345678", "12345679"))
         assertNull(newPasswordError("12345678", "12345678"))
+    }
+
+    @Test
+    fun anImportSaysHowMuchOfItIsInTheLibrary() {
+        assertEquals("Imported 310 of 500 songs, 1 of 1 play", libraryImportMessage(ImportReportDto(2, MatchedDto(310, 500), MatchedDto(1, 1))))
+        assertEquals("Imported 0 of 1 song", libraryImportMessage(ImportReportDto(0, MatchedDto(0, 1))))
     }
 }

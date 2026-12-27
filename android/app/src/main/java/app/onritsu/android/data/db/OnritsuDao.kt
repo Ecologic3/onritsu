@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import app.onritsu.android.data.WantedSong
 import kotlinx.coroutines.flow.Flow
 
 /** SQLite before Android 11 accepts at most 999 bound values, so callers split longer lists. */
@@ -173,6 +174,45 @@ interface OnritsuDao {
 
     @Query("UPDATE tracks SET playCount = playCount + :plays WHERE id = :id")
     suspend fun addPlays(id: String, plays: Int)
+
+    // Songs of an import that are not here yet
+    /** Those of one playlist in its order, or all that are favorites or in a playlist, the most played first. */
+    @Query(
+        """
+        SELECT t.id, t.title, t.artist, t.album, t.isFavorite, t.playCount AS plays, 0 AS isOnServer FROM tracks t
+        LEFT JOIN playlist_tracks pt ON pt.trackId = t.id AND pt.playlistId = :playlistId
+        WHERE t.id LIKE '$WANTED_ID_PREFIX%' AND CASE WHEN :playlistId IS NULL
+            THEN t.isFavorite = 1 OR EXISTS (SELECT 1 FROM playlist_tracks p WHERE p.trackId = t.id)
+            ELSE pt.playlistId IS NOT NULL END
+        ORDER BY pt.position ASC, plays DESC, t.artist COLLATE NOCASE ASC, t.title COLLATE NOCASE ASC
+        """,
+    )
+    fun observeWantedSongs(playlistId: String?): Flow<List<WantedSong>>
+
+    @Query("SELECT * FROM tracks WHERE id LIKE '$WANTED_ID_PREFIX%'")
+    suspend fun getWantedTracks(): List<TrackEntity>
+
+    @Query(
+        """
+        DELETE FROM tracks WHERE id LIKE '$WANTED_ID_PREFIX%' AND isFavorite = 0
+        AND NOT EXISTS (SELECT 1 FROM playlist_tracks p WHERE p.trackId = tracks.id)
+        AND NOT EXISTS (SELECT 1 FROM play_events e WHERE e.trackId = tracks.id)
+        """,
+    )
+    suspend fun deleteUnusedWantedTracks()
+
+    /** Only with the length of the song it shows whether nearly all of it was played. */
+    @Query(
+        """
+        UPDATE play_events SET durationMs = :durationMs,
+            completed = completed OR (NOT skipped AND :durationMs > 0 AND listenedMs >= :durationMs * 9 / 10)
+        WHERE trackId = :trackId AND durationMs = 0
+        """,
+    )
+    suspend fun setLengthOfPlays(trackId: String, durationMs: Long)
+
+    @Query("UPDATE play_events SET completed = :completed, skipped = :skipped WHERE id = :id")
+    suspend fun setPlayEnd(id: String, completed: Boolean, skipped: Boolean)
 
     // Playlists
     @Query("SELECT * FROM playlists ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
