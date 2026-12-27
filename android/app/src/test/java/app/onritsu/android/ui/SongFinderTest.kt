@@ -88,14 +88,14 @@ class SongFinderTest : UiHarness() {
     fun aSongIsAddedWhileTheMusicGoesOnAndPlaysWithTheNextTap() {
         launch()
         openAddMusic()
-        await("Add importer")
+        await("Importers")
         search("glass")
         await("Glass")
         assertEquals(listOf("/importers/side/search?q=glass"), asked.toList())
         assertEquals(1, all("Add Copper").size)
         assertTrue(all("Glass").first().spoken, has("Glass Vela - Tide 1:01"))
         assertFalse(has("Upload"))
-        assertFalse(has("Add importer"))
+        assertFalse(has("Importers"))
 
         jobs = """[{"id":"j1","status":"running"}]"""
         tap("Glass")
