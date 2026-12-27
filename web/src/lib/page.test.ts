@@ -112,3 +112,35 @@ it('only the queue and own playlists can be reordered', async () => {
   page.moveSong(1, 0);
   expect(move).toHaveBeenCalledWith(1, 0);
 });
+
+it('shows the missing songs of a playlist, and all of them on their own page', async () => {
+  const wanted = [{ id: 'w1', title: 'Iron', artist: 'Vela' }, { id: 'w2', title: 'Zinc', artist: 'Moss' }];
+  const calls: string[] = [];
+  let broken = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${url} ${(init?.body as string | undefined) ?? ''}`.trim());
+    if (url.includes('wanted') && broken) return new Response('{}', { status: 500 });
+    return new Response(JSON.stringify({ playlist: mix, playlists: [mix], smart_playlists: [], tracks: songs, songs: wanted }));
+  });
+  library.reset({ id: 'u1', username: 'adam', role: 'member' });
+  await library.loadPlaylists();
+  page.start('u1');
+  await page.open({ tab: 'playlists', playlist: 'mix' });
+  expect(calls.at(-1)).toBe('GET /api/v1/wanted-songs?playlist=mix');
+  expect(page.shownMissing.map((s) => s.id)).toEqual(['w1', 'w2']);
+  await page.removeMissing(page.missing[0]);
+  expect(calls.at(-1)).toBe('DELETE /api/v1/playlists/mix/tracks {"track_ids":["w1"]}');
+  expect(page.missing.map((s) => s.id)).toEqual(['w2']);
+
+  await page.open({ tab: 'add', missing: true, query: 'moss' });
+  expect([page.title, page.summary, page.shownMissing.map((s) => s.id)]).toEqual(['Missing', '1 song', ['w2']]);
+  await page.removeMissing(page.shownMissing[0]);
+  expect(calls.at(-1)).toBe('DELETE /api/v1/wanted-songs/w2');
+
+  // A playlist is of use without them, their own page is not.
+  broken = true;
+  await page.open({ tab: 'playlists', playlist: 'mix' });
+  expect([page.tracks.length, page.missing, page.error]).toEqual([3, [], null]);
+  await page.open({ tab: 'add', missing: true });
+  expect(page.error).not.toBe(null);
+});

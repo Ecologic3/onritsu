@@ -8,6 +8,7 @@ A self-hosted and local-first music player: a **Rust server** with a **Svelte 5 
 
 - FLAC, MP3, Opus, Ogg Vorbis, M4A, AAC, WAV and WebM
 - Watched folders, uploads, `.m3u8` import, or an external service that speaks the [HTTP Sidecar Importer](docs/SELF_HOSTING.md#external-http-sidecar-importer-protocol) protocol. The server downloads nothing itself
+- Playlists, liked songs and listening history from the data that Spotify gives its users. Songs you do not have yet are listed as missing and take their places once you add them
 - Accounts with invite links, private and shared libraries with read or write members, API keys
 - [Other music apps](docs/SELF_HOSTING.md#other-music-apps) can connect through the Subsonic API
 - Songs, artists, albums and folders, playlists, favorites, smart playlists

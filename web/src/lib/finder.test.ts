@@ -12,6 +12,7 @@ let jobs: unknown[];
 let status: Record<string, number>;
 let imports: Array<Record<string, unknown>>;
 let said: string[];
+let taken: Array<[string, unknown]>;
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -21,6 +22,7 @@ beforeEach(async () => {
   status = {};
   imports = [];
   said = [];
+  taken = [];
   vi.stubGlobal('window', { setTimeout, clearTimeout });
   vi.spyOn(ui, 'say').mockImplementation((text) => void said.push(text));
   vi.spyOn(ui, 'fail').mockImplementation((err, what) => void said.push(`${what}: ${(err as Error).message}`));
@@ -28,6 +30,10 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const what = url.split('?')[0].split('/').at(-1)!;
     if (status[what]) return new Response('{"error":"importer_unreachable"}', { status: status[what] });
+    if (what === 'track') {
+      taken.push([url, JSON.parse(init!.body as string)]);
+      return new Response(null, { status: 204 });
+    }
     if (what === 'import') {
       imports.push(JSON.parse(init!.body as string) as Record<string, unknown>);
       return new Response(JSON.stringify({ job_id: `j${imports.length}` }));
@@ -218,4 +224,43 @@ it('forgets everything with the user', async () => {
   jobs = [{ id: 'j1', status: 'done' }];
   await wait(60_000);
   expect([finder.songs, finder.ready, said]).toEqual([null, false, []]);
+});
+
+it('puts an added song in the place of the missing one', async () => {
+  const iron = { id: 'w1', title: 'Iron', artist: 'Vela', album: null, is_favorite: false, plays: 3 };
+  finder.searchFor(iron);
+  await wait(0);
+  expect([finder.query, finder.wanted, finder.songs?.length]).toEqual(['Vela Iron', iron, 2]);
+  const [glass, copper] = finder.songs!;
+  await finder.add(glass);
+  expect(finder.wanted).toBe(null);
+  await finder.add(copper);
+
+  // It fails first. The second try is still for the missing song.
+  jobs = [{ id: 'j1', status: 'failed', error: 'Gone' }, { id: 'j2', status: 'done', track_id: 't2' }];
+  await wait();
+  expect([states(), taken]).toEqual([['failed', 'added'], []]);
+  await finder.add(finder.songs![0]);
+  jobs = [{ id: 'j3', status: 'done', track_id: 't3' }];
+  status.track = 404;
+  await wait();
+  expect(states()).toEqual(['added', 'added']);
+  expect(said.filter((text) => text.includes('missing'))).toEqual([]);
+});
+
+it('says when an added song is still missing', async () => {
+  finder.searchFor({ id: 'w 1', title: 'Iron', artist: 'Vela', album: null, is_favorite: false, plays: 3 });
+  await wait(0);
+  await finder.add(finder.songs![0]);
+  jobs = [{ id: 'j1', status: 'done', track_id: 't1' }];
+  await wait();
+  expect(taken).toEqual([['/api/v1/wanted-songs/w%201/track', { track_id: 't1' }]]);
+
+  finder.searchFor({ id: 'w2', title: 'Zinc', artist: 'Vela', album: null, is_favorite: false, plays: 3 });
+  await wait(0);
+  await finder.add(finder.songs![1]);
+  jobs = [{ id: 'j2', status: 'done', track_id: 't2' }];
+  status.track = 500;
+  await wait();
+  expect(said.at(-1)).toMatch(/^Copper still missing: /);
 });

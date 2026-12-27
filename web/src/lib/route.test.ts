@@ -14,6 +14,8 @@ it('round-trips every kind of page', () => {
     { tab: 'folders', folder: 'Rock & Pop/100%/Live' },
     { tab: 'playlists', playlist: 'most-played' },
     { tab: 'add' },
+    { tab: 'add', missing: true },
+    { tab: 'add', missing: true, query: 'sun' },
     { tab: 'settings' },
     { tab: 'settings', settings: 'libraries' },
   ];

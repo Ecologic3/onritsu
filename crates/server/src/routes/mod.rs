@@ -7,6 +7,7 @@ pub mod stats;
 pub mod stream;
 pub mod subsonic;
 pub mod tracks;
+pub mod wanted;
 
 use crate::AppState;
 use crate::auth::{AuthUser, sliding_cookie_middleware};
@@ -26,7 +27,7 @@ struct WebAssets;
 
 /// Goes up when an app needs something this server did not have before. Apps know the oldest one
 /// they work with.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 /// The oldest [`API_VERSION`] an app may be made for. Goes up when a change breaks older apps.
 pub const MIN_APP_API_VERSION: u32 = 1;
 
@@ -44,6 +45,8 @@ struct HealthResponse {
 const UPLOAD_BODY_LIMIT: usize = 256 * 1024 * 1024;
 /// Tag edits carry the cover as base64.
 const TRACK_PATCH_BODY_LIMIT: usize = 12 * 1024 * 1024;
+/// Every play of many years.
+const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -330,6 +333,10 @@ pub fn api_router() -> Router<AppState> {
             "/favorites/{track_id}",
             post(playlists::add_favorite).delete(playlists::remove_favorite),
         )
+        .route("/import", post(wanted::import).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)))
+        .route("/wanted-songs", get(wanted::list_wanted))
+        .route("/wanted-songs/{id}", delete(wanted::remove_wanted))
+        .route("/wanted-songs/{id}/track", post(wanted::take_track))
         .route("/plays", post(stats::record_plays))
         .route("/stats", get(stats::get_stats))
         .route("/stats/tracks/{id}", get(stats::get_track_stats))

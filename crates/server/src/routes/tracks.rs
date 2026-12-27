@@ -8,6 +8,7 @@ use crate::library::{
 };
 use crate::routes::internal_error;
 use crate::routes::library::library_unavailable;
+use crate::wanted;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -678,6 +679,7 @@ fn apply_tag_edit(
     {
         cleanup_orphaned_cover(db, cache_dir, old_hash);
     }
+    wanted::fill(db, track_id);
     Ok(dto)
 }
 

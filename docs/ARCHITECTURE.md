@@ -20,7 +20,7 @@ Library, playlists, favorites, plays and tag edits work the same in both apps. I
 
 ## 2. Database Schema
 
-SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 5.
+SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of more than one statement runs in a transaction. IDs are UUIDv7 strings, timestamps are Unix seconds. Migrations run on startup; a server refuses to open a database from a newer version. Current schema version: 6.
 
 - `users (id, username, password_hash, role, created_at, disabled_at)`: roles `owner`, `admin`, `member`
 - `sessions (token_hash, user_id, kind, label, created_at, last_used_at, expires_at, scope, scope_library_id, secret)`: kinds `cookie`, `bearer`, `api_key`; scopes `full`, `now_playing`, `subsonic`, `upload` (bound to one library). Only `subsonic` keys have a `secret`, the key itself
@@ -30,6 +30,9 @@ SQLite at `<data_dir>/onritsu.db`, WAL mode, foreign keys on. Every write of mor
 - `tracks (id, library_id, rel_path, file_size, mtime, format, duration_ms, bitrate_kbps, sample_rate, channels, title, artist, album_artist, album, track_number, disc_number, year, genre, cover_hash, lufs, true_peak_db, replay_gain_db, waveform_blob, created_at, updated_at, missing_since, loudness_failed_at, waveform_failed_at, public_cover_url)`: `public_cover_url` is a link to the cover that anyone can open, for services that cannot reach the server, such as Discord. An importer sets it, and another cover in the file clears it
 - `playlists (id, user_id, name, is_system, system_kind, sort_order, created_at, updated_at)`
 - `playlist_tracks (playlist_id, track_id, position, added_at)`
+- `wanted_songs (id, user_id, song_key, title, artist, album, favorited_at)`: songs of an import that are in no library of the user yet
+- `wanted_entries (playlist_id, wanted_id, position)`: their places in playlists, counted together with `playlist_tracks`
+- `wanted_plays (id, wanted_id, started_at, listened_ms, how_it_ended)`: 0 for unknown, 1 for played to the end, 2 for skipped
 - `favorites (user_id, track_id, created_at)`
 - `play_events (id, user_id, track_id, started_at, listened_ms, duration_ms, completed, skipped, source)`
 - `now_playing (user_id, track_id, position_ms, speed, playing, source, updated_at)`
@@ -105,6 +108,9 @@ The client address is the peer of the connection. If that peer is listed in `ONR
 - `GET/POST /playlists`, `PUT /playlists/order`, `GET/PATCH/DELETE /playlists/{id}`
 - `PUT/POST/DELETE /playlists/{id}/tracks`: PUT and POST skip unknown or inaccessible tracks and list them in `skipped`
 - `POST /playlists/import-m3u8`: `matched`, `unmatched` and up to 200 `unmatched_entries`. `name` has 1 to 120 characters.
+- `POST /import`: playlists, favorites and plays from another service. The apps read them from the data that Spotify gives its users and send nothing else from it. `songs` is a list of `[title, artist, album]`, everything else names a song by its place in it: `playlists` with `name` and `songs`, `favorites` with the newest first, `plays` as `[song, ended_at, listened_ms, how_it_ended]`. Body limit 64 MiB. The same data again only adds what is new. Returns `playlists` and, for `songs` and `plays`, how many are `matched` of the `total`.
+- A song that is in no library waits as a wanted song. It takes its places in playlists, its favorite and its plays when a scan, an edited tag or a newly shared library brings it. Case, accents, featured artists and additions such as "Remastered 2011" do not matter, "Live" and "Remix" do (`wanted.rs`, on Android `SongMatcher.kt`).
+- `GET /wanted-songs?playlist=<id>`: those of one playlist in its order, or without `playlist` all that are favorites or in a playlist, the most played first. `POST /wanted-songs/{id}/track` with `track_id` puts any song in its place, 404 if it is no longer wanted. `DELETE /wanted-songs/{id}` takes it out of the favorites and every playlist, `DELETE /playlists/{id}/tracks` accepts its id too.
 - `GET /smart-playlists`, `GET /smart-playlists/{kind}`: `most-played`, `recently-added`, `never-played`, `favorites`
 - `POST/DELETE /favorites/{track_id}`
 - `POST /plays`: batches, safe to send twice. Both apps send a play when it lasted at least 8 seconds of real time. `completed` means the song ran to its end, also when it fades into the next one. `skipped` means another song was started before that. Closing the player, the page or the app is neither. `source` is cut to 64 characters.

@@ -4,6 +4,7 @@ use crate::db::Database;
 use crate::library::now_unix;
 use crate::routes::internal_error;
 use crate::routes::tracks::{TrackDto, add_artists, row_to_track_with_user};
+use crate::wanted;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -15,7 +16,7 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// `t` (tracks) joined with `l` (libraries): the file is on disk and user `?1` may read its library.
-pub(super) const VISIBLE: &str = "t.missing_since IS NULL
+pub(crate) const VISIBLE: &str = "t.missing_since IS NULL
     AND (l.is_shared = 1 OR l.owner_user_id = ?1
          OR EXISTS (SELECT 1 FROM library_members lm WHERE lm.library_id = l.id AND lm.user_id = ?1))";
 
@@ -146,7 +147,8 @@ pub(crate) fn weave_entries(
     out
 }
 
-/// Makes `track_ids` the entries of a playlist. Entries that stay keep their `added_at`.
+/// Makes `track_ids` the entries of a playlist. Entries that stay keep their `added_at`. Wanted songs
+/// can only move, they are never added or removed here.
 pub(crate) fn write_playlist_entries(
     c: &Connection,
     playlist_id: &str,
@@ -162,6 +164,13 @@ pub(crate) fn write_playlist_entries(
         )?;
     }
     for (pos, tid) in track_ids.iter().enumerate() {
+        let is_wanted = c.execute(
+            "UPDATE wanted_entries SET position = ?1 WHERE playlist_id = ?2 AND wanted_id = ?3",
+            params![pos as i64, playlist_id, tid],
+        )? > 0;
+        if is_wanted {
+            continue;
+        }
         c.execute(
             "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
              VALUES (?1, ?2, ?3, ?4)
@@ -372,10 +381,12 @@ pub async fn delete_playlist(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let res = state.db.with_tx(|tx| {
-        tx.execute(
+        let deleted = tx.execute(
             "DELETE FROM playlists WHERE id = ?1 AND user_id = ?2",
             params![id, user.id],
-        )
+        )?;
+        wanted::forget_unused(tx)?;
+        Ok(deleted)
     });
     match res {
         Ok(0) => StatusCode::NOT_FOUND.into_response(),
@@ -397,12 +408,13 @@ pub(super) fn set_playlist_tracks(
     }
     let entries: Vec<(String, bool)> = tx
         .prepare(&format!(
-            "SELECT pt.track_id, {VISIBLE}
+            "SELECT pt.track_id, {VISIBLE}, pt.position
              FROM playlist_tracks pt
              JOIN tracks t ON t.id = pt.track_id
              JOIN libraries l ON l.id = t.library_id
              WHERE pt.playlist_id = ?2
-             ORDER BY pt.position ASC"
+             UNION ALL SELECT wanted_id, 0, position FROM wanted_entries WHERE playlist_id = ?2
+             ORDER BY 3 ASC"
         ))?
         .query_map(params![user_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -460,11 +472,7 @@ pub async fn append_playlist_tracks(
         if !owns_playlist(tx, &id, &user.id)? {
             return Ok(None);
         }
-        let mut pos: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
-            params![id],
-            |r| r.get(0),
-        )?;
+        let mut pos = wanted::next_position(tx, &id)?;
         let mut added = 0usize;
         let mut skipped = Vec::new();
         for tid in &body.track_ids {
@@ -513,7 +521,9 @@ pub async fn remove_playlist_tracks(
                 "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
                 params![id, tid],
             )?;
+            tx.execute("DELETE FROM wanted_entries WHERE playlist_id = ?1 AND wanted_id = ?2", params![id, tid])?;
         }
+        wanted::forget_unused(tx)?;
         tx.execute("UPDATE playlists SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
         Ok(true)
     });

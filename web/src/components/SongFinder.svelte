@@ -60,6 +60,12 @@
   </button>
 </form>
 
+{#if finder.wanted}
+  <div class="entry">
+    <span class="grow">Missing song</span>
+    <span class="value cut">{finder.wanted.artist} - {finder.wanted.title}</span>
+  </div>
+{/if}
 {#if finder.choices.length > 1}
   <button class="entry" aria-haspopup="menu" onclick={(e) => openImporters(e.currentTarget)}>
     <span class="grow">Importer</span><span class="value cut">{finder.importer?.name}</span>

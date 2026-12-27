@@ -4,7 +4,9 @@
   import { finder } from '../lib/finder.svelte';
   import { library } from '../lib/library.svelte';
   import { nav } from '../lib/nav.svelte';
+  import { page } from '../lib/page.svelte';
   import { countOf } from '../lib/songs';
+  import { readSpotify } from '../lib/spotify';
   import { decodeText } from '../lib/text';
   import { ui } from '../lib/ui.svelte';
   import { uploader } from '../lib/uploader.svelte';
@@ -14,7 +16,9 @@
   let subfolder = $state('');
   let fileInput: HTMLInputElement | null = $state(null);
   let playlistInput: HTMLInputElement | null = $state(null);
+  let spotifyInput: HTMLInputElement | null = $state(null);
   let unmatched = $state.raw<string[]>([]);
+  let importing = $state(false);
 
   // Admin add importer form
   let newImpName = $state('');
@@ -62,6 +66,25 @@
       if (res.unmatched === 0) nav.go({ tab: 'playlists', playlist: res.playlist_id });
     } catch (err) {
       ui.fail(err, 'Import failed');
+    }
+  }
+
+  async function handleSpotify(files: File[]) {
+    if (files.length === 0 || importing) return;
+    importing = true;
+    try {
+      const { songs, plays } = await api.importLibrary(await readSpotify(files));
+      const done = [
+        songs.total > 0 && `${songs.matched} of ${countOf(songs.total, 'song')}`,
+        plays.total > 0 && `${plays.matched} of ${countOf(plays.total, 'play')}`,
+      ].filter(Boolean);
+      ui.say(`Imported ${done.join(', ')}`);
+      library.refresh();
+      page.refresh(0);
+    } catch (err) {
+      ui.fail(err, 'Import failed');
+    } finally {
+      importing = false;
     }
   }
 
@@ -151,6 +174,25 @@
     {#each unmatched as entry, i (i)}
       <div class="entry"><span class="value cut whole">{entry}</span></div>
     {/each}
+  {/if}
+
+  <h2 class="heading">Spotify</h2>
+  <button class="entry" disabled={importing} onclick={() => spotifyInput?.click()}>
+    <span class="action grow">Import data</span>
+    {#if importing}<span class="value" role="status">Importing</span>{/if}
+  </button>
+  <input
+    bind:this={spotifyInput}
+    hidden
+    type="file"
+    multiple
+    accept=".zip,.json,application/zip,application/json"
+    onchange={(e) => void handleSpotify(takeFiles(e.currentTarget))}
+  />
+  {#if page.missing.length > 0}
+    <button class="entry" onclick={() => nav.go({ tab: 'add', missing: true })}>
+      <span class="grow">Missing</span><span class="value num">{countOf(page.missing.length, 'song')}</span>
+    </button>
   {/if}
 
   {#if library.isAdmin}

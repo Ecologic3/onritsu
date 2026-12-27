@@ -170,7 +170,7 @@ CREATE TABLE IF NOT EXISTS importers (
 );
 "#;
 
-const CURRENT_SCHEMA_VERSION: i64 = 5;
+const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 const MIGRATION_V2: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at DESC);
@@ -213,7 +213,41 @@ CREATE TABLE IF NOT EXISTS play_queues (
 );
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_V2), (3, MIGRATION_V3), (4, MIGRATION_V4), (5, MIGRATION_V5)];
+/// - `wanted_songs`: songs from another service that are in no library of this user yet. `song_key`
+///   is made of artist and title.
+/// - `wanted_entries`: their places in playlists, counted together with those in `playlist_tracks`.
+/// - `wanted_plays`: their plays, which move to `play_events` once the song is there. `how_it_ended` is
+///   0 for unknown, 1 for played to the end and 2 for skipped.
+const MIGRATION_V6: &str = r#"
+CREATE TABLE IF NOT EXISTS wanted_songs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    song_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT,
+    favorited_at INTEGER,
+    UNIQUE (user_id, song_key)
+);
+CREATE TABLE IF NOT EXISTS wanted_entries (
+    playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    wanted_id TEXT NOT NULL REFERENCES wanted_songs(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, wanted_id)
+);
+CREATE INDEX IF NOT EXISTS idx_wanted_entries_song ON wanted_entries(wanted_id);
+CREATE TABLE IF NOT EXISTS wanted_plays (
+    id TEXT PRIMARY KEY,
+    wanted_id TEXT NOT NULL REFERENCES wanted_songs(id) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL,
+    listened_ms INTEGER NOT NULL,
+    how_it_ended INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wanted_plays_song ON wanted_plays(wanted_id);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] =
+    &[(2, MIGRATION_V2), (3, MIGRATION_V3), (4, MIGRATION_V4), (5, MIGRATION_V5), (6, MIGRATION_V6)];
 
 impl Database {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -408,6 +442,7 @@ mod tests {
             assert!(columns(&db, "tracks").contains(&"public_cover_url".to_string()));
             assert!(columns(&db, "sessions").contains(&"scope".to_string()));
             assert!(columns(&db, "sessions").contains(&"secret".to_string()));
+            assert!(columns(&db, "wanted_songs").contains(&"song_key".to_string()));
         }
     }
 

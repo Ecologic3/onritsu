@@ -284,6 +284,37 @@ export interface ImporterJob {
   track_id?: string;
 }
 
+/** What another service knew. Everything names a song by its place in `songs`. */
+export interface LibraryImport {
+  songs: Array<[title: string, artist: string, album: string | null]>;
+  playlists: Array<{ name: string; songs: number[] }>;
+  /** The newest first. */
+  favorites: number[];
+  /** `end` is 1 for a song that was played to its end, 2 for a skipped one and 0 if nobody knows. */
+  plays: Array<[song: number, endedAt: number, listenedMs: number, end: 0 | 1 | 2]>;
+}
+
+interface Matched {
+  matched: number;
+  total: number;
+}
+
+export interface ImportReport {
+  playlists: number;
+  songs: Matched;
+  plays: Matched;
+}
+
+/** A song of an import that is not in the library yet. */
+export interface WantedSong {
+  id: string;
+  title: string;
+  artist: string;
+  album: string | null;
+  is_favorite: boolean;
+  plays: number;
+}
+
 export type ClearableTrackField =
   | 'album'
   | 'album_artist'
@@ -678,6 +709,26 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, content }),
     }),
+
+  importLibrary: (data: LibraryImport) =>
+    apiJson<ImportReport>('/api/v1/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+  /** Those of one playlist in its order, or all of them, the most played first. */
+  wantedSongs: (playlist?: string) =>
+    apiJson<{ songs?: WantedSong[] }>(
+      `/api/v1/wanted-songs${playlist ? `?playlist=${encodeURIComponent(playlist)}` : ''}`,
+    ).then(({ songs }) => songs ?? []),
+  takeForWanted: (id: string, track_id: string) =>
+    apiJson<void>(`/api/v1/wanted-songs/${encodeURIComponent(id)}/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track_id }),
+    }),
+  removeWanted: (id: string) =>
+    apiJson<void>(`/api/v1/wanted-songs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   smartPlaylists: () => apiJson<{ smart_playlists: SmartPlaylistSummary[] }>('/api/v1/smart-playlists'),
   getSmartPlaylist: (kind: string) =>

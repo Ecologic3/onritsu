@@ -6,6 +6,7 @@ use crate::library::{
     library_available, list_libraries_for_user, prune_unused_covers, scan_library,
 };
 use crate::routes::internal_error;
+use crate::wanted;
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
@@ -728,7 +729,10 @@ pub async fn upsert_library_member(
     });
 
     match res {
-        Ok(Some(member)) => (StatusCode::OK, Json(serde_json::json!({ "member": member }))).into_response(),
+        Ok(Some(member)) => {
+            wanted::fill(&state.db, &id);
+            (StatusCode::OK, Json(serde_json::json!({ "member": member }))).into_response()
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "user_not_found" })),

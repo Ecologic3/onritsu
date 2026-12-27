@@ -105,6 +105,10 @@ fn default_speed() -> f64 {
     1.0
 }
 
+pub(crate) fn is_possible_start(started_at: i64, now: i64) -> bool {
+    (EARLIEST_PLAY..=now + CLOCK_SKEW_SECS).contains(&started_at)
+}
+
 /// Returns `(started_at, listened_ms, duration_ms)` within possible bounds, so that one wrong clock
 /// or counter cannot distort every total. `track_ms` is the length the library knows, 0 if none.
 pub(crate) fn clamp_play(
@@ -115,11 +119,7 @@ pub(crate) fn clamp_play(
     track_ms: i64,
 ) -> (i64, i64, i64) {
     const DAY_MS: i64 = DAY_SECS * 1000;
-    let started_at = if (EARLIEST_PLAY..=now + CLOCK_SKEW_SECS).contains(&started_at) {
-        started_at
-    } else {
-        now
-    };
+    let started_at = if is_possible_start(started_at, now) { started_at } else { now };
     let duration_ms = duration_ms.clamp(0, DAY_MS);
     // At the slowest speed, 0.5x, a full listen takes twice the length of the track.
     let longest = match if track_ms > 0 { track_ms } else { duration_ms } {

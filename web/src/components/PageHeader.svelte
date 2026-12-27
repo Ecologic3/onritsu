@@ -11,13 +11,13 @@
   let filterOpen = $state(false);
 
   const { tab } = $derived(page.route);
-  const listed = $derived(page.hasSongs || ['artists', 'albums', 'folders'].includes(tab));
+  const listed = $derived(page.hasSongs || page.route.missing || ['artists', 'albums', 'folders'].includes(tab));
 
   /** The page above an opened artist, album, folder or settings page. */
   const parent = $derived.by<Route | null>(() => {
-    const { artist, album, folder, settings } = page.route;
+    const { artist, album, folder, settings, missing } = page.route;
     if (folder) return { tab, folder: folder.split('/').slice(0, -1).join('/') || undefined };
-    return artist !== undefined || album || settings ? { tab } : null;
+    return artist !== undefined || album || settings || missing ? { tab } : null;
   });
 
   const chosen = $derived(page.selectedTracks);

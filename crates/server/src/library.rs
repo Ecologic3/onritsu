@@ -1,4 +1,5 @@
 use crate::db::Database;
+use crate::wanted;
 use image::imageops::FilterType;
 use onritsu_core::{
     AudioFormat, CoverArt, MetadataError, ScannedFile, TrackMetadata, UNKNOWN_ARTIST,
@@ -867,6 +868,9 @@ pub fn scan_library(db: &Database, cache_dir: &Path, library_id: &str) -> anyhow
     };
     if covers_changed {
         prune_unused_covers(db, cache_dir);
+    }
+    if report.has_changes() {
+        wanted::fill(db, library_id);
     }
     Ok(report)
 }

@@ -6,6 +6,7 @@ import {
   type FolderListing,
   type StatsRange,
   type Track,
+  type WantedSong,
 } from './api';
 import { library, moved, SMART_PLAYLISTS } from './library.svelte';
 import { player, type PlaySource } from './player.svelte';
@@ -45,6 +46,8 @@ class Page {
   artists = $state.raw<ArtistSummary[]>([]);
   albums = $state.raw<AlbumSummary[]>([]);
   folder = $state.raw<FolderListing>(EMPTY_FOLDER);
+  /** Songs of an import that are not there yet: those of the open playlist, or all of them. */
+  missing = $state.raw<WantedSong[]>([]);
   loading = $state(false);
   error = $state<unknown>(null);
   /** Keys of the selected rows, or null while not selecting. */
@@ -109,10 +112,18 @@ class Page {
     return this.allGroups.filter((g) => matches(`${g.title} ${g.sub ?? ''}`));
   });
 
+  shownMissing = $derived.by(() => {
+    const { query } = this.route;
+    if (!query) return this.missing;
+    const matches = matcher(query);
+    return this.missing.filter((s) => matches(`${s.title} ${s.artist} ${s.album ?? ''}`));
+  });
+
   summary = $derived.by(() => {
     const empty = this.rows.length === 0 && this.groups.length === 0;
     if (this.error || (this.loading && empty)) return '';
-    const { tab } = this.route;
+    const { tab, missing } = this.route;
+    if (missing) return this.loading && this.missing.length === 0 ? '' : countOf(this.shownMissing.length, 'song');
     const folders = tab === 'folders' && this.groups.length > 0;
     if (this.hasSongs && !folders) return summary(this.rows);
     if (tab === 'artists' || tab === 'albums' || tab === 'folders') {
@@ -157,6 +168,7 @@ class Page {
     if (route.artist !== undefined) return route.artist;
     if (route.album) return route.album.name ?? 'Singles';
     if (route.folder) return route.folder.split('/').at(-1)!;
+    if (route.missing) return 'Missing';
     if (route.playlist) return SMART_PLAYLISTS[route.playlist] ?? this.playlist?.name ?? 'Playlist';
     const titles: Record<Exclude<Route['tab'], 'settings'>, string> = {
       songs: 'All songs',
@@ -228,6 +240,7 @@ class Page {
     if (samePage) return again ? this.load() : Promise.resolve();
     this.endModes();
     this.tracks = [];
+    this.missing = [];
     this.folder = EMPTY_FOLDER;
     return this.load();
   }
@@ -239,6 +252,7 @@ class Page {
     this.statsRange = 'month';
     this.endModes();
     this.tracks = [];
+    this.missing = [];
     this.artists = [];
     this.albums = [];
     this.folder = EMPTY_FOLDER;
@@ -273,7 +287,7 @@ class Page {
     }
   }
 
-  private async fetchPage({ tab, artist, album, folder, playlist }: Route, signal: AbortSignal) {
+  private async fetchPage({ tab, artist, album, folder, playlist, missing }: Route, signal: AbortSignal) {
     if (tab === 'songs') {
       await this.fetchSongs({}, signal);
     } else if (artist !== undefined) {
@@ -284,10 +298,19 @@ class Page {
         signal,
       );
     } else if (playlist) {
-      const res = SMART_PLAYLISTS[playlist]
-        ? await api.getSmartPlaylist(playlist)
-        : await library.inOrder(() => api.getPlaylist(playlist));
-      if (!signal.aborted) this.tracks = this.changed(res.tracks);
+      const isOwn = !SMART_PLAYLISTS[playlist];
+      const res = isOwn
+        ? await library.inOrder(() => api.getPlaylist(playlist))
+        : await api.getSmartPlaylist(playlist);
+      if (signal.aborted) return;
+      this.tracks = this.changed(res.tracks);
+      // The playlist is of use without them.
+      if (isOwn) await this.fetchMissing(signal, playlist).catch(() => {});
+    } else if (tab === 'add') {
+      // Only their number is shown among everything else.
+      await this.fetchMissing(signal).catch((err: unknown) => {
+        if (missing) throw err;
+      });
     } else if (tab === 'artists') {
       const res = await api.artists();
       if (!signal.aborted) this.artists = res.artists;
@@ -300,6 +323,11 @@ class Page {
       this.folder = res;
       this.tracks = this.changed(res.tracks);
     }
+  }
+
+  private async fetchMissing(signal: AbortSignal, playlist?: string) {
+    const songs = await api.wantedSongs(playlist);
+    if (!signal.aborted) this.missing = songs;
   }
 
   private async fetchSongs(params: Parameters<typeof api.allTracks>[0], signal: AbortSignal) {
@@ -414,6 +442,19 @@ class Page {
     if (!next) return;
     const ids = next.map((t) => t.id);
     await this.savePlaylist(next, (id) => api.replacePlaylistTracks(id, ids), 'Order not saved');
+  }
+
+  /** Takes a missing song out of the open playlist, or out of everything. */
+  async removeMissing(song: WantedSong) {
+    const { playlist } = this;
+    try {
+      await library.inOrder(() =>
+        playlist ? api.removePlaylistTracks(playlist.id, [song.id]) : api.removeWanted(song.id),
+      );
+      this.missing = this.missing.filter((s) => s.id !== song.id);
+    } catch (err) {
+      ui.fail(err, `"${song.title}" not removed`);
+    }
   }
 
   async removeFromPlaylist(track: Track) {

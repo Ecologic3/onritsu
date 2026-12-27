@@ -1,4 +1,12 @@
-import { ApiError, api, errorLabel, type ImporterItem, type ImporterJob, type ImporterSummary } from './api';
+import {
+  ApiError,
+  api,
+  errorLabel,
+  type ImporterItem,
+  type ImporterJob,
+  type ImporterSummary,
+  type WantedSong,
+} from './api';
 import { library } from './library.svelte';
 import { page } from './page.svelte';
 import { player } from './player.svelte';
@@ -12,6 +20,8 @@ interface Import {
   jobId?: string;
   /** The song in the library, once it is added. */
   trackId?: string;
+  /** The missing song it was added for. */
+  wantedId?: string;
 }
 
 interface Item {
@@ -41,6 +51,8 @@ class Finder {
   importerId = $state('');
   libraryId = $state('');
   query = $state('');
+  /** The missing song that the next added one is for. */
+  wanted = $state.raw<WantedSong | null>(null);
   searching = $state(false);
   error = $state.raw<unknown>(null);
   /** What else the importer works on, or could not do. */
@@ -97,6 +109,14 @@ class Finder {
   clear() {
     this.show(null);
     this.query = '';
+    this.wanted = null;
+  }
+
+  searchFor(song: WantedSong) {
+    this.clear();
+    this.wanted = song;
+    this.query = `${song.artist} ${song.title}`;
+    void this.search();
   }
 
   private show(items: Item[] | null) {
@@ -142,17 +162,19 @@ class Finder {
   async add({ key, title, source }: Item) {
     const { importerId, target } = this;
     if (!importerId || !target || this.imports[key]?.state === 'adding') return;
-    this.change(key, { state: 'adding', title });
+    const wantedId = this.wanted?.id ?? this.imports[key]?.wantedId;
+    this.wanted = null;
+    this.change(key, { state: 'adding', title, wantedId });
     try {
       const { job_id } = await api.importerTrigger(importerId, { ...source, library_id: target.id });
       if (importerId !== this.importerId) return;
       if (!job_id) throw new Error(errorLabel('bad_response'));
-      this.change(key, { state: 'adding', title, jobId: job_id });
+      this.change(key, { state: 'adding', title, jobId: job_id, wantedId });
       this.delay = POLL_MS;
       this.schedule();
     } catch (err) {
       if (importerId !== this.importerId) return;
-      this.change(key, { state: 'failed', title, error: err instanceof Error ? err.message : 'Failed' });
+      this.change(key, { state: 'failed', title, error: err instanceof Error ? err.message : 'Failed', wantedId });
     }
   }
 
@@ -205,7 +227,8 @@ class Finder {
   private take(jobs: ImporterJob[], started: Set<string | undefined>) {
     const byId = new Map(jobs.map((job) => [job.id, job]));
     const added: string[] = [];
-    for (const [key, { state, title: known, jobId }] of Object.entries(this.imports)) {
+    const taken: Array<Promise<void>> = [];
+    for (const [key, { state, title: known, jobId, wantedId }] of Object.entries(this.imports)) {
       if (state !== 'adding' || !jobId || !started.has(jobId)) continue;
       const job = byId.get(jobId);
       if (job && isPending(job)) continue;
@@ -213,9 +236,10 @@ class Finder {
       if (job?.status === 'done') {
         added.push(title);
         this.change(key, { state: 'added', title, jobId, trackId: job.track_id });
+        if (wantedId && job.track_id) taken.push(takeForWanted(wantedId, job.track_id, title));
       } else {
         const error = errorLabel(job?.error || 'import_stopped');
-        this.change(key, { state: 'failed', title, jobId, error });
+        this.change(key, { state: 'failed', title, jobId, error, wantedId });
         if (page.route.tab !== 'add') ui.fail(new Error(error), `${title} not added`);
       }
     }
@@ -224,9 +248,21 @@ class Finder {
     this.others = jobs.filter((job) => job.status !== 'done' && !own.has(job.id));
     if (added.length > 0) ui.say(`${added.length === 1 ? added[0] : countOf(added.length, 'song')} added`);
     if (added.length > 0 || othersDone) {
-      library.refresh();
-      page.refresh(0);
+      void Promise.all(taken).then(() => {
+        library.refresh();
+        page.refresh(0);
+      });
     }
+  }
+}
+
+/** Puts an added song in the place of a missing one, also when their names differ. */
+async function takeForWanted(wantedId: string, trackId: string, title: string) {
+  try {
+    await api.takeForWanted(wantedId, trackId);
+  } catch (err) {
+    // The server found it itself.
+    if (!(err instanceof ApiError && err.status === 404)) ui.fail(err, `${title} still missing`);
   }
 }
 

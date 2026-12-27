@@ -7,6 +7,7 @@ pub mod lan;
 pub mod library;
 pub mod migrate;
 pub mod routes;
+pub mod wanted;
 pub mod watcher;
 
 use auth::LoginGuard;
@@ -222,7 +223,7 @@ pub(crate) mod tests {
         assert_eq!(json["status"], "ok");
         assert_eq!(json["name"], "onritsu");
         assert_eq!(json["setup_required"], true);
-        assert_eq!(json["api_version"], 1);
+        assert_eq!(json["api_version"], 2);
         assert_eq!(json["min_app_api_version"], 1);
         assert!(json.get("track_count").is_none());
         assert_eq!(json["server_id"], state.db.server_id().unwrap());
@@ -1550,7 +1551,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn account_management_library_member_sharing_and_status_endpoint() {
         let (_data_dir, state) = test_state();
-        assert_eq!(state.db.schema_version().unwrap(), 5);
+        assert_eq!(state.db.schema_version().unwrap(), 6);
 
         let priv_dir = tempdir().unwrap();
         std::fs::write(priv_dir.path().join("private_song.wav"), minimal_wav_bytes()).unwrap();
@@ -1772,7 +1773,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(status_res.status(), StatusCode::OK);
         let st = json_body(status_res).await;
-        assert_eq!(st["schema_version"], 5);
+        assert_eq!(st["schema_version"], 6);
         assert_eq!(st["total_tracks"], 1);
         assert_eq!(st["user_count"], 2);
 

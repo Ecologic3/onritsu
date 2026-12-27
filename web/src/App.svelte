@@ -7,6 +7,7 @@
   import InvitesView from './components/InvitesView.svelte';
   import LibrariesView from './components/LibrariesView.svelte';
   import LoadError from './components/LoadError.svelte';
+  import MissingList from './components/MissingList.svelte';
   import NowPlaying, { type Tool } from './components/NowPlaying.svelte';
   import PageHeader from './components/PageHeader.svelte';
   import PasswordDialog from './components/PasswordDialog.svelte';
@@ -328,6 +329,9 @@
             <LoadError error={page.error} onRetry={() => void page.load()} />
           {:else if tab === 'stats'}
             <StatsView />
+          {:else if page.route.missing}
+            {#if page.shownMissing.length > 0}<MissingList />
+            {:else if !page.loading}<div class="empty">{page.route.query ? 'No matches' : 'No songs'}</div>{/if}
           {:else if tab === 'add'}
             <AddMusicView />
           {:else if settings === 'libraries'}
@@ -349,7 +353,10 @@
           {:else}
             {#if page.groups.length > 0}<GroupList />{/if}
             {#if page.rows.length > 0}<SongList />{/if}
-            {#if page.groups.length === 0 && page.rows.length === 0 && !page.loading}
+            {#if page.shownMissing.length > 0}
+              <h2 class="heading">Missing</h2>
+              <MissingList />
+            {:else if page.groups.length === 0 && page.rows.length === 0 && !page.loading}
               <div class="empty">
                 {page.route.query ? 'No matches' : 'No songs'}
                 {#if tab === 'songs' && page.route.query && finder.ready}

@@ -34,6 +34,8 @@ export default defineConfig({
   plugins: [svelte(), serviceWorkerBuild()],
   // Without this, tests load the server build of Svelte, where state is not reactive.
   resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+  // A sample for the tests.
+  assetsInclude: ['**/*.zip'],
   server: {
     port: 5173,
     proxy: {

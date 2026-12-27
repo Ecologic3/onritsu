@@ -1,0 +1,6 @@
+{
+  "songs": [["Glass", "Vela", "Clear"], ["Demo 1", "Some One", "Old Tapes"], ["Déjà Vu", "Vela", "Clear"], ["Zinc", "Vela", "Dim"], ["Iron", "Other", "Clear"]],
+  "playlists": [{"name": "Metal", "songs": [0, 1, 2]}],
+  "favorites": [2, 3],
+  "plays": [[0, 1714644900, 180000, 0], [0, 1714644960, 12000, 0], [0, 1714644930, 180000, 1], [3, 1714645230, 90000, 2], [4, 1714645530, 90000, 0], [4, 1714645830, 90000, 2]]
+}
