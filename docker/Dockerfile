@@ -7,7 +7,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Rust server binary with web/dist embedded
-FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust-builder
+FROM rust:1-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS rust-builder
 ARG CARGO_BUILD_JOBS
 ENV CARGO_PROFILE_RELEASE_STRIP=symbols
 WORKDIR /src
